@@ -543,5 +543,6 @@ input[type="range"].range::-moz-range-thumb {
 
 /* A browser output opened with ?alpha=1 is keyed over video (OBS, vMix): no backdrop, just the text. */
 html.alpha, html.alpha body, html.alpha #root { background: transparent !important; }
-html.alpha .output-backdrop { background: transparent !important; }
+html.alpha .output-backdrop, html.alpha .output-black { background: transparent !important; }
+html.alpha .output-waiting { background: transparent !important; opacity: 0; }
 html.alpha .output-backdrop video { display: none; }

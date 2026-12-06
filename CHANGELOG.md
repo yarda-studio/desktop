@@ -4,6 +4,29 @@ All notable changes to Scriptura are listed here, newest first.
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-06
+
+### Added
+- **Live listen and sermon engine.** Speech-to-text, sermon scripture detection, and an assistant dock.
+- **Slide deck import** (PPTX), MIDI triggers, and notes improvements.
+- **Plans and pricing.** Monthly quotas, plan comparison, and team bundle pricing.
+
+### Changed
+- Remote, NDI output and presentation window updates; hymn catalog admin actions.
+
+## [0.7.6] - 2026-11-26
+
+### Changed
+- **Softer light mode.** The Yarda light theme is now a gentle sage (#F4F7F2) instead of bright white. Panels, borders and selected rows sit a few shades apart, so the screen blends the way dark mode does, and text, olive accents and status colours all stay readable (WCAG AA).
+
+## [0.7.5] - 2026-11-22
+
+### Changed
+- **Web outputs stay live without an output window.** Scripture, songs, slides, Strong's lookups and the theme designer now send live state whenever the web output is switched on, so OBS and browser sources work even when no monitor window is open. The "Show on output" button follows the same rule.
+- **One dropdown everywhere.** Pickers for roles, recipients, resource types, countdown mode, slide and song options and item overrides use the same menu on Windows and macOS instead of the system one. It supports arrow keys, Home/End, type-ahead, Space/Enter, Escape, and screen-reader navigation, and it closes when you Tab away.
+- **The transparent (alpha) output** stays transparent while it loads and when blacked out.
+- The OBS hint explains using `localhost` when OBS runs on the same PC.
+
 ## [0.7.4] - 2026-11-22
 
 ### Added

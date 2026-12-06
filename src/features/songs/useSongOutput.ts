@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useAppStore } from "../../store/app";
+import { useWebOutput } from "../remote/webOutput";
 import { useOutputState } from "../../hooks/useOutputState";
 import { emitPresentation, type PresentState, type SongSlidePayload } from "../../lib/presentation";
 import { useSongsLive } from "./liveStore";
@@ -34,12 +35,14 @@ export function liveSlidePayload(live: ReturnType<typeof useSongsLive.getState>[
 export function useSongOutput() {
   const live = useSongsLive((s) => s.live);
   const presentationActive = useAppStore((s) => s.presentationActive);
+  const webOutputEnabled = useWebOutput((s) => s.status.enabled);
+  const outputActive = presentationActive || webOutputEnabled;
   const state = useSongPresentState(liveSlidePayload(live), liveNext(live));
 
   useEffect(() => {
-    if (!presentationActive || !live) return;
+    if (!outputActive || !live) return;
     emitPresentation(state);
     // `state` is rebuilt every render; its inputs are what matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [presentationActive, live, state.black, state.emergency, state.presentationTheme, state.displayPrefs]);
+  }, [outputActive, live, state.black, state.emergency, state.presentationTheme, state.displayPrefs]);
 }

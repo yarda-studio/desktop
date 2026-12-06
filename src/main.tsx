@@ -11,11 +11,12 @@ const StageView = lazy(() => import("./features/stage/StageView"));
 const flags = window as { __SCRIPTURA_PRESENTATION__?: boolean; __SCRIPTURA_STAGE__?: boolean };
 const isPresentation = flags.__SCRIPTURA_PRESENTATION__ === true;
 const isStage = flags.__SCRIPTURA_STAGE__ === true;
+const isAlpha = isPresentation && new URLSearchParams(window.location.search).get("alpha") === "1";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <Suspense fallback={isPresentation || isStage ? <div style={{ position: "fixed", inset: 0, background: "#000" }} /> : null}>
+      <Suspense fallback={isPresentation || isStage ? <div style={{ position: "fixed", inset: 0, background: isAlpha ? "transparent" : "#000" }} /> : null}>
         {isStage ? <StageView /> : isPresentation ? <PresentationView /> : <App />}
       </Suspense>
     </ErrorBoundary>

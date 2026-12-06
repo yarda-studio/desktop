@@ -8,7 +8,17 @@ export interface RemoteStatus {
   qr_svg: string | null;
 }
 
-export type RemoteAction = "next" | "prev" | "black" | "clear" | "standby" | "timer-toggle" | "timer-reset";
+export type RemoteAction =
+  | "next"
+  | "prev"
+  | "black"
+  | "clear"
+  | "standby"
+  | "timer-toggle"
+  | "timer-reset"
+  | "goto-live"
+  | "goto-songs"
+  | "goto-slides";
 
 export const remoteApi = {
   status: () => invoke<RemoteStatus>("remote_status"),

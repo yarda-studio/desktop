@@ -1,4 +1,5 @@
 import { useState } from "react";
+import Dropdown from "../../components/Dropdown.tsx";
 import { useOrgStore } from "./orgStore.ts";
 import { useAccountStore } from "../../store/accountStore.ts";
 import type { OrgMember } from "./api.ts";
@@ -122,26 +123,34 @@ export default function MembersTable() {
                   <td className="py-2.5 px-3">
                     {/* Role selector for Owner (all) or Admin (member <-> viewer) */}
                     {isOwner && !isTargetOwner ? (
-                      <select
-                        value={m.role}
-                        disabled={busy}
-                        onChange={(e) => handleRoleChange(m.user_id, e.target.value as any)}
-                        className="field px-2 py-1 text-[12px] rounded-md capitalize"
-                      >
-                        <option value="admin">Admin</option>
-                        <option value="member">Member</option>
-                        <option value="viewer">Viewer</option>
-                      </select>
+                      <div className="w-28">
+                        <Dropdown
+                          size="compact"
+                          value={m.role}
+                          disabled={busy}
+                          onChange={(role) => { if (role !== "owner") handleRoleChange(m.user_id, role); }}
+                          ariaLabel={`Role for ${m.email}`}
+                          options={[
+                            { value: "admin", label: "Admin" },
+                            { value: "member", label: "Member" },
+                            { value: "viewer", label: "Viewer" },
+                          ]}
+                        />
+                      </div>
                     ) : isAdmin && !isTargetOwner && !isTargetAdmin && !isMe ? (
-                      <select
-                        value={m.role}
-                        disabled={busy}
-                        onChange={(e) => handleRoleChange(m.user_id, e.target.value as any)}
-                        className="field px-2 py-1 text-[12px] rounded-md capitalize"
-                      >
-                        <option value="member">Member</option>
-                        <option value="viewer">Viewer</option>
-                      </select>
+                      <div className="w-28">
+                        <Dropdown
+                          size="compact"
+                          value={m.role}
+                          disabled={busy}
+                          onChange={(role) => { if (role !== "owner") handleRoleChange(m.user_id, role); }}
+                          ariaLabel={`Role for ${m.email}`}
+                          options={[
+                            { value: "member", label: "Member" },
+                            { value: "viewer", label: "Viewer" },
+                          ]}
+                        />
+                      </div>
                     ) : (
                       <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-medium bg-surface-variant text-on-surface-variant capitalize">
                         {m.role}

@@ -10,10 +10,12 @@ src-tauri/gen/
 # Node
 node_modules/
 dist/
+dist-ml/
 
 # Python (services/)
 .venv/
 __pycache__/
+services/sermon-engine/ml/artifacts/
 
 # Env / secrets
 .env

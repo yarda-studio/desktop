@@ -49,5 +49,8 @@ export function runRemoteCommand(action: RemoteAction) {
       return;
     }
     case "timer-reset": return useCountdown.getState().reset();
+    case "goto-live": return app.setView("live");
+    case "goto-songs": return app.setView("songs");
+    case "goto-slides": return app.setView("slides");
   }
 }

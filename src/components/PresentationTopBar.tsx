@@ -11,6 +11,7 @@ import { useCountdownSync } from "../features/countdown/useCountdownSync";
 import RemotePanel from "../features/remote/RemotePanel";
 import { useRemoteBridge } from "../features/remote/useRemoteBridge";
 import { useRemoteStore } from "../features/remote/remoteStore";
+import { useWebOutput } from "../features/remote/webOutput";
 import { useStageWindow } from "../features/stage/useStageWindow";
 import { useClockTicks } from "../hooks/useClockTicks";
 import SettingsSheet from "./Settings";
@@ -37,6 +38,8 @@ export default function PresentationTopBar() {
   const [timerOpen, setTimerOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const remoteOn = useRemoteStore((r) => r.status.enabled);
+  const webOutputOn = useWebOutput((w) => w.status.enabled);
+  const outputActive = presentationActive || webOutputOn;
   useRemoteBridge();
   const stageWindow = useStageWindow();
   const countdownStatus = useCountdown((c) => c.status);
@@ -124,7 +127,7 @@ export default function PresentationTopBar() {
         void useTeamShareStore.getState().sendVerse();
         return;
       }
-      if (mod && presentationActive && e.code in presentationContextKeys) {
+      if (mod && outputActive && e.code in presentationContextKeys) {
         e.preventDefault();
         setDisplayPrefs({ presentationContext: presentationContextKeys[e.code] });
         return;
@@ -161,7 +164,7 @@ export default function PresentationTopBar() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [liveBlack, setLiveBlack, liveEmergency, setLiveEmergency, serviceOrderOpen, setServiceOrderOpen, presentationActive, setDisplayPrefs, readingFontSize, setReadingFontSize, setView]);
+  }, [liveBlack, setLiveBlack, liveEmergency, setLiveEmergency, serviceOrderOpen, setServiceOrderOpen, outputActive, setDisplayPrefs, readingFontSize, setReadingFontSize, setView]);
 
   return (
     <header

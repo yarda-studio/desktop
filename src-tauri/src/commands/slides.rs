@@ -33,3 +33,19 @@ pub fn get_slide_schedule(store: State<SlideStore>) -> Result<Vec<SlideSummary>>
 pub fn set_slide_schedule(ids: Vec<i64>, store: State<SlideStore>) -> Result<()> {
     store.db()?.set_schedule(&ids)
 }
+
+#[tauri::command]
+pub fn import_pptx_slide(path: String, store: State<SlideStore>) -> Result<SlideDoc> {
+    let doc = crate::slides::pptx::import_pptx_file(std::path::Path::new(&path))?;
+    store.db()?.save(&doc)
+}
+
+#[tauri::command]
+pub fn read_slide_pdf_bytes(path: String) -> Result<Vec<u8>> {
+    let p = std::path::Path::new(&path);
+    let meta = std::fs::metadata(p)?;
+    if meta.len() > 64 * 1024 * 1024 {
+        return Err(AppError::Other("PDF file exceeds 64 MB limit.".into()));
+    }
+    Ok(std::fs::read(p)?)
+}

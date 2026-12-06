@@ -6,9 +6,18 @@ export interface OutputStatus {
   output_url: string | null;
   alpha_url: string | null;
   stage_url: string | null;
+  companion_url: string | null;
+  companion_qr_svg: string | null;
 }
 
-const OFF: OutputStatus = { enabled: false, output_url: null, alpha_url: null, stage_url: null };
+const OFF: OutputStatus = {
+  enabled: false,
+  output_url: null,
+  alpha_url: null,
+  stage_url: null,
+  companion_url: null,
+  companion_qr_svg: null,
+};
 
 function msg(e: unknown): string {
   return e instanceof Error ? e.message : typeof e === "string" ? e : "Something went wrong";

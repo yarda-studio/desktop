@@ -3,7 +3,7 @@ import type { ChapterText, TextSpan, PresentationTheme } from "../lib/tauri";
 import { useAppStore, type DisplayPrefs } from "../store/app";
 import { PART_LABELS, type ThemeForSplit } from "../lib/verseSplit";
 import { contentStrongs } from "../lib/strongsMarkers";
-import { useTeamShareStore } from "../features/teamShare";
+import { animateScrollBy } from "../lib/animateScroll";
 
 export const FONT_FAMILY_CSS: Record<string, string> = {
   system: `-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`,
@@ -16,7 +16,7 @@ export const FONT_FAMILY_CSS: Record<string, string> = {
 const STRONGS_LEADING = 0.3;
 
 export function PrimaryPane({
-  chapter, loading, error, currentVerse, onStrongsClick, onVerseClick, onCrossRefClick, onCompareClick, onCommentaryClick, onNotesClick, onAddToServiceClick, showBorder, showStrongs, showCrossRefs, showRedLetter, showCommentary, showNotes, readingFontSize, displayPrefs, presentationTheme, fullscreen, scrollContainerRef, currentPart, onPartClick, activeVerseParts,
+  chapter, loading, error, currentVerse, onStrongsClick, onVerseClick, onPlayAudioClick, audioPlayingVerse, onCrossRefClick, onCompareClick, onCommentaryClick, onNotesClick, onAddToServiceClick, onSendToTeamClick, showBorder, showStrongs, showCrossRefs, showRedLetter, showCommentary, showNotes, readingFontSize, displayPrefs, presentationTheme, fullscreen, scrollContainerRef, splitLongVerses = false, currentPart, onPartClick, activeVerseParts,
 }: {
   chapter: ChapterText | null;
   loading: boolean;
@@ -24,12 +24,16 @@ export function PrimaryPane({
   currentVerse: number;
   onStrongsClick: (numbers: string[]) => void;
   onVerseClick: (verse: number) => void;
+  onPlayAudioClick?: (verse: number) => void;
+  audioPlayingVerse?: number | null;
   onCrossRefClick: (verse: number) => void;
   onCompareClick: (verse: number) => void;
   onCommentaryClick: (verse: number) => void;
   onNotesClick: (verse: number) => void;
   /** Omitted entirely in Study workspace — service queue is a Presentation-only feature. */
   onAddToServiceClick?: (verse: number) => void;
+  /** Omitted entirely in Study workspace — sending to team is a Presentation-only feature. */
+  onSendToTeamClick?: (verse: number) => void;
   showBorder: boolean;
   showStrongs: boolean;
   showCrossRefs: boolean;
@@ -41,6 +45,8 @@ export function PrimaryPane({
   presentationTheme?: PresentationTheme | null;
   fullscreen?: boolean;
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
+  /** Presentation-only: Study mode always leaves split verses off. */
+  splitLongVerses?: boolean;
   currentPart?: number;
   onPartClick?: (part: number) => void;
   /** Pre-measured split parts for the active verse, passed from ReadingView. */
@@ -52,10 +58,33 @@ export function PrimaryPane({
 
   useEffect(() => {
     if (!chapter) return;
+    const container = scrollRef.current;
+    if (!container) return;
     const isNewChapter = chapter !== prevChapterRef.current;
     prevChapterRef.current = chapter;
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-verse="${currentVerse}"]`);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: isNewChapter ? "start" : "nearest" });
+    const el = container.querySelector<HTMLElement>(`[data-verse="${currentVerse}"]`);
+    if (!el) return;
+
+    const containerRect = container.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    const desiredOffset =
+      rect.height >= container.clientHeight * 0.85
+        ? 24
+        : (container.clientHeight - rect.height) / 2;
+    const delta = rect.top - containerRect.top - desiredOffset;
+
+    if (isNewChapter) {
+      if (currentVerse <= 1) {
+        container.scrollTop = 0;
+        return;
+      }
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      container.scrollTop = Math.min(maxScroll, Math.max(0, container.scrollTop + delta));
+      return;
+    }
+
+    if (Math.abs(delta) < 1) return;
+    return animateScrollBy(container, delta, { durationMs: 480, easing: "inOut" });
   }, [chapter, currentVerse]);
 
   if (loading) return <div className="flex-1 flex items-center justify-center"><span className="font-body-ui text-body-ui text-on-surface-variant">Loading…</span></div>;
@@ -83,20 +112,23 @@ export function PrimaryPane({
             verse={v.verse}
             spans={v.spans}
             active={v.verse === currentVerse}
+            audioPlaying={audioPlayingVerse === v.verse}
             onStrongsClick={onStrongsClick}
             onVerseClick={() => onVerseClick(v.verse)}
+            onPlayAudioClick={onPlayAudioClick && (() => onPlayAudioClick(v.verse))}
             onCrossRefClick={() => onCrossRefClick(v.verse)}
             onCompareClick={() => onCompareClick(v.verse)}
             onCommentaryClick={() => onCommentaryClick(v.verse)}
             onNotesClick={() => onNotesClick(v.verse)}
             onAddToServiceClick={onAddToServiceClick && (() => onAddToServiceClick(v.verse))}
+            onSendToTeamClick={onSendToTeamClick && (() => onSendToTeamClick(v.verse))}
             showStrongs={showStrongs}
             showCrossRefs={showCrossRefs}
             showRedLetter={showRedLetter}
             showCommentary={showCommentary}
             showNotes={showNotes}
             textStyle={textStyle}
-            splitLongVerses={displayPrefs.splitLongVerses}
+            splitLongVerses={splitLongVerses}
             readingFontSize={readingFontSize}
             presentationTheme={presentationTheme}
             presentationContext={displayPrefs.presentationContext}
@@ -152,7 +184,7 @@ export function ParallelPane({ chapter, onStrongsClick, showStrongs, readingFont
 }
 
 export const VerseRow = memo(function VerseRow({
-  verse, spans, active, onStrongsClick, onVerseClick, onCrossRefClick, onCompareClick, onCommentaryClick, onNotesClick, onAddToServiceClick, showStrongs, showCrossRefs, showRedLetter, showCommentary, showNotes, textStyle, splitLongVerses, currentPart, onPartClick, precomputedSplitParts,
+  verse, spans, active, audioPlaying, onStrongsClick, onVerseClick, onPlayAudioClick, onCrossRefClick, onCompareClick, onCommentaryClick, onNotesClick, onAddToServiceClick, onSendToTeamClick, showStrongs, showCrossRefs, showRedLetter, showCommentary, showNotes, textStyle, splitLongVerses, currentPart, onPartClick, precomputedSplitParts,
   // These are kept in the interface for caller compatibility but unused here
   // since split parts are now pre-computed by ReadingView.
   readingFontSize: _readingFontSize, presentationTheme: _presentationTheme, presentationContext: _presentationContext, hPadPct: _hPadPct,
@@ -160,13 +192,16 @@ export const VerseRow = memo(function VerseRow({
   verse: number;
   spans: TextSpan[];
   active: boolean;
+  audioPlaying?: boolean;
   onStrongsClick: (numbers: string[]) => void;
   onVerseClick: () => void;
+  onPlayAudioClick?: () => void;
   onCrossRefClick: () => void;
   onCompareClick: () => void;
   onCommentaryClick: () => void;
   onNotesClick: () => void;
   onAddToServiceClick?: () => void;
+  onSendToTeamClick?: () => void;
   showStrongs: boolean;
   showCrossRefs: boolean;
   showRedLetter: boolean;
@@ -193,18 +228,28 @@ export const VerseRow = memo(function VerseRow({
   return (
     <div
       data-verse={verse}
-      className={`verse-container relative group flex gap-3 p-verse-padding rounded-lg transition-colors cursor-pointer ${
+      className={`verse-container relative group flex gap-3 p-verse-padding rounded-lg cursor-pointer transition-[background-color,box-shadow,opacity,color] duration-[450ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
         active
-          ? "row-selected"
+          ? audioPlaying
+            ? "row-selected shadow-[inset_3px_0_0_rgb(var(--col-primary)/0.65)]"
+            : "row-selected"
           : "hover:bg-on-surface/[0.03]"
       }`}
       onClick={onVerseClick}
     >
       <span
-        className={`font-verse-number text-verse-number mt-2 w-6 text-right select-none shrink-0 ${
-          active ? "text-primary font-bold" : "text-secondary"
+        className={`relative font-verse-number text-verse-number mt-2 w-7 text-right select-none shrink-0 transition-colors duration-[450ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+          audioPlaying || active ? "text-primary font-bold" : "text-secondary"
         }`}
       >
+        <span
+          className={`material-symbols-outlined text-[12px] absolute left-0 top-1/2 -translate-y-1/2 text-primary transition-[opacity,transform] duration-[450ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+            audioPlaying ? "opacity-100 scale-100 animate-pulse" : "opacity-0 scale-75 pointer-events-none"
+          }`}
+          aria-hidden="true"
+        >
+          graphic_eq
+        </span>
         {verse}
       </span>
       <div className="flex-1 min-w-0">
@@ -282,6 +327,18 @@ export const VerseRow = memo(function VerseRow({
       </div>
 
       <div className="verse-actions absolute -right-2 top-2 opacity-0 pointer-events-none flex flex-col gap-1 glass rounded-lg p-1 transition-opacity z-10">
+        {onPlayAudioClick && (
+          <button
+            className={`p-1 rounded hover:bg-secondary-container ${audioPlaying ? "text-primary" : "text-secondary hover:text-primary"}`}
+            title="Listen from this verse (KJV Audio)"
+            aria-label={`Listen from verse ${verse}`}
+            onClick={(e) => { e.stopPropagation(); onPlayAudioClick(); }}
+          >
+            <span className="material-symbols-outlined text-[16px]">
+              {audioPlaying ? "graphic_eq" : "volume_up"}
+            </span>
+          </button>
+        )}
         <button className="p-1 text-secondary hover:text-primary hover:bg-secondary-container rounded" title="Copy" aria-label="Copy verse">
           <span className="material-symbols-outlined text-[16px]">content_copy</span>
         </button>
@@ -331,26 +388,15 @@ export const VerseRow = memo(function VerseRow({
             <span className="material-symbols-outlined text-[16px]">playlist_add</span>
           </button>
         )}
-        <button
-          className="p-1 text-secondary hover:text-primary hover:bg-secondary-container rounded"
-          title="Send verse to team"
-          onClick={(e) => {
-            e.stopPropagation();
-            const text = spans
-              .filter((s) => !s.is_footnote && !s.is_title)
-              .map((s) => s.text)
-              .join("")
-              .replace(/\s+/g, " ")
-              .trim();
-            const currentRef = useAppStore.getState().currentRef;
-            void useTeamShareStore.getState().sendVerse({
-              ref: { book: currentRef.book, chapter: currentRef.chapter, verse },
-              text,
-            });
-          }}
-        >
-          <span className="material-symbols-outlined text-[16px]">forward_to_inbox</span>
-        </button>
+        {onSendToTeamClick && (
+          <button
+            className="p-1 text-secondary hover:text-primary hover:bg-secondary-container rounded"
+            title="Send verse to team"
+            onClick={(e) => { e.stopPropagation(); onSendToTeamClick(); }}
+          >
+            <span className="material-symbols-outlined text-[16px]">forward_to_inbox</span>
+          </button>
+        )}
       </div>
     </div>
   );

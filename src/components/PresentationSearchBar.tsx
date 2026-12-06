@@ -31,7 +31,7 @@ const ROUTE_UI: Record<QueryRoute["kind"], { icon: string; label: string }> = {
   empty: { icon: "auto_stories", label: "" },
   reference: { icon: "auto_stories", label: "Verse" },
   word: { icon: "search", label: "Text" },
-  ask: { icon: "auto_awesome", label: "Ask AI" },
+  ask: { icon: "auto_awesome", label: "Ask Scripture" },
 };
 
 /**
@@ -45,7 +45,6 @@ const PresentationSearchBar = forwardRef<PresentationSearchBarHandle, Props>(fun
   { baseRef, onNavigate }, ref,
 ) {
   const { primaryModule, showStrongs, setShowStrongs, searchHistory, clearSearchHistory } = useAppStore();
-  const aiOpen = useAiSearchStore((s) => s.open);
 
   // Same persistence path as Settings → "Show Strong's numbers".
   function toggleStrongs() {
@@ -235,27 +234,15 @@ const PresentationSearchBar = forwardRef<PresentationSearchBarHandle, Props>(fun
         <span className="font-body-ui font-medium text-[12px] hidden xl:inline">Strong's</span>
       </button>
 
-      <button
-        data-tour="live-ask"
-        onClick={() => useAiSearchStore.getState().toggle()}
-        aria-pressed={aiOpen}
-        className={`rounded-lg px-1.5 py-1 flex items-center gap-1 shrink-0 ${aiOpen ? "ctl-active" : "ctl text-on-surface-variant"}`}
-        title={forPlatform("Ask Scripture — find verses by describing them (Ctrl+Shift+K, or start the search bar with ?)")}
-        aria-label={`Ask Scripture ${aiOpen ? "open" : "closed"}`}
-      >
-        <span className="material-symbols-outlined text-[16px]">auto_awesome</span>
-        <span className="font-body-ui font-medium text-[12px] hidden xl:inline">Ask</span>
-      </button>
-
       <SearchHistoryMenu entries={searchHistory} onPick={runHistory} onClear={clearSearchHistory} />
 
       <div className="relative flex-1 min-w-[110px]">
-        <span className={`material-symbols-outlined absolute left-2 top-1/2 -translate-y-1/2 text-[17px] pointer-events-none select-none ${route.kind === "ask" ? "text-primary" : "text-on-surface-variant"}`}>
+        <span className={`material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 !text-[16px] pointer-events-none select-none ${route.kind === "ask" ? "text-primary" : "text-on-surface-variant"}`}>
           {ui.icon}
         </span>
         <input
           ref={inputRef}
-          className={`w-full pl-7 ${ui.label ? "pr-24" : "pr-8"} py-0.5 h-7 focus:outline-none text-[13px] font-body-ui transition-colors placeholder:text-on-surface-variant field rounded-lg`}
+          className={`w-full pl-9 ${ui.label ? "pr-24" : "pr-8"} py-0.5 h-7 focus:outline-none text-[13px] font-body-ui transition-colors placeholder:text-on-surface-variant field rounded-lg`}
           placeholder={forPlatform(`Verse (jn 3:16), word, or ${ASK_PREFIX} ask (Ctrl+K)`)}
           value={value}
           onChange={(e) => {

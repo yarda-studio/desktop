@@ -7,7 +7,7 @@ const base: NdiStatus = { supported: true, available: true, running: false, name
 test("a platform that can't capture says so before anything else", () => {
   const s = summarise({ ...base, supported: false, available: false });
   assert.equal(s.phase, "unsupported");
-  assert.match(s.line, /Windows is next/);
+  assert.match(s.line, /operating system/);
 });
 
 test("a missing NDI install points at ndi.video", () => {

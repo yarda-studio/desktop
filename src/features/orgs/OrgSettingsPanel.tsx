@@ -2,6 +2,14 @@ import { useState, useEffect } from "react";
 import { useOrgStore } from "./orgStore.ts";
 import { useAccountStore } from "../../store/accountStore.ts";
 import { useEntitlementStore } from "../entitlements/entitlementStore.ts";
+import {
+  detectDefaultCurrency,
+  formatTierPrice,
+  PRICING_TIERS,
+  teamMonthlyPoolForSeats,
+  type BillingInterval,
+  type PricingCurrency,
+} from "../entitlements/pricing.ts";
 import MembersTable from "./MembersTable.tsx";
 import InviteDialog from "./InviteDialog.tsx";
 import AcceptInviteDialog from "./AcceptInviteDialog.tsx";
@@ -29,7 +37,9 @@ export default function OrgSettingsPanel() {
   type Tab = "general" | "members" | "invites" | "audit" | "billing";
   const [activeTab, setActiveTab] = useState<Tab>("general");
   const [name, setName] = useState(activeOrg?.name ?? "");
-  const [quotaMode, setQuotaMode] = useState<"per_seat" | "pooled">(activeOrg?.quota_mode ?? "per_seat");
+  const [quotaMode, setQuotaMode] = useState<"per_seat" | "pooled">(activeOrg?.quota_mode ?? "pooled");
+  const [billingInterval, setBillingInterval] = useState<BillingInterval>("monthly");
+  const [billingCurrency, setBillingCurrency] = useState<PricingCurrency>(() => detectDefaultCurrency());
   const [savingGeneral, setSavingGeneral] = useState(false);
   const [generalSaved, setGeneralSaved] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -218,7 +228,7 @@ export default function OrgSettingsPanel() {
 
               <div className="space-y-2.5">
                 <label className="font-body-ui text-[13px] font-semibold text-on-surface block">
-                  AI Search Quota Mode
+                  Ask Scripture Quota Mode
                 </label>
                 <div className="space-y-2">
                   <label className="flex items-start gap-2.5 p-3 rounded-xl border border-outline-variant bg-surface-container-low/50 hover:bg-surface-container-low cursor-pointer transition-colors">
@@ -232,9 +242,9 @@ export default function OrgSettingsPanel() {
                       className="mt-0.5"
                     />
                     <div>
-                      <p className="font-body-ui text-[13px] font-bold text-on-surface">Per seat (Default)</p>
+                      <p className="font-body-ui text-[13px] font-bold text-on-surface">Per seat</p>
                       <p className="font-body-ui text-[12px] text-on-surface-variant mt-0.5">
-                        Each team member receives their own daily quota of AI scripture searches.
+                        Each team member uses an individual allowance of Ask Scripture searches.
                       </p>
                     </div>
                   </label>
@@ -250,9 +260,9 @@ export default function OrgSettingsPanel() {
                       className="mt-0.5"
                     />
                     <div>
-                      <p className="font-body-ui text-[13px] font-bold text-on-surface">Pooled quota</p>
+                      <p className="font-body-ui text-[13px] font-bold text-on-surface">Shared monthly pool (Default)</p>
                       <p className="font-body-ui text-[12px] text-on-surface-variant mt-0.5">
-                        All team members share one unified daily quota pool across the organization.
+                        All team members share one monthly search pool across the organization (1,500/mo on 5 seats, 2,500/mo on 10 seats).
                       </p>
                     </div>
                   </label>
@@ -456,6 +466,13 @@ export default function OrgSettingsPanel() {
                   <span className="font-semibold text-on-surface">{seatLimit} seats</span>
                 </div>
 
+                <div className="flex items-center justify-between text-[13px] font-body-ui">
+                  <span className="text-on-surface-variant">Monthly shared search pool:</span>
+                  <span className="font-semibold text-on-surface">
+                    {teamMonthlyPoolForSeats(seatLimit).toLocaleString()} searches / month
+                  </span>
+                </div>
+
                 {billing?.current_period_end && (
                   <div className="flex items-center justify-between text-[13px] font-body-ui">
                     <span className="text-on-surface-variant">Next billing date:</span>
@@ -466,19 +483,61 @@ export default function OrgSettingsPanel() {
                 )}
               </div>
 
-              <div className="p-3.5 rounded-xl border border-primary/20 bg-primary/5 flex items-center justify-between">
-                <div>
-                  <p className="font-body-ui text-[13px] font-bold text-on-surface">Need more seats?</p>
-                  <p className="font-body-ui text-[12px] text-on-surface-variant">
-                    Add seats at any time. Changes take effect immediately.
-                  </p>
+              <div className="p-3.5 rounded-xl border border-primary/20 bg-primary/5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-body-ui text-[13px] font-bold text-on-surface">Team Plans &amp; Seat Bundles</p>
+                    <p className="font-body-ui text-[12px] text-on-surface-variant">
+                      5 seats (1,500 shared/mo) or 10 seats (2,500 shared/mo). Annual saves 2 months.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setBillingCurrency(billingCurrency === "USD" ? "NGN" : "USD")}
+                      className="ctl rounded-md px-2 py-1 text-[11px] font-body-ui font-medium"
+                    >
+                      {billingCurrency}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBillingInterval(billingInterval === "monthly" ? "yearly" : "monthly")}
+                      className="ctl rounded-md px-2 py-1 text-[11px] font-body-ui font-medium"
+                    >
+                      {billingInterval === "yearly" ? "Annual (2 mos free)" : "Monthly"}
+                    </button>
+                  </div>
                 </div>
-                <button
-                  onClick={() => openCheckout("team", currentOrgId ?? undefined, seatLimit + 5)}
-                  className="btn-primary rounded-lg px-3.5 py-1.5 font-body-ui text-[12px] font-medium"
-                >
-                  Add 5 seats
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {PRICING_TIERS.filter((t) => t.plan === "team").map((tier) => (
+                    <button
+                      key={tier.id}
+                      type="button"
+                      onClick={() => openCheckout("team", currentOrgId ?? undefined, tier.seats, billingInterval)}
+                      className="ctl rounded-lg p-2.5 text-left hover:border-primary/50 transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-body-ui text-[12px] font-bold text-on-surface">{tier.name}</span>
+                        <span className="font-metadata-mono text-[12px] font-bold text-primary">
+                          {formatTierPrice(tier, billingCurrency, billingInterval)}
+                        </span>
+                      </div>
+                      <p className="font-body-ui text-[11px] text-on-surface-variant mt-0.5">
+                        {tier.monthlyAllowance}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between pt-1 border-t border-primary/10">
+                  <span className="font-body-ui text-[12px] text-on-surface-variant">Need custom seats?</span>
+                  <button
+                    type="button"
+                    onClick={() => openCheckout("team", currentOrgId ?? undefined, seatLimit + 5, billingInterval)}
+                    className="btn-primary rounded-lg px-3 py-1 font-body-ui text-[12px] font-medium"
+                  >
+                    Add 5 seats ({seatLimit + 5} total)
+                  </button>
+                </div>
               </div>
             </div>
           )}

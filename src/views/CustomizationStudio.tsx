@@ -2,6 +2,7 @@ import SegmentedControl from "../components/SegmentedControl";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type PresentationTheme, type PresentationThemeInput } from "../lib/tauri";
 import { emitPresentation } from "../lib/presentation";
+import { useWebOutput } from "../features/remote/webOutput";
 import { useAppStore } from "../store/app";
 import { STARTER_THEME, toInput, type ThemeElement, type ThemePreset } from "../lib/themeDraft";
 import ThemeLibrary from "../components/themeDesigner/ThemeLibrary";
@@ -57,11 +58,13 @@ export default function CustomizationStudio() {
     setBaseline(input);
   }, [selectedTheme?.id, selectedTheme?.updated_at, newTheme]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const webOutputEnabled = useWebOutput((s) => s.status.enabled);
+
   // ReadingView normally broadcasts live state. The designer is a separate view,
   // so it also broadcasts while it is open — otherwise “Use live” would not take
   // effect until the operator returned to the console.
   useEffect(() => {
-    if (!presentationActive || !primaryModule) return;
+    if ((!presentationActive && !webOutputEnabled) || !primaryModule) return;
     emitPresentation({
       book: currentRef.book,
       chapter: currentRef.chapter,
@@ -76,7 +79,7 @@ export default function CustomizationStudio() {
       readingFontSize,
       presentationTheme: activePresentationTheme,
     });
-  }, [presentationActive, primaryModule, currentRef, parallelModule, parallelMode, selectedStrongs, strongsGroup, strongsSource, displayPrefs, readingFontSize, activePresentationTheme]);
+  }, [presentationActive, webOutputEnabled, primaryModule, currentRef, parallelModule, parallelMode, selectedStrongs, strongsGroup, strongsSource, displayPrefs, readingFontSize, activePresentationTheme]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {

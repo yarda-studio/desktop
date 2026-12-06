@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useAppStore, itemEndVerse, serviceItemLabel, type ServiceItem } from "../store/app";
 import type { PresentationItemOverride, PresentationTheme } from "../lib/tauri";
+import Dropdown from "./Dropdown";
 
 export default function ServiceOrderPanel() {
   const {
@@ -284,10 +285,54 @@ function ItemOverrideEditor({ item, themes, onChange }: { item: ServiceItem; the
 
   return <div className="border-t border-outline-variant bg-surface-container-low px-3 py-3 space-y-3">
     <div className="flex items-center justify-between gap-2"><p className="font-body-ui font-medium text-[12px] text-primary">Item presentation overrides</p><button onClick={() => onChange(null)} className="text-[12px] font-body-ui text-secondary hover:text-error">Clear overrides</button></div>
-    <label className="block"><span className="field-label">Base theme</span><select value={value.theme_id ?? ""} onChange={(event) => update({ theme_id: event.target.value || undefined })} className="field-input text-[12px]"><option value="">Inherit active theme</option>{themes.map((theme) => <option key={theme.id} value={theme.id}>{theme.name}</option>)}</select></label>
+    <div className="block">
+      <span className="field-label">Base theme</span>
+      <Dropdown
+        size="compact"
+        value={value.theme_id ?? ""}
+        onChange={(theme_id) => update({ theme_id: theme_id || undefined })}
+        ariaLabel="Base theme"
+        options={[
+          { value: "", label: "Inherit active theme" },
+          ...themes.map((theme) => ({ value: theme.id, label: theme.name })),
+        ]}
+      />
+    </div>
     <OverrideRange label="Text scale" value={value.font_scale ?? 1} min={0.7} max={1.5} step={0.05} format={(number) => `${Math.round(number * 100)}%`} onChange={(font_scale) => update({ font_scale })} />
-    <label className="block"><span className="field-label">Reference position</span><select value={value.reference_position ?? ""} onChange={(event) => update({ reference_position: (event.target.value || undefined) as PresentationItemOverride["reference_position"] })} className="field-input text-[12px]"><option value="">Inherit theme</option>{["top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right"].map((position) => <option key={position} value={position}>{position.replace("-", " ")}</option>)}</select></label>
-    <div className="grid grid-cols-2 gap-2"><label className="block"><span className="field-label">Transition</span><select value={value.transition_type ?? ""} onChange={(event) => update({ transition_type: (event.target.value || undefined) as PresentationItemOverride["transition_type"] })} className="field-input text-[12px]"><option value="">Inherit</option><option value="fade">Fade</option><option value="slide">Slide up</option><option value="none">None</option></select></label><OverrideRange label="Duration" value={value.transition_duration ?? 300} min={0} max={1200} step={50} format={(number) => number ? `${number}ms` : "Instant"} onChange={(transition_duration) => update({ transition_duration })} /></div>
+    <div className="block">
+      <span className="field-label">Reference position</span>
+      <Dropdown
+        size="compact"
+        value={value.reference_position ?? ""}
+        onChange={(pos) => update({ reference_position: (pos || undefined) as PresentationItemOverride["reference_position"] })}
+        ariaLabel="Reference position"
+        options={[
+          { value: "", label: "Inherit theme" },
+          ...(["top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right"] as const).map((position) => ({
+            value: position,
+            label: position.replace("-", " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+          })),
+        ]}
+      />
+    </div>
+    <div className="grid grid-cols-2 gap-2">
+      <div className="block">
+        <span className="field-label">Transition</span>
+        <Dropdown
+          size="compact"
+          value={value.transition_type ?? ""}
+          onChange={(t) => update({ transition_type: (t || undefined) as PresentationItemOverride["transition_type"] })}
+          ariaLabel="Transition"
+          options={[
+            { value: "", label: "Inherit" },
+            { value: "fade", label: "Fade" },
+            { value: "slide", label: "Slide up" },
+            { value: "none", label: "None" },
+          ]}
+        />
+      </div>
+      <OverrideRange label="Duration" value={value.transition_duration ?? 300} min={0} max={1200} step={50} format={(number) => number ? `${number}ms` : "Instant"} onChange={(transition_duration) => update({ transition_duration })} />
+    </div>
     <label className="flex items-center justify-between gap-3 font-body-ui text-[12px] text-on-surface"><span>Auto-fit this verse</span><input type="checkbox" checked={value.auto_layout ?? true} onChange={(event) => update({ auto_layout: event.target.checked })} className="accent-primary" /></label>
     <label className="flex items-center justify-between gap-3 font-body-ui text-[12px] text-on-surface"><span>Custom text boxes</span><input type="checkbox" checked={customBoxes} onChange={(event) => updateCustomBoxes(event.target.checked)} className="accent-primary" /></label>
     {customBoxes && <div className="grid grid-cols-2 gap-x-3 gap-y-2"><OverrideRange label="Verse left" value={value.verse_box_x ?? 10} min={0} max={80} step={1} format={(number) => `${number}%`} onChange={(verse_box_x) => update({ verse_box_x })} /><OverrideRange label="Verse top" value={value.verse_box_y ?? 24} min={0} max={80} step={1} format={(number) => `${number}%`} onChange={(verse_box_y) => update({ verse_box_y })} /><OverrideRange label="Verse width" value={value.verse_box_width ?? 80} min={20} max={100} step={1} format={(number) => `${number}%`} onChange={(verse_box_width) => update({ verse_box_width })} /><OverrideRange label="Verse height" value={value.verse_box_height ?? 48} min={18} max={100} step={1} format={(number) => `${number}%`} onChange={(verse_box_height) => update({ verse_box_height })} /><OverrideRange label="Label left" value={value.reference_box_x ?? 10} min={0} max={80} step={1} format={(number) => `${number}%`} onChange={(reference_box_x) => update({ reference_box_x })} /><OverrideRange label="Label top" value={value.reference_box_y ?? 76} min={0} max={90} step={1} format={(number) => `${number}%`} onChange={(reference_box_y) => update({ reference_box_y })} /><OverrideRange label="Label width" value={value.reference_box_width ?? 80} min={16} max={100} step={1} format={(number) => `${number}%`} onChange={(reference_box_width) => update({ reference_box_width })} /><OverrideRange label="Label height" value={value.reference_box_height ?? 10} min={8} max={40} step={1} format={(number) => `${number}%`} onChange={(reference_box_height) => update({ reference_box_height })} /></div>}

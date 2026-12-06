@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { emitPresentation } from "../lib/presentation";
+import { useWebOutput } from "../features/remote/webOutput";
 import { useAppStore } from "../store/app";
 import type { VerseRef, DisplayPrefs } from "../store/app";
 import type { PresentationTheme } from "../lib/tauri";
@@ -30,14 +31,16 @@ export function usePresentationSync(args: {
   const strongsLive = useAppStore((s) => s.strongsLive);
   const strongsPage = useAppStore((s) => s.strongsPage);
   const strongsDoc = useAppStore((s) => s.strongsDoc);
+  const webOutputEnabled = useWebOutput((s) => s.status.enabled);
   const {
     presentationActive, primaryModule, currentRef, parallelModule,
     parallelMode, selectedStrongs, strongsGroup, strongsSource, displayPrefs,
     readingFontSize, presentationTheme, black, emergency, versePart, verseParts,
   } = args;
+  const outputActive = presentationActive || webOutputEnabled;
 
   useEffect(() => {
-    if (!presentationActive || !primaryModule) return;
+    if (!outputActive || !primaryModule) return;
     emitPresentation({
       book: currentRef.book,
       chapter: currentRef.chapter,
@@ -58,5 +61,5 @@ export function usePresentationSync(args: {
       versePart,
       verseParts,
     });
-  }, [presentationActive, currentRef, primaryModule, parallelModule, parallelMode, selectedStrongs, strongsGroup, strongsSource, strongsLive, strongsPage, strongsDoc, displayPrefs, readingFontSize, presentationTheme, black, emergency, versePart, verseParts]);
+  }, [outputActive, currentRef, primaryModule, parallelModule, parallelMode, selectedStrongs, strongsGroup, strongsSource, strongsLive, strongsPage, strongsDoc, displayPrefs, readingFontSize, presentationTheme, black, emergency, versePart, verseParts]);
 }

@@ -16,6 +16,8 @@ export type SetupPhase = "running" | "failed" | "complete";
 
 export const SETUP_LABELS: Record<string, string> = {
   KJV: "King James Bible",
+  BSB: "Berean Standard Bible",
+  engweb2025peb: "World English Bible",
   StrongsGreek: "Strong's Greek lexicon",
   StrongsHebrew: "Strong's Hebrew lexicon",
 };

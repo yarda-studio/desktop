@@ -10,7 +10,18 @@ import { remoteApi, type RemoteAction } from "./api";
 import { runRemoteCommand } from "./commands";
 import { useRemoteStore } from "./remoteStore";
 
-const ACTIONS: readonly string[] = ["next", "prev", "black", "clear", "standby", "timer-toggle", "timer-reset"];
+const ACTIONS: readonly string[] = [
+  "next",
+  "prev",
+  "black",
+  "clear",
+  "standby",
+  "timer-toggle",
+  "timer-reset",
+  "goto-live",
+  "goto-songs",
+  "goto-slides",
+];
 
 /** The text of the live scripture verse, for the phone to show. */
 function useLiveVerseText(enabled: boolean): string {

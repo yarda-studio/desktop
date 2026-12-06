@@ -24,7 +24,7 @@ export interface NdiSummary {
 /** Turn the raw status into what the panel says. */
 export function summarise(status: NdiStatus): NdiSummary {
   if (!status.supported) {
-    return { phase: "unsupported", line: "NDI output is available on Mac for now. Windows is next.", problem: false };
+    return { phase: "unsupported", line: "NDI output isn't available on this operating system yet.", problem: false };
   }
   if (!status.available) {
     return {

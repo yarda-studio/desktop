@@ -27,6 +27,9 @@ const ACTIONS: &[&str] = &[
     "standby",
     "timer-toggle",
     "timer-reset",
+    "goto-live",
+    "goto-songs",
+    "goto-slides",
 ];
 
 #[derive(Serialize, Deserialize, Default)]
@@ -92,6 +95,20 @@ pub struct OutputStatus {
     pub alpha_url: Option<String>,
     /// The worship team's stage display.
     pub stage_url: Option<String>,
+    /// Read-only mobile follow-along companion + sermon notepad on LAN Wi-Fi.
+    pub companion_url: Option<String>,
+    pub companion_qr_svg: Option<String>,
+}
+
+fn render_qr_svg(url: &str) -> Option<String> {
+    qrcode::QrCode::new(url.as_bytes()).ok().map(|code| {
+        code.render::<qrcode::render::svg::Color>()
+            .min_dimensions(220, 220)
+            .quiet_zone(true)
+            .dark_color(qrcode::render::svg::Color("#000000"))
+            .light_color(qrcode::render::svg::Color("#ffffff"))
+            .build()
+    })
 }
 
 fn new_token() -> Result<String, String> {
@@ -187,6 +204,28 @@ pub fn handle(
                     ..reply(204, "text/plain", "")
                 },
                 None => reply(400, "text/plain; charset=utf-8", "Unknown command"),
+            }
+        }
+        ("GET" | "POST", "/api/trigger") => {
+            let query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let action = query_param(query, "action").map(str::to_owned).or_else(|| {
+                serde_json::from_str::<serde_json::Value>(body)
+                    .ok()
+                    .and_then(|v| v.get("action").and_then(|a| a.as_str().map(str::to_owned)))
+            });
+            match action
+                .as_deref()
+                .and_then(|a| ACTIONS.iter().find(|known| **known == a))
+            {
+                Some(known) => Reply {
+                    action: Some(known),
+                    ..reply(
+                        200,
+                        "application/json",
+                        format!("{{\"ok\":true,\"action\":\"{known}\"}}"),
+                    )
+                },
+                None => reply(400, "text/plain; charset=utf-8", "Unknown trigger action"),
             }
         }
         _ => reply(404, "text/plain; charset=utf-8", "Not found"),
@@ -591,16 +630,7 @@ impl RemoteServer {
         let url = enabled
             .then(|| Self::base_url(&inner).map(|b| format!("{b}/?k={}", inner.config.token)))
             .flatten();
-        let qr_svg = url.as_deref().and_then(|u| {
-            qrcode::QrCode::new(u.as_bytes()).ok().map(|code| {
-                code.render::<qrcode::render::svg::Color>()
-                    .min_dimensions(220, 220)
-                    .quiet_zone(true)
-                    .dark_color(qrcode::render::svg::Color("#000000"))
-                    .light_color(qrcode::render::svg::Color("#ffffff"))
-                    .build()
-            })
-        });
+        let qr_svg = url.as_deref().and_then(render_qr_svg);
         RemoteStatus {
             enabled,
             url,
@@ -613,11 +643,15 @@ impl RemoteServer {
         let enabled = inner.config.output_enabled && inner.running.is_some();
         let base = enabled.then(|| Self::base_url(&inner)).flatten();
         let token = &inner.config.output_token;
+        let companion_url = base.as_ref().map(|b| format!("{b}/o/companion?k={token}"));
+        let companion_qr_svg = companion_url.as_deref().and_then(render_qr_svg);
         OutputStatus {
             enabled,
             output_url: base.as_ref().map(|b| format!("{b}/o/?k={token}")),
             alpha_url: base.as_ref().map(|b| format!("{b}/o/?k={token}&alpha=1")),
             stage_url: base.as_ref().map(|b| format!("{b}/o/stage?k={token}")),
+            companion_url,
+            companion_qr_svg,
         }
     }
 }

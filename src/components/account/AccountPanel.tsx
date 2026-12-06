@@ -6,6 +6,7 @@ import { SyncStatusPill, BackupsPanel } from "../../features/sync";
 import { SharedLibraryPanel } from "../../features/sharedLibrary";
 import ErrorBoundary from "../ErrorBoundary";
 import AccountDetails from "./AccountDetails";
+import PlanComparisonSection from "./PlanComparisonSection";
 import { planName } from "./planName";
 
 /** One line on the Account page: a title and description on the left, the value or action on the right. */
@@ -46,8 +47,9 @@ function AccountPanelContent() {
       ? "Personal subscription"
       : "Personal free account";
 
-  const limit = summary?.dailyLimit ?? entitlements.daily_searches;
-  const used = summary?.usedToday ?? 0;
+  const limit = summary?.dailyLimit ?? entitlements.search_limit ?? entitlements.daily_searches;
+  const used = summary?.usedToday ?? entitlements.searches_used ?? 0;
+  const quotaPeriod = summary?.quotaPeriod ?? entitlements.quota_period ?? "daily";
   const remaining = Math.max(0, limit - used);
 
   const syncMbUsed = (entitlements.sync_used_bytes / (1024 * 1024)).toFixed(1);
@@ -124,13 +126,20 @@ function AccountPanelContent() {
         </div>
       </Row>
 
-      <Row title="Ask Scripture usage" description="Searches used today. The count resets at midnight UTC.">
+      <Row
+        title="Ask Scripture usage"
+        description={
+          quotaPeriod === "monthly"
+            ? "Monthly Ask Scripture searches (resets on the 1st UTC)."
+            : "Searches used today (resets at midnight UTC)."
+        }
+      >
         <span className="font-body-ui text-[13px] font-semibold text-on-surface">
           {!signedIn
             ? "Sign in to see"
             : limit !== null
-              ? `${remaining} of ${limit} searches left today${entitlements.pooled ? " (team pool)" : ""}`
-              : `${used} searches used today`}
+              ? `${remaining} of ${limit} searches left ${quotaPeriod === "monthly" ? "this month" : "today"}${entitlements.pooled ? " (team pool)" : ""}`
+              : `${used} searches used ${quotaPeriod === "monthly" ? "this month" : "today"}`}
         </span>
       </Row>
 
@@ -169,6 +178,13 @@ function AccountPanelContent() {
           {actionError}
         </div>
       )}
+
+      <PlanComparisonSection
+        signedIn={signedIn}
+        activePlan={activePlan}
+        onRequireSignIn={openModal}
+        onError={setActionError}
+      />
 
       <OrgSettingsPanel />
 

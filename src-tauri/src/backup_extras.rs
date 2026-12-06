@@ -80,9 +80,37 @@ fn add_file<W: Write + Seek>(
     Ok(())
 }
 
+/// Returns true if a module directory (`modules/<id>/`) holds a key-locked /
+/// commercial `.conf` (has a `CipherKey` line), which must never be written into
+/// unencrypted portable backup ZIPs.
+fn is_locked_module_dir(dir: &Path) -> bool {
+    let mods_d = dir.join("mods.d");
+    let Ok(entries) = fs::read_dir(mods_d) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("conf") {
+            continue;
+        }
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if raw.lines().any(|line| {
+                line.trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("cipherkey")
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Add every file under `root` as `<prefix><relative path>`. Links are not
-/// followed, and a half-installed module (`.tmp-`, `.old-`, our own staging) is skipped.
+/// followed, half-installed modules (`.tmp-`, `.old-`, our own staging) are skipped,
+/// and cipher-locked commercial modules under `modules/` are excluded.
 fn add_tree<W: Write + Seek>(zip: &mut ZipWriter<W>, root: &Path, prefix: &str) -> Result<()> {
+    let is_modules_root = prefix == MODULES_PREFIX;
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, rel)) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -101,6 +129,9 @@ fn add_tree<W: Write + Seek>(zip: &mut ZipWriter<W>, root: &Path, prefix: &str) 
                     || name.starts_with(".old-")
                     || name.starts_with(STAGING_PREFIX))
             {
+                continue;
+            }
+            if at_top && is_modules_root && kind.is_dir() && is_locked_module_dir(&entry.path()) {
                 continue;
             }
             let child = format!("{rel}{name}");
@@ -504,6 +535,32 @@ mod tests {
             there.modules.join("ESV/keep").exists(),
             "modules not in the backup are untouched"
         );
+        let _ = fs::remove_dir_all(root_of(&f));
+        let _ = fs::remove_dir_all(root_of(&there));
+    }
+
+    #[test]
+    fn cipher_locked_modules_are_excluded_from_backups() {
+        let f = source("locked-from");
+        put(
+            &f.modules.join("PAIDNIV/mods.d/paidniv.conf"),
+            b"[PAIDNIV]\nDescription=Commercial NIV\nCipherKey=secret123\n",
+        );
+        put(
+            &f.modules.join("PAIDNIV/modules/texts/nt.bzz"),
+            b"protected",
+        );
+        let zip = pack(
+            &f,
+            Options {
+                include_modules: true,
+                include_videos: false,
+            },
+        );
+        let there = temp_folders("locked-to");
+        unpack(&zip, &there);
+        assert!(there.modules.join("KJV/mods.d/kjv.conf").exists());
+        assert!(!there.modules.join("PAIDNIV").exists());
         let _ = fs::remove_dir_all(root_of(&f));
         let _ = fs::remove_dir_all(root_of(&there));
     }

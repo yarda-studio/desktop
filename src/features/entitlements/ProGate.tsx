@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useEntitlementStore } from "./entitlementStore";
+import { detectDefaultCurrency, formatTierPrice, PRICING_TIERS } from "./pricing";
 
 interface Props {
   feature: string;
@@ -55,6 +56,11 @@ export default function ProGate({
 
   const displayTitle = title ?? info.title;
   const displayDescription = description ?? info.description;
+  const targetTier = PRICING_TIERS.find((t) =>
+    info.targetPlan === "team" ? t.id === "team_5" : t.id === "pro",
+  );
+  const defaultCurrency = detectDefaultCurrency();
+  const startingPrice = targetTier ? formatTierPrice(targetTier, defaultCurrency, "monthly") : null;
 
   async function handleUpgrade() {
     setUpgrading(true);
@@ -106,7 +112,9 @@ export default function ProGate({
         disabled={upgrading}
         className="btn-primary rounded-xl px-5 py-2.5 font-body-ui text-[13px] font-medium shadow-xs hover:opacity-95 disabled:opacity-40 mt-1"
       >
-        {upgrading ? "Launching checkout…" : `Upgrade to ${info.targetPlan === "team" ? "Team" : "Pro"}`}
+        {upgrading
+          ? "Launching checkout…"
+          : `Upgrade to ${info.targetPlan === "team" ? "Team" : "Pro"}${startingPrice ? ` · from ${startingPrice}` : ""}`}
       </button>
     </div>
   );

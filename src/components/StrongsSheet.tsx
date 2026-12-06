@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo } from "react";
 import { useAppStore } from "../store/app";
+import { useWebOutput } from "../features/remote/webOutput";
 import { useSheetVisibility } from "../hooks/useSheetVisibility";
 import { defaultLexiconSourceFor, strongsNumbers } from "../hooks/useStrongsEntry";
 import { useStrongsPages } from "../features/strongs/useStrongsPages";
@@ -476,6 +477,8 @@ export default function StrongsSheet({ docked = false, output }: {
     setStrongsDoc,
     presentationActive,
   } = useAppStore();
+  const webOutputEnabled = useWebOutput((s) => s.status.enabled);
+  const outputActive = presentationActive || webOutputEnabled;
   const fontFamily = FONT_FAMILY_CSS[displayPrefs.fontFamily] ?? FONT_FAMILY_CSS.system;
   // Docked in the live console, readingFontSize is the *output's* projector-sized
   // text — far too large for an operator panel — so it gets a fixed UI size.
@@ -573,11 +576,11 @@ export default function StrongsSheet({ docked = false, output }: {
     if (useAppStore.getState().strongsDoc !== doc) setStrongsDoc(doc);
   }, [publishes, doc, loading, selectedStrongs, setStrongsDoc]);
 
-  // Closing the output window takes the lookup off it — otherwise it would
-  // jump back on screen the next time the window opens.
+  // Closing the output takes the lookup off it — otherwise it would
+  // jump back on screen the next time an output opens.
   useEffect(() => {
-    if (!presentationActive && strongsLive) setStrongsLive(false);
-  }, [presentationActive, strongsLive, setStrongsLive]);
+    if (!outputActive && strongsLive) setStrongsLive(false);
+  }, [outputActive, strongsLive, setStrongsLive]);
 
   const visible = useSheetVisibility(isOpen);
 
@@ -701,19 +704,19 @@ export default function StrongsSheet({ docked = false, output }: {
       <div className="flex flex-col items-start">
         <button
           type="button"
-          disabled={!presentationActive || loading || !entry || !doc}
+          disabled={!outputActive || loading || !entry || !doc}
           onClick={() => setStrongsLive(!strongsLive)}
           className={`flex items-center gap-1.5 ${docked ? "px-2 py-0.5 text-[11.5px]" : "px-3 py-1 text-[12px]"} rounded-md font-body-ui font-bold whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
             strongsLive ? "btn-primary" : "ctl text-on-surface"
           }`}
-          title={presentationActive ? "Show this lookup full screen on the output (PageUp / PageDown step its pages)" : "Open the output window first"}
+          title={outputActive ? "Show this lookup full screen on the output (PageUp / PageDown step its pages)" : "Open the output window or enable web output first"}
         >
           <span className="material-symbols-outlined !text-[15px]">{strongsLive ? "cancel_presentation" : "cast"}</span>
           {strongsLive ? "On output — Clear" : "Show on output"}
         </button>
-        {!docked && !presentationActive && (
+        {!docked && !outputActive && (
           <span className="font-body-ui text-[11px] text-on-surface-variant mt-0.5">
-            Open the output window to show this on screen
+            Open the output window or enable web output to show this on screen
           </span>
         )}
       </div>

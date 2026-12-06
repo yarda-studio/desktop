@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useAppStore } from "../../store/app";
 import { addSlideToPlan } from "../plan/addToPlan";
 import type { SlideKind, SlideSummary } from "./api";
+import { importDeckFilePath } from "./deckImport";
 import { useSlidesLive } from "./liveStore";
 import SlideThumb from "./SlideThumb";
 import { useSlidesStore } from "./slidesStore";
@@ -17,6 +19,38 @@ export default function SlideLibrary() {
   const compactness = useAppStore((s) => s.consoleCompactness);
   const thumbWidth = Math.round(70 - (compactness / 100) * 18);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [importingStatus, setImportingStatus] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  async function handleImportDeck() {
+    setImportError(null);
+    let picked: string | string[] | null;
+    try {
+      picked = await openDialog({
+        multiple: true,
+        filters: [{ name: "PowerPoint or PDF", extensions: ["pptx", "pdf"] }],
+      });
+    } catch (e) {
+      setImportError(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
+    if (paths.length === 0) return;
+    setImportingStatus("Starting import…");
+    try {
+      let lastId: number | null = null;
+      for (const p of paths) {
+        const doc = await importDeckFilePath(p, setImportingStatus);
+        if (doc.id !== null) lastId = doc.id;
+      }
+      await refresh();
+      if (lastId !== null) select(lastId);
+    } catch (e) {
+      setImportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setImportingStatus(null);
+    }
+  }
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { setConfirmDelete(false); }, [selectedId]);
@@ -54,7 +88,20 @@ export default function SlideLibrary() {
           <span className="hidden sm:inline">New free-form</span>
           <span className="sm:hidden">Free-form</span>
         </button>
+        <button
+          onClick={() => void handleImportDeck()}
+          disabled={Boolean(importingStatus)}
+          title="Import a .pptx or .pdf presentation into Slides"
+          className="flex items-center gap-1.5 h-[var(--c-search-h,34px)] px-2.5 rounded-md ctl font-body-ui text-[12px] text-on-surface shrink-0 disabled:opacity-50"
+        >
+          <span className="material-symbols-outlined text-[17px]" aria-hidden="true">upload_file</span>
+          <span className="hidden md:inline">{importingStatus ?? "Import PPTX / PDF"}</span>
+          <span className="md:hidden">{importingStatus ? "Importing…" : "Import"}</span>
+        </button>
       </div>
+      {importError && (
+        <p className="px-[var(--c-search-mx,12px)] pb-2 text-[12px] text-error font-body-ui">{importError}</p>
+      )}
 
       <div role="row" className={`${GRID} border-y border-outline-variant bg-surface-container-low/60 shrink-0`}>
         {["Title", "Type", "Modified"].map((h) => (

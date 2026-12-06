@@ -7,6 +7,7 @@
 
 pub mod model;
 pub mod pictures;
+pub mod pptx;
 pub mod store;
 
 pub use model::{SlideDoc, SlideSummary};

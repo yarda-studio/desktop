@@ -214,14 +214,14 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
   // An announcement / free-form slide replaces scripture the same way.
   if (state?.slideDoc) {
     return state.black
-      ? <div className="h-full bg-black" />
+      ? <div className="h-full bg-black output-black" />
       : <SlideStage slide={state.slideDoc} theme={state.presentationTheme} stage={stage} />;
   }
 
   // A song slide replaces scripture entirely, so it doesn't wait on a chapter.
   if (state?.slide) {
     return state.black
-      ? <div className="h-full bg-black" />
+      ? <div className="h-full bg-black output-black" />
       : <SongSlideStage slide={state.slide} theme={state.presentationTheme} stage={stage} />;
   }
 
@@ -229,7 +229,7 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
   // chapter is slow or failed to load.
   if (state?.strongsDoc && !chapter && !state.black) {
     return (
-      <div className="relative h-full bg-black overflow-hidden">
+      <div className="relative h-full bg-black output-backdrop overflow-hidden">
         <StrongsLive
           doc={state.strongsDoc}
           page={state.strongsPage ?? 0}
@@ -243,7 +243,7 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
 
   if (!state || !chapter) {
     return (
-      <div className="h-full bg-black flex flex-col items-center justify-center gap-4">
+      <div className="h-full bg-black output-waiting flex flex-col items-center justify-center gap-4">
         <span className="material-symbols-outlined text-[48px] text-white/20">slideshow</span>
         <p className="font-body-ui text-[15px] text-white/30 tracking-wide">
           Waiting for operator console…
@@ -253,7 +253,7 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
   }
 
   if (state.black) {
-    return <div className="h-full bg-black" />;
+    return <div className="h-full bg-black output-black" />;
   }
 
   const ctx = state.displayPrefs.presentationContext ?? 1;

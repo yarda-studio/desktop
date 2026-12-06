@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>Yarda Follow Along</title>
+<style>
+  :root { --bg:#0d1417; --card:#141e22; --line:rgba(255,255,255,0.1); --text:#f5f7f8; --dim:#8ea89c; --accent:#6b9e43; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f8f6f0; --card:#ffffff; --line:rgba(20,24,28,0.12); --text:#1a1d20; --dim:#5b6770; --accent:#3e6e24; }
+  }
+  * { box-sizing:border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; }
+  body { max-width:680px; margin:0 auto; padding:max(16px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:14px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  h1 { font-size:16px; margin:0; font-weight:700; }
+  .status { font-size:12px; color:var(--dim); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; }
+  .kicker { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--accent); font-weight:700; margin:0 0 6px; }
+  .ref { font-size:20px; font-weight:700; margin:0 0 8px; }
+  .body-text { font-size:17px; margin:0; white-space:pre-wrap; font-family:Georgia,serif; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+  button { font:inherit; cursor:pointer; border-radius:10px; border:1px solid var(--line); background:transparent; color:var(--text); padding:8px 12px; font-size:13px; font-weight:600; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  textarea { width:100%; min-height:150px; border-radius:12px; border:1px solid var(--line); background:var(--bg); color:var(--text); padding:12px; font:14px/1.5 inherit; resize:vertical; }
+  .history { display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; }
+  .chip { white-space:nowrap; font-size:12px; padding:5px 10px; border-radius:99px; border:1px solid var(--line); background:var(--card); color:var(--text); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Yarda Follow Along</h1>
+  <span class="status" id="status">Connecting…</span>
+</header>
+
+<section class="card" aria-live="polite">
+  <p class="kicker" id="kicker">Live Service</p>
+  <p class="ref" id="ref">Waiting for speaker…</p>
+  <p class="body-text" id="content">Live verses and song lyrics will appear here automatically.</p>
+  <div class="actions">
+    <button type="button" class="primary" id="saveVerse" disabled>Save to My Notes</button>
+  </div>
+</section>
+
+<div class="history" id="history" hidden></div>
+
+<section class="card">
+  <p class="kicker">My Sermon Notes (saved on this phone)</p>
+  <textarea id="notes" placeholder="Take sermon notes here — tap 'Save to My Notes' above to clip any live verse."></textarea>
+  <div class="actions">
+    <button type="button" id="copyNotes">Copy Notes</button>
+    <button type="button" id="exportNotes">Download .md</button>
+  </div>
+</section>
+
+<script>
+(function () {
+  var key = new URLSearchParams(location.search).get("k") || "";
+  var q = "?k=" + encodeURIComponent(key);
+  var $ = function (id) { return document.getElementById(id); };
+  var version = -1, chapterCache = {}, historyItems = [], currentClip = "";
+  var NOTES_KEY = "yarda.companion.notes";
+
+  $("notes").value = localStorage.getItem(NOTES_KEY) || "";
+  $("notes").addEventListener("input", function () {
+    localStorage.setItem(NOTES_KEY, $("notes").value);
+  });
+
+  function renderHistory() {
+    var box = $("history");
+    box.hidden = historyItems.length === 0;
+    box.textContent = "";
+    historyItems.forEach(function (item) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip";
+      b.textContent = item.label;
+      b.onclick = function () {
+        $("notes").value = ($("notes").value ? $("notes").value + "\n\n" : "") + item.clip;
+        localStorage.setItem(NOTES_KEY, $("notes").value);
+      };
+      box.appendChild(b);
+    });
+  }
+
+  function rememberClip(label, clip) {
+    if (!label || !clip) return;
+    if (historyItems.length && historyItems[0].label === label) return;
+    historyItems = [{ label: label, clip: clip }].concat(historyItems.filter(function (x) { return x.label !== label; })).slice(0, 12);
+    renderHistory();
+  }
+
+  function versePlainText(v) {
+    return (v && v.spans ? v.spans : []).filter(function (s) { return !s.is_footnote && !s.is_title; }).map(function (s) { return s.text; }).join("").replace(/\s+/g, " ").trim();
+  }
+
+  function updateFromPresentation(p) {
+    if (!p || p.black || p.emergency) {
+      $("kicker").textContent = "Live Service";
+      $("ref").textContent = p && p.emergency ? "Standby" : "Waiting for next item";
+      $("content").textContent = "";
+      currentClip = "";
+      $("saveVerse").disabled = true;
+      return;
+    }
+    if (p.slideDoc) {
+      $("kicker").textContent = "Slide";
+      $("ref").textContent = p.slideDoc.title || "Announcement";
+      var txt = (p.slideDoc.elements || []).filter(function (e) { return e.kind === "text" && e.text; }).map(function (e) { return e.text; }).join("\n\n");
+      $("content").textContent = txt || "(Visual slide)";
+      currentClip = "**" + $("ref").textContent + "**\n" + (txt || "");
+      $("saveVerse").disabled = !txt;
+      return;
+    }
+    if (p.slide) {
+      $("kicker").textContent = "Worship Lyrics";
+      $("ref").textContent = (p.slide.songTitle || "Song") + (p.slide.label ? " · " + p.slide.label : "");
+      var lines = (p.slide.lines || []).join("\n");
+      $("content").textContent = lines;
+      currentClip = "**" + $("ref").textContent + "**\n" + lines;
+      $("saveVerse").disabled = !lines;
+      return;
+    }
+    if (p.book && p.chapter && p.verse) {
+      var mod = p.primaryModule || "KJV";
+      var label = p.book + " " + p.chapter + ":" + p.verse + " (" + mod + ")";
+      $("kicker").textContent = "Scripture";
+      $("ref").textContent = label;
+      var ckey = mod + "|" + p.book + "|" + p.chapter;
+      var applyChapter = function (ch) {
+        var found = (ch && ch.verses || []).find(function (v) { return v.verse === p.verse; });
+        var text = found ? versePlainText(found) : "";
+        $("content").textContent = text || "Follow along in your Bible.";
+        currentClip = text ? ("**[" + label + "]** " + text) : label;
+        $("saveVerse").disabled = !currentClip;
+        rememberClip(p.book + " " + p.chapter + ":" + p.verse, currentClip);
+      };
+      if (chapterCache[ckey]) { applyChapter(chapterCache[ckey]); return; }
+      fetch("/o/api/chapter" + q + "&module=" + encodeURIComponent(mod) + "&book=" + encodeURIComponent(p.book) + "&chapter=" + p.chapter, { cache: "no-store" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (ch) { if (ch) { chapterCache[ckey] = ch; applyChapter(ch); } })
+        .catch(function () {});
+    }
+  }
+
+  $("saveVerse").onclick = function () {
+    if (!currentClip) return;
+    $("notes").value = ($("notes").value ? $("notes").value + "\n\n" : "") + currentClip;
+    localStorage.setItem(NOTES_KEY, $("notes").value);
+  };
+  $("copyNotes").onclick = function () {
+    if (navigator.clipboard && $("notes").value) navigator.clipboard.writeText($("notes").value);
+  };
+  $("exportNotes").onclick = function () {
+    var blob = new Blob([$("notes").value || ""], { type: "text/markdown;charset=utf-8" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "sermon-notes-" + new Date().toISOString().slice(0, 10) + ".md";
+    a.click();
+  };
+
+  function poll() {
+    fetch("/o/api/state" + q + "&v=" + version, { cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (d) {
+        $("status").textContent = "Live · Connected";
+        if (d.changed) { version = d.v; updateFromPresentation(d.presentation); }
+      })
+      .catch(function () { $("status").textContent = "Reconnecting…"; })
+      .finally(function () { setTimeout(poll, 900); });
+  }
+  poll();
+})();
+</script>
+</body>
+</html>

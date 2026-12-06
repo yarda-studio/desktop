@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Yarda",
-  "version": "0.7.4",
+  "version": "0.7.7",
   "identifier": "com.yarda.app",
   "build": {
     "frontendDist": "../dist",
@@ -19,6 +19,7 @@
         "minHeight": 520,
         "resizable": true,
         "fullscreen": false,
+        "visible": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "trafficLightPosition": {
@@ -28,12 +29,13 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost; media-src 'self' asset: https://asset.localhost; font-src 'self' data: asset: https://asset.localhost; connect-src ipc: http://ipc.localhost https://*.supabase.co; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
-      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost; media-src 'self' asset: https://asset.localhost; font-src 'self' data: asset: https://asset.localhost; connect-src ipc: http://ipc.localhost https://*.supabase.co ws://localhost:1420 http://localhost:1420",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost; media-src 'self' asset: https://asset.localhost https://archive.org https://*.archive.org https://audio.bible.helloao.org; font-src 'self' data: asset: https://asset.localhost; connect-src ipc: http://ipc.localhost https://*.supabase.co wss://api.deepgram.com wss://*.modal.run ws://127.0.0.1:* http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost; media-src 'self' asset: https://asset.localhost https://archive.org https://*.archive.org https://audio.bible.helloao.org; font-src 'self' data: asset: https://asset.localhost; connect-src ipc: http://ipc.localhost https://*.supabase.co wss://api.deepgram.com wss://*.modal.run ws://127.0.0.1:* http://127.0.0.1:* ws://localhost:1420 http://localhost:1420",
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$APPDATA/media/**"
+          "$APPDATA/media/**",
+          "$APPDATA/audio/**"
         ]
       }
     }
@@ -50,7 +52,8 @@
     ],
     "macOS": {
       "signingIdentity": "-",
-      "hardenedRuntime": true
+      "hardenedRuntime": true,
+      "entitlements": "./Entitlements.plist"
     },
     "createUpdaterArtifacts": true
   },

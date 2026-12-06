@@ -4,6 +4,7 @@ import {
   AiSearchError, type AiHit, type Quota,
 } from "../lib/aiSearch";
 import { useAccountStore } from "./accountStore";
+import { useAssistantDock } from "../components/aiSearch/assistantDockStore";
 
 type Phase = "idle" | "loading" | "done" | "error";
 
@@ -39,18 +40,31 @@ export function resumePendingQuestion() {
 }
 
 export const useAiSearchStore = create<AiSearchState>()((set, get) => ({
-  open: false,
+  open: useAssistantDock.getState().mode === "ask",
   query: "",
   phase: "idle",
   hits: [],
   error: null,
   quota: null,
 
-  setOpen: (open) => set({ open }),
-  toggle: () => set((s) => ({ open: !s.open })),
+  setOpen: (open) => {
+    if (open) {
+      useAssistantDock.getState().openTab("ask");
+      set({ open: true });
+    } else {
+      useAssistantDock.getState().openTab("listen");
+      set({ open: false });
+    }
+  },
+  toggle: () => {
+    const nextMode = useAssistantDock.getState().mode === "ask" ? "listen" : "ask";
+    useAssistantDock.getState().openTab(nextMode);
+    set({ open: nextMode === "ask" });
+  },
 
   ask: (raw) => {
     const query = raw.trim();
+    useAssistantDock.getState().openTab("ask");
     set({ open: true });
     if (!query) return;
 
@@ -96,3 +110,10 @@ export const useAiSearchStore = create<AiSearchState>()((set, get) => ({
     set({ phase: "idle", hits: [], error: null, query: "", quota: null });
   },
 }));
+
+useAssistantDock.subscribe((dock) => {
+  const nextOpen = dock.mode === "ask";
+  if (useAiSearchStore.getState().open !== nextOpen) {
+    useAiSearchStore.setState({ open: nextOpen });
+  }
+});

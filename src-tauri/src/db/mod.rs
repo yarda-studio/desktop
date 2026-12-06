@@ -80,6 +80,7 @@ impl Database {
             (19, SCHEMA_V19_THEME_BACKGROUND_VIDEO),
             (20, SCHEMA_V20_SYNC_STATE),
             (21, SCHEMA_V21_REFERENCE_FOLLOW_VERSE),
+            (22, SCHEMA_V22_STARTER_WORSHIP_THEMES),
         ]
     }
 
@@ -2609,6 +2610,65 @@ ALTER TABLE presentation_themes ADD COLUMN reference_follow_verse INTEGER NOT NU
 ALTER TABLE presentation_themes ADD COLUMN reference_verse_ratio REAL NOT NULL DEFAULT 0.35;
 "#;
 
+/// v22: curated starter worship, teaching, and bright-room sanctuary themes.
+const SCHEMA_V22_STARTER_WORSHIP_THEMES: &str = r#"
+INSERT OR IGNORE INTO presentation_themes (
+    id, name, background_color, background_gradient, text_color, reference_color,
+    font_family, text_align, font_scale, safe_margin, text_shadow, is_default,
+    text_font_weight, reference_font_scale, reference_font_weight, reference_position,
+    verse_box_x, verse_box_y, verse_box_width, verse_box_height,
+    reference_box_x, reference_box_y, reference_box_width, reference_box_height,
+    auto_layout, min_font_scale, transition_type, transition_duration, is_builtin,
+    scroll_v_padding, font_size, line_spacing, letter_spacing,
+    background_image, background_image_dim, verse_box_fill
+) VALUES
+(
+    'builtin-sunrise', 'Sunrise Sanctuary', '#1a0a04',
+    'radial-gradient(circle at 75% 22%, #6e2f0e 0%, #2a1005 52%, #110602 100%)',
+    '#fff8ee', '#f8d58c', 'serif', 'center', 1, 5, 1, 0,
+    600, 1, 500, 'bottom-center',
+    10, 24, 80, 48, 10, 76, 80, 10,
+    1, 0.65, 'fade', 300, 1,
+    32, 58, 0.3, 0, NULL, 0.35, NULL
+),
+(
+    'builtin-cathedral', 'Cathedral Navy', '#061128',
+    'linear-gradient(150deg, #091834 0%, #163063 52%, #050b18 100%)',
+    '#ffffff', '#9bc0f5', 'system', 'center', 1, 5, 1, 0,
+    600, 1, 500, 'bottom-center',
+    10, 24, 80, 48, 10, 76, 80, 10,
+    1, 0.65, 'fade', 300, 1,
+    32, 58, 0.3, 0, NULL, 0.35, NULL
+),
+(
+    'builtin-emerald', 'Olive Sanctuary', '#061a14',
+    'linear-gradient(155deg, #072219 0%, #124032 50%, #04120d 100%)',
+    '#f6fbf8', '#a6dec5', 'serif', 'center', 1, 5, 1, 0,
+    600, 1, 500, 'bottom-center',
+    10, 24, 80, 48, 10, 76, 80, 10,
+    1, 0.65, 'fade', 300, 1,
+    32, 58, 0.3, 0, NULL, 0.35, NULL
+),
+(
+    'builtin-royal', 'Royal Evening', '#130722',
+    'radial-gradient(circle at 30% 25%, #3d1866 0%, #1b0b2e 58%, #0c0416 100%)',
+    '#ffffff', '#d6b8ff', 'system', 'center', 1, 5, 1, 0,
+    600, 1, 500, 'bottom-center',
+    10, 24, 80, 48, 10, 76, 80, 10,
+    1, 0.65, 'fade', 300, 1,
+    32, 58, 0.3, 0, NULL, 0.35, NULL
+),
+(
+    'builtin-daylight', 'Warm Parchment', '#f7f2e7',
+    'linear-gradient(160deg, #faf6ed 0%, #ede3cf 100%)',
+    '#1f1b16', '#7a5426', 'serif', 'center', 1, 5, 0, 0,
+    600, 1, 600, 'bottom-center',
+    10, 24, 80, 48, 10, 76, 80, 10,
+    1, 0.65, 'fade', 300, 1,
+    32, 58, 0.3, 0, NULL, 0.35, NULL
+);
+"#;
+
 /// v20: cloud sync state tracking and stable UUIDs across devices
 const SCHEMA_V20_SYNC_STATE: &str = r#"
 CREATE TABLE IF NOT EXISTS sync_state (
@@ -3295,7 +3355,7 @@ mod tests {
         // frontend's activePresentationTheme hydration) assumes there's
         // always exactly one default theme.
         let remaining = db.list_presentation_themes().unwrap();
-        assert_eq!(remaining.len(), 3);
+        assert_eq!(remaining.len(), 8);
         assert!(remaining.iter().all(|t| t.is_builtin));
         assert_eq!(remaining.iter().filter(|t| t.is_default).count(), 1);
         let default = remaining.iter().find(|t| t.is_default).unwrap();
@@ -3351,7 +3411,7 @@ mod tests {
         // a user as "I can't delete created themes."
         let (db, path) = temp_db("presentation-theme-delete");
         let before = db.list_presentation_themes().unwrap();
-        assert_eq!(before.len(), 3); // the seeded built-ins (Midnight is the default)
+        assert_eq!(before.len(), 8); // the seeded built-ins (Midnight is the default)
 
         let input = PresentationThemeInput {
             name: "Custom theme".into(),
@@ -3397,7 +3457,7 @@ mod tests {
         db.delete_presentation_theme(&created.id).unwrap();
 
         let after = db.list_presentation_themes().unwrap();
-        assert_eq!(after.len(), 3, "the created theme should be gone");
+        assert_eq!(after.len(), 8, "the created theme should be gone");
         assert!(after.iter().all(|t| t.id != created.id));
 
         // Deleting an id that no longer exists (already gone, or never

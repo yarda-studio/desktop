@@ -37,6 +37,8 @@ export const slidesApi = {
   remove: (id: number) => invoke<void>("delete_slide", { id }),
   schedule: () => invoke<SlideSummary[]>("get_slide_schedule"),
   setSchedule: (ids: number[]) => invoke<void>("set_slide_schedule", { ids }),
+  importPptx: (path: string) => invoke<SlideDoc>("import_pptx_slide", { path }),
+  readPdfBytes: (path: string) => invoke<number[]>("read_slide_pdf_bytes", { path }),
 };
 
 let counter = 0;

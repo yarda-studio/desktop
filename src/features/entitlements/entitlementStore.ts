@@ -18,7 +18,12 @@ interface EntitlementState {
   // Actions
   refresh: () => Promise<void>;
   has: (feature: string) => boolean;
-  openCheckout: (plan: "pro" | "team", orgId?: string, seats?: number) => Promise<void>;
+  openCheckout: (
+    plan: "pro" | "team",
+    orgId?: string,
+    seats?: number,
+    interval?: "monthly" | "yearly",
+  ) => Promise<void>;
   openPortal: (orgId?: string) => Promise<void>;
 
   // Direct getters for convenience
@@ -64,8 +69,13 @@ export const useEntitlementStore = create<EntitlementState>()((set, get) => ({
     }
   },
 
-  openCheckout: async (plan: "pro" | "team", orgId?: string, seats?: number) => {
-    const url = await createCheckout({ plan, org_id: orgId, seats });
+  openCheckout: async (
+    plan: "pro" | "team",
+    orgId?: string,
+    seats?: number,
+    interval?: "monthly" | "yearly",
+  ) => {
+    const url = await createCheckout({ plan, org_id: orgId, seats, interval });
     try {
       await shellOpen(url);
     } catch {

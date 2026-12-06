@@ -16,7 +16,12 @@ export interface Entitlements {
   source: "personal" | "org";
   org_id: string | null;
   daily_searches: number;
+  quota_period: "daily" | "monthly";
+  search_limit: number;
+  searches_used: number;
+  search_remaining: number;
   pooled: boolean;
+  pool_limit: number | null;
   features: Record<string, boolean>;
   sync_storage_mb: number;
   sync_used_bytes: number;
@@ -27,8 +32,13 @@ export const FREE_ENTITLEMENTS: Entitlements = {
   plan: "free",
   source: "personal",
   org_id: null,
-  daily_searches: 50,
+  daily_searches: 5,
+  quota_period: "daily",
+  search_limit: 5,
+  searches_used: 0,
+  search_remaining: 5,
   pooled: false,
+  pool_limit: null,
   features: {},
   sync_storage_mb: 0,
   sync_used_bytes: 0,
@@ -55,12 +65,23 @@ export async function fetchEntitlements(): Promise<Entitlements> {
     }
 
     const raw = data as any;
+    const searchLimit = Number(raw.search_limit ?? raw.daily_searches) || 5;
+    const searchesUsed = Number(raw.searches_used) || 0;
+    const searchRemaining =
+      raw.search_remaining != null
+        ? Math.max(Number(raw.search_remaining) || 0, 0)
+        : Math.max(searchLimit - searchesUsed, 0);
     return {
       plan: String(raw.plan ?? "free"),
       source: raw.source === "org" ? "org" : "personal",
       org_id: raw.org_id ? String(raw.org_id) : null,
-      daily_searches: Number(raw.daily_searches) || 50,
+      daily_searches: Number(raw.daily_searches) || searchLimit,
+      quota_period: raw.quota_period === "monthly" ? "monthly" : "daily",
+      search_limit: searchLimit,
+      searches_used: searchesUsed,
+      search_remaining: searchRemaining,
       pooled: Boolean(raw.pooled),
+      pool_limit: raw.pool_limit != null ? Number(raw.pool_limit) : null,
       features: raw.features && typeof raw.features === "object" ? raw.features : {},
       sync_storage_mb: Number(raw.sync_storage_mb) || 0,
       sync_used_bytes: Number(raw.sync_used_bytes) || 0,

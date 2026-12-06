@@ -11,6 +11,7 @@ mod songs;
 mod sword;
 mod types;
 mod versification;
+mod window_state;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::Manager;
@@ -21,37 +22,14 @@ pub(crate) fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The configured 1280x800 window is larger than many screens once display scaling is applied,
-/// which left the app cut off at first launch. Shrink it to fit the monitor's usable area.
-fn fit_main_window_to_screen(app: &tauri::App) {
-    let Some(win) = app.get_webview_window("main") else {
-        return;
-    };
-    let Ok(Some(monitor)) = win.current_monitor() else {
-        return;
-    };
-    let scale = monitor.scale_factor();
-    let screen = monitor.size().to_logical::<f64>(scale);
-    // Leave room for the taskbar / menu bar and window chrome.
-    let max_w = (screen.width * 0.94).floor();
-    let max_h = (screen.height * 0.88).floor();
-    let w = 1280f64.min(max_w);
-    let h = 800f64.min(max_h);
-    let _ = win.set_min_size(Some(tauri::LogicalSize::new(
-        720f64.min(max_w),
-        520f64.min(max_h),
-    )));
-    let _ = win.set_size(tauri::LogicalSize::new(w, h));
-    let _ = win.center();
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
+        .on_window_event(window_state::handle_window_event)
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -61,8 +39,6 @@ pub fn run() {
 
             install_panic_hook(data_dir.join("crash.log"));
 
-            fit_main_window_to_screen(app);
-
             let old_db = data_dir.join("scriptura.db");
             let yarda_db = data_dir.join("yarda.db");
             // The database used to be called scriptura.db; carry it over once.
@@ -71,6 +47,8 @@ pub fn run() {
             }
             let db_path = yarda_db;
             let db = db::Database::open(&db_path).expect("failed to open database");
+            let tracker = window_state::restore_main_window(app, &db);
+            app.manage(tracker);
             // Managed as Arc so command handlers can clone an owned, 'static handle
             // to move into tokio::task::spawn_blocking — see commands/mod.rs — instead
             // of the raw-pointer-cast pattern that used to bypass the borrow checker.
@@ -200,6 +178,32 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_chapter,
             commands::get_verse,
+            commands::get_kjv_audio_chapter,
+            commands::get_kjv_audio_envelope,
+            commands::get_kjv_audio_verse_timings,
+            commands::download_kjv_audio_book,
+            commands::download_kjv_audio_pack,
+            commands::cancel_kjv_audio_pack_download,
+            commands::get_audio_preferences,
+            commands::set_audio_preferences,
+            commands::get_kjv_audio_cache_stats,
+            commands::clear_kjv_audio_cache,
+            commands::get_local_stt_status,
+            commands::download_local_stt_model,
+            commands::update_local_moonshine_runtime,
+            commands::set_local_stt_binary_path,
+            commands::clear_local_stt_cache,
+            commands::transcribe_local_audio_pcm,
+            commands::start_local_moonshine_stream,
+            commands::push_local_moonshine_audio,
+            commands::stop_local_moonshine_stream,
+            commands::get_local_sermon_ml_status,
+            commands::check_local_sermon_ml_update,
+            commands::download_local_sermon_ml_artifacts,
+            commands::classify_local_sermon_transcript,
+            commands::set_local_engine_sidecar_path,
+            commands::start_local_engine_sidecar,
+            commands::stop_local_engine_sidecar,
             commands::get_strongs_entry,
             commands::ensure_stepbible_lexicon,
             commands::list_builtin_lexicons,
@@ -262,6 +266,8 @@ pub fn run() {
             commands::delete_slide,
             commands::get_slide_schedule,
             commands::set_slide_schedule,
+            commands::import_pptx_slide,
+            commands::read_slide_pdf_bytes,
             commands::get_media_dir,
             commands::import_background_video,
             commands::list_monitors,
@@ -291,8 +297,18 @@ pub fn run() {
             commands::create_backup_zip,
             commands::restore_backup_zip,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+    app.run(|app_handle, event| {
+        if matches!(
+            event,
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+        ) {
+            commands::stop_local_engine_sidecar();
+            let _ = commands::stop_moonshine_stream_inner(app_handle);
+            window_state::persist_on_exit(app_handle);
+        }
+    });
 }
 
 /// Replaces the default panic hook so a panic leaves a diagnosable trail instead

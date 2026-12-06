@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
+import Dropdown from "../../components/Dropdown.tsx";
 import { useOrgStore } from "../orgs/orgStore.ts";
 import { useEntitlementStore } from "../entitlements/entitlementStore.ts";
 import { useSharedLibraryStore } from "./sharedLibraryStore.ts";
@@ -232,20 +233,22 @@ export const SharedLibraryPanel: React.FC = () => {
 
             <div className="space-y-3 mb-4">
               <div>
-                <label className="text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1 block">
+                <label className="text-xs font-medium text-on-surface-variant mb-1 block">
                   Resource Type
                 </label>
-                <select
+                <Dropdown<ResourceKind>
+                  size="compact"
                   value={newKind}
-                  onChange={(e) => setNewKind(e.target.value as ResourceKind)}
-                  className="w-full text-xs rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 p-2 text-zinc-800 dark:text-zinc-200"
-                >
-                  <option value="service_plan">Service Plan</option>
-                  <option value="song">Song</option>
-                  <option value="slide_deck">Slide Deck</option>
-                  <option value="theme">Theme</option>
-                  <option value="note">Study Note</option>
-                </select>
+                  onChange={(kind) => setNewKind(kind)}
+                  ariaLabel="Resource Type"
+                  options={[
+                    { value: "service_plan", label: "Service Plan", icon: KIND_ICONS.service_plan },
+                    { value: "song", label: "Song", icon: KIND_ICONS.song },
+                    { value: "slide_deck", label: "Slide Deck", icon: KIND_ICONS.slide_deck },
+                    { value: "theme", label: "Theme", icon: KIND_ICONS.theme },
+                    { value: "note", label: "Study Note", icon: KIND_ICONS.note },
+                  ]}
+                />
               </div>
 
               <div>

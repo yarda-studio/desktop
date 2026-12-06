@@ -157,6 +157,136 @@ export interface Preferences {
   accent: string;
 }
 
+export type AudioDeliveryMode = "stream" | "download";
+
+export interface KjvAudioChapter {
+  file_path: string | null;
+  stream_urls: string[];
+  style: "normal" | "theatrical";
+  mode: AudioDeliveryMode;
+  book: string;
+  chapter: number;
+  cached: boolean;
+  bytes: number;
+}
+
+export interface AudioPreferences {
+  style: "normal" | "theatrical";
+  delivery_mode: AudioDeliveryMode;
+  playback_rate: number;
+  auto_advance: boolean;
+  follow_verse: boolean;
+}
+
+export interface AudioCacheStats {
+  file_count: number;
+  total_bytes: number;
+}
+
+export interface AudioBookDownloadProgress {
+  style: "normal" | "theatrical";
+  book: string;
+  completed: number;
+  total: number;
+  bytes: number;
+}
+
+export interface KjvAudioEnvelope {
+  style: "normal" | "theatrical";
+  book: string;
+  chapter: number;
+  duration_sec: number;
+  step_sec: number;
+  rms: number[];
+}
+
+export interface KjvChapterTimings {
+  style: "normal" | "theatrical";
+  book: string;
+  chapter: number;
+  duration_sec: number;
+  source: string;
+  timings: Array<{ verse: number; startSec: number; endSec: number }>;
+}
+
+export interface LocalSttModelSummary {
+  id: string;
+  label: string;
+  approx_mb: number;
+  downloaded: boolean;
+  bytes: number;
+  kind?: "moonshine" | "whisper" | string;
+  streaming?: boolean;
+}
+
+export interface LocalSttStatus {
+  ready: boolean;
+  binary_path: string | null;
+  model_id: string;
+  model_path: string | null;
+  model_bytes: number;
+  available_models: LocalSttModelSummary[];
+  sidecar_path?: string | null;
+  sidecar_running?: boolean;
+  sidecar_ws_url?: string | null;
+  moonshine_ready?: boolean;
+  moonshine_lib_path?: string | null;
+  moonshine_platform_supported?: boolean;
+  moonshine_runtime_version?: string | null;
+  moonshine_runtime_update_available?: boolean;
+}
+
+export interface LocalSttDownloadProgress {
+  model_id: string;
+  status: "downloading" | "extracting" | "done" | "error";
+  phase: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  file_index: number;
+  total_files: number;
+  error?: string | null;
+}
+
+export interface LocalTranscriptChunk {
+  text: string;
+  is_final: boolean;
+}
+
+export interface LocalSermonMlStatus {
+  ready: boolean;
+  intent_gate_loaded: boolean;
+  neural_loaded: boolean;
+  onnxruntime_found: boolean;
+  artifacts_dir: string | null;
+  installed_version?: string | null;
+  latest_version?: string | null;
+  update_available?: boolean;
+  download_approx_mb?: number | null;
+  update_notes?: string | null;
+}
+
+export interface LocalSermonClassificationHit {
+  book: string;
+  chapter: number;
+  verse: number;
+  end_verse?: number | null;
+  score: number;
+  confidence: "match" | "related" | "unverified";
+}
+
+export interface LocalSermonClassification {
+  intent: "none" | "reference" | "paraphrase" | "hint" | "correction" | "strongs";
+  supersedes_previous: boolean;
+  hint_summary?: string | null;
+  results: LocalSermonClassificationHit[];
+}
+
+export interface LocalTranscriptResult {
+  text: string;
+  elapsed_ms: number;
+}
+
 export interface ReadingPosition {
   book: string;
   chapter: number;
@@ -505,4 +635,115 @@ export const api = {
 
   restoreBackupZip: (bytes: number[]) =>
     invoke<void>("restore_backup_zip", { bytes }),
+
+  getKjvAudioChapter: (
+    style: "normal" | "theatrical",
+    book: string,
+    chapter: number,
+    mode?: AudioDeliveryMode,
+  ) =>
+    invoke<KjvAudioChapter>("get_kjv_audio_chapter", { style, book, chapter, mode: mode ?? null }),
+
+  getKjvAudioEnvelope: (
+    style: "normal" | "theatrical",
+    book: string,
+    chapter: number,
+  ) =>
+    invoke<KjvAudioEnvelope>("get_kjv_audio_envelope", { style, book, chapter }),
+
+  getKjvAudioVerseTimings: (
+    style: "normal" | "theatrical",
+    book: string,
+    chapter: number,
+    verses: Array<{ verse: number; text: string }>,
+  ) =>
+    invoke<KjvChapterTimings | null>("get_kjv_audio_verse_timings", {
+      style,
+      book,
+      chapter,
+      verses,
+    }),
+
+  downloadKjvAudioBook: (style: "normal" | "theatrical", book: string) =>
+    invoke<AudioCacheStats>("download_kjv_audio_book", { style, book }),
+
+  downloadKjvAudioPack: (
+    style: "normal" | "theatrical",
+    scope: "ot" | "nt" | "all",
+  ) =>
+    invoke<AudioCacheStats>("download_kjv_audio_pack", { style, scope }),
+
+  cancelKjvAudioPackDownload: () =>
+    invoke<void>("cancel_kjv_audio_pack_download"),
+
+  getAudioPreferences: () =>
+    invoke<AudioPreferences>("get_audio_preferences"),
+
+  setAudioPreferences: (prefs: AudioPreferences) =>
+    invoke<AudioPreferences>("set_audio_preferences", { prefs }),
+
+  getKjvAudioCacheStats: () =>
+    invoke<AudioCacheStats>("get_kjv_audio_cache_stats"),
+
+  clearKjvAudioCache: () =>
+    invoke<void>("clear_kjv_audio_cache"),
+
+  getLocalSttStatus: () =>
+    invoke<LocalSttStatus>("get_local_stt_status"),
+
+  downloadLocalSttModel: (modelId?: string) =>
+    invoke<LocalSttStatus>("download_local_stt_model", { modelId: modelId ?? null }),
+
+  setLocalSttBinaryPath: (path: string) =>
+    invoke<LocalSttStatus>("set_local_stt_binary_path", { path }),
+
+  clearLocalSttCache: () =>
+    invoke<void>("clear_local_stt_cache"),
+
+  transcribeLocalAudioPcm: (samples: number[], sampleRate: number, promptHint?: string) =>
+    invoke<LocalTranscriptResult>("transcribe_local_audio_pcm", {
+      samples,
+      sampleRate,
+      promptHint: promptHint ?? null,
+    }),
+
+  setLocalEngineSidecarPath: (path: string) =>
+    invoke<LocalSttStatus>("set_local_engine_sidecar_path", { path }),
+
+  startLocalEngineSidecar: () =>
+    invoke<string>("start_local_engine_sidecar"),
+
+  stopLocalEngineSidecar: () =>
+    invoke<void>("stop_local_engine_sidecar"),
+
+  startLocalMoonshineStream: () =>
+    invoke<void>("start_local_moonshine_stream"),
+
+  pushLocalMoonshineAudio: (samples: number[], sampleRate: number) =>
+    invoke<LocalTranscriptChunk[]>("push_local_moonshine_audio", { samples, sampleRate }),
+
+  stopLocalMoonshineStream: () =>
+    invoke<LocalTranscriptChunk[]>("stop_local_moonshine_stream"),
+
+  getLocalSermonMlStatus: () =>
+    invoke<LocalSermonMlStatus>("get_local_sermon_ml_status"),
+
+  checkLocalSermonMlUpdate: (manifestUrl?: string) =>
+    invoke<LocalSermonMlStatus>("check_local_sermon_ml_update", {
+      manifestUrl: manifestUrl ?? null,
+    }),
+
+  downloadLocalSermonMlArtifacts: (manifestUrl?: string) =>
+    invoke<LocalSermonMlStatus>("download_local_sermon_ml_artifacts", {
+      manifestUrl: manifestUrl ?? null,
+    }),
+
+  updateLocalMoonshineRuntime: () =>
+    invoke<LocalSttStatus>("update_local_moonshine_runtime"),
+
+  classifyLocalSermonTranscript: (transcript: string, forceAi?: boolean) =>
+    invoke<LocalSermonClassification>("classify_local_sermon_transcript", {
+      transcript,
+      forceAi: forceAi ?? null,
+    }),
 };

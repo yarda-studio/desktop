@@ -403,11 +403,11 @@ const PRESENTATION: TourStep[] = [
   },
   {
     id: "live-ask-panel", depth: "full", view: "live", target: "live-ask", placement: "top",
-    title: "The Ask Scripture panel",
-    body: "Answers appear in a panel at the right. Click a suggested verse to send it to Preview. You can also open it without a question and type there.",
+    title: "Ask Scripture & Listen",
+    body: "Ask Scripture and Listen sit together in the panel at the right. Switch tabs or press Ctrl+Shift+K to jump straight to Ask Scripture, then click a verse to preview it.",
     onEnter: () => useAiSearchStore.getState().setOpen(true),
-    tasks: [{ prompt: "Press Ctrl+Shift+K (⌘⇧K on Mac) to close it", done: when((n) => !n.aiOpen) }],
-    onLeave: () => useAiSearchStore.getState().setOpen(false),
+    tasks: [{ prompt: "Switch to Listen with Ctrl+Shift+K", done: when((n) => !n.aiOpen) }],
+    onLeave: () => useAiSearchStore.getState().setOpen(true),
   },
   {
     id: "live-themes", depth: "full", view: "live", target: "themes",
@@ -430,7 +430,7 @@ const PRESENTATION: TourStep[] = [
   {
     id: "live-done", depth: "essentials", view: "live",
     title: "Ready to present",
-    body: "You've found verses by reference, text and AI, queued them, sent one live and blacked out the screen. Replay this from Settings → Help → Interactive tour. The ones to keep at your fingertips:",
+    body: "You've found verses by reference, text and Ask Scripture, queued them, sent one live and blacked out the screen. Replay this from Settings → Help → Interactive tour. The ones to keep at your fingertips:",
     shortcuts: [
       { keys: ["Enter"], label: "Send to the screen" },
       { keys: ["C"], label: "Black screen" },

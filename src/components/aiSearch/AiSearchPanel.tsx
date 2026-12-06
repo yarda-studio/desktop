@@ -20,16 +20,19 @@ interface Props {
   /** The verse currently in the preview, so its result stays highlighted. */
   activeRef: VerseRef;
   onClose: () => void;
+  /** True when rendered inside the merged Ask Scripture | Listen dock header. */
+  embedded?: boolean;
 }
 
-/** Natural-language scripture search powered by Supabase & Claude: describe a passage, click a result to preview it. */
-export default function AiSearchPanel({ onNavigate, activeRef, onClose }: Props) {
+/** Natural-language scripture search: describe a passage, click a result to preview it. */
+export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded = false }: Props) {
   const { phase, query, hits, error, quota, ask, ensureReady } = useAiSearchStore();
   const accountStatus = useAccountStore((s) => s.status);
   const email = useAccountStore((s) => s.email);
   const openAccountModal = useAccountStore((s) => s.openModal);
   const primaryModule = useAppStore((s) => s.primaryModule);
   const isPooled = useEntitlementStore((s) => s.entitlements.pooled);
+  const quotaPeriod = useEntitlementStore((s) => s.entitlements.quota_period);
   const [draft, setDraft] = useState(query);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -57,30 +60,32 @@ export default function AiSearchPanel({ onNavigate, activeRef, onClose }: Props)
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      <div className="shrink-0 h-[49px] flex items-center gap-2 px-3.5 py-2 border-b border-outline-variant">
-        <span className="material-symbols-outlined text-[18px] text-primary">auto_awesome</span>
-        <h2 className="flex-1 font-body-ui text-[13px] font-bold text-on-surface ">
-          Ask Scripture
-        </h2>
-        {isSignedIn && (
+      {!embedded && (
+        <div className="shrink-0 h-[49px] flex items-center gap-2 px-3.5 py-2 border-b border-outline-variant">
+          <span className="material-symbols-outlined text-[18px] text-primary">auto_awesome</span>
+          <h2 className="flex-1 font-body-ui text-[13px] font-bold text-on-surface ">
+            Ask Scripture
+          </h2>
+          {isSignedIn && (
+            <button
+              onClick={openAccountModal}
+              className="flex items-center gap-1 px-2 py-0.5 min-h-6 rounded-full text-[12px] font-body-ui ctl text-on-surface-variant max-w-[140px] truncate"
+              title={`Signed in as ${email}. Click to view account.`}
+            >
+              <span className="material-symbols-outlined text-[14px]">account_circle</span>
+              <span className="truncate">{email?.split("@")[0]}</span>
+            </button>
+          )}
           <button
-            onClick={openAccountModal}
-            className="flex items-center gap-1 px-2 py-0.5 min-h-6 rounded-full text-[12px] font-body-ui ctl text-on-surface-variant max-w-[140px] truncate"
-            title={`Signed in as ${email}. Click to view account.`}
+            onClick={onClose}
+            className="p-1 rounded-md ghost text-on-surface-variant"
+            title="Close"
+            aria-label="Close Ask Scripture"
           >
-            <span className="material-symbols-outlined text-[14px]">account_circle</span>
-            <span className="truncate">{email?.split("@")[0]}</span>
+            <span className="material-symbols-outlined text-[16px]">close</span>
           </button>
-        )}
-        <button
-          onClick={onClose}
-          className="p-1 rounded-md ghost text-on-surface-variant"
-          title="Close"
-          aria-label="Close Ask Scripture"
-        >
-          <span className="material-symbols-outlined text-[16px]">close</span>
-        </button>
-      </div>
+        </div>
+      )}
 
       {!isSignedIn ? (
         <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col">
@@ -133,12 +138,13 @@ export default function AiSearchPanel({ onNavigate, activeRef, onClose }: Props)
                   quota.remaining === 0 ? "text-error" : "text-on-surface-variant"
                 }`}
               >
-                {quota.remaining} of {quota.limit} {isPooled ? "team searches" : "searches"} left today
+                {quota.remaining} of {quota.limit} {isPooled ? "team searches" : "searches"} left{" "}
+                {quotaPeriod === "monthly" ? "this month" : "today"}
               </p>
             ) : (
               <p className="mt-1.5 px-1 font-body-ui text-[12px] text-on-surface-variant flex items-center gap-1">
                 <span className="material-symbols-outlined text-[12px] text-primary">auto_awesome</span>
-                Powered by Claude · KJV
+                Ask Scripture · KJV
               </p>
             )}
           </div>
@@ -249,7 +255,7 @@ function Loading() {
   return (
     <div className="p-6 flex flex-col items-center justify-center gap-2 text-on-surface-variant">
       <span className="material-symbols-outlined animate-spin text-[24px] text-primary">progress_activity</span>
-      <p className="font-body-ui text-[12px]">Searching scripture with Claude…</p>
+      <p className="font-body-ui text-[12px]">Searching scripture…</p>
     </div>
   );
 }

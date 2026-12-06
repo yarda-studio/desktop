@@ -19,7 +19,9 @@ import { initEntitlementSync } from "./features/entitlements";
 import { startSyncEngine, registerSyncParticipant, FirstDevicePrompt } from "./features/sync";
 import { planSyncParticipant } from "./features/plan/planSync";
 import { FirstRunSetup } from "./features/firstRun";
+import { useWebOutput } from "./features/remote/webOutput";
 import { TeamScriptureNotificationHost, TeamShareModal } from "./features/teamShare";
+import { AudioEngine, useAudioStore } from "./features/audio";
 
 const ModuleManager = lazy(() => import("./views/ModuleManager"));
 const SearchResults = lazy(() => import("./views/SearchResults"));
@@ -56,6 +58,9 @@ export default function App() {
     if (!presenting && (view === "live" || view === "customize" || view === "songs" || view === "slides")) {
       setView("reading");
     }
+    if (presenting) {
+      useAudioStore.getState().closePlayer();
+    }
   }, [presenting, view, setView]);
 
   // Accent colour preset (ink = no attribute)
@@ -63,6 +68,9 @@ export default function App() {
 
   // Console compactness CSS variables (smoothly adjusts spacing across Presentation views)
   useEffect(() => { applyConsoleCompactness(consoleCompactness); }, [consoleCompactness]);
+
+  // Hydrate web output status on launch so OBS/browser outputs receive live state immediately even when no monitor window is open.
+  useEffect(() => { void useWebOutput.getState().refresh(); }, []);
 
   // Synchronize entitlements across auth and window focus
   useEffect(() => { initEntitlementSync(); }, []);
@@ -141,7 +149,23 @@ export default function App() {
         const installedIds = new Set(modules.map((m) => m.id));
         const hadBible = modules.some((m) => m.category === "Bible");
         const wanted = ["StrongsGreek", "StrongsHebrew", "TSK"];
-        const missing = hadBible ? wanted.filter((id) => !installedIds.has(id)) : [];
+        let modernSeeded = false;
+        try {
+          modernSeeded = window.localStorage?.getItem("scriptura.modernBiblesSeeded") === "1";
+        } catch {
+          modernSeeded = false;
+        }
+        const extraModern = hadBible && !modernSeeded ? ["BSB", "engweb2025peb"] : [];
+        const missing = hadBible
+          ? [...wanted, ...extraModern].filter((id) => !installedIds.has(id))
+          : [];
+        if (hadBible && !modernSeeded) {
+          try {
+            window.localStorage?.setItem("scriptura.modernBiblesSeeded", "1");
+          } catch {
+            // Ignore private-storage restrictions.
+          }
+        }
         const installsPromise = (async () => {
           for (const id of missing) {
             try {
@@ -207,9 +231,22 @@ export default function App() {
             loadMarkers();
             start(after);
             setFirstRun(null);
-            if (!after.some((m) => m.id === "TSK")) {
-              api.installModule("TSK").catch((e) => console.error("[auto-install TSK]", e));
+            try {
+              window.localStorage?.setItem("scriptura.modernBiblesSeeded", "1");
+            } catch {
+              // Ignore private-storage restrictions.
             }
+            const afterIds = new Set(after.map((m) => m.id));
+            void (async () => {
+              for (const id of ["TSK", "BSB", "engweb2025peb"]) {
+                if (afterIds.has(id)) continue;
+                try {
+                  await api.installModule(id);
+                } catch (e) {
+                  console.error(`[auto-install ${id}]`, e);
+                }
+              }
+            })();
           };
           setFirstRun({ required, installed: required.filter((id) => installedIds.has(id)) });
         }
@@ -318,6 +355,7 @@ export default function App() {
       <FirstDevicePrompt />
       <TeamScriptureNotificationHost />
       <TeamShareModal />
+      {!presenting && <AudioEngine />}
     </div>
   );
 }

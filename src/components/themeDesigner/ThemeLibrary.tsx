@@ -32,7 +32,10 @@ export default function ThemeLibrary({ themes, selectedId, liveThemeId, creating
         <NewThemeMenu active={creatingNew} onNew={onNew} />
 
         <div>
-          <p className="field-label">All themes ({themes.length})</p>
+          <div className="flex items-baseline justify-between gap-2 mb-1.5">
+            <p className="field-label !mb-0">All themes ({themes.length})</p>
+            <span className="font-body-ui text-[11px] text-on-surface-variant">Double-click to go live</span>
+          </div>
           <div className="relative">
             <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-on-surface-variant pointer-events-none">search</span>
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search themes" className="field-input !pl-10" />
@@ -98,13 +101,24 @@ function ThemeCard({ theme, selected, live, busy, onSelect, onUseLive, onMakeDef
     setConfirming(false);
   }
 
+  function makeLive() {
+    onUseLive();
+    closeMenu();
+  }
+
   return (
     <div
       ref={ref}
       className={`relative rounded-2xl overflow-hidden border-2 transition-colors ${selected ? "border-primary" : "border-transparent hover:border-outline-variant"}`}
     >
       <div className="relative">
-        <button onClick={onSelect} className="block w-full text-left" aria-pressed={selected}>
+        <button
+          onClick={onSelect}
+          onDoubleClick={makeLive}
+          title={live ? `${theme.name} (Live)` : `${theme.name} — double-click to make live`}
+          className="block w-full text-left"
+          aria-pressed={selected}
+        >
           <ThemeThumb theme={theme} />
         </button>
         {(theme.is_default || live) && (
@@ -120,7 +134,12 @@ function ThemeCard({ theme, selected, live, busy, onSelect, onUseLive, onMakeDef
       </div>
 
       <div className="flex items-center gap-2 pr-2 bg-surface-container-low">
-        <button onClick={onSelect} className="flex-1 min-w-0 pl-3 py-2.5 text-left">
+        <button
+          onClick={onSelect}
+          onDoubleClick={makeLive}
+          title={live ? `${theme.name} (Live)` : "Double-click to make live"}
+          className="flex-1 min-w-0 pl-3 py-2.5 text-left"
+        >
           <span className="block font-body-ui text-[13px] font-medium text-on-surface truncate">{theme.name}</span>
         </button>
         <button

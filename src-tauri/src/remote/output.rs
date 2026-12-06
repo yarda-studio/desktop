@@ -11,6 +11,7 @@ use super::server::{constant_time_eq, query_param};
 use std::path::PathBuf;
 
 const SHIM: &str = include_str!("web_shim.js");
+const COMPANION_PAGE: &str = include_str!("companion.html");
 const PAGE_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
                         img-src 'self' data: blob:; media-src 'self'; font-src 'self' data:; connect-src 'self'";
 
@@ -130,6 +131,11 @@ pub fn handle(
     }
 
     match path {
+        "/o/companion" => {
+            let mut out = text(200, "text/html; charset=utf-8", COMPANION_PAGE);
+            out.headers.push(("Content-Security-Policy", PAGE_CSP.into()));
+            out
+        }
         "/o" | "/o/" | "/o/stage" => match backend.asset("index.html") {
             Some((bytes, _)) => {
                 let html = inject(&String::from_utf8_lossy(&bytes), path == "/o/stage", token);
@@ -275,6 +281,7 @@ mod tests {
         for path in [
             "/o/",
             "/o/stage",
+            "/o/companion",
             "/o/api/state",
             "/o/api/chapter",
             "/o/media/bg-1.mp4",
@@ -339,6 +346,18 @@ mod tests {
             .headers
             .iter()
             .any(|(n, v)| *n == "Content-Security-Policy" && v.contains("default-src 'self'")));
+    }
+
+    #[test]
+    fn companion_page_requires_secret_and_serves_follow_along_html() {
+        assert_eq!(get("/o/companion", "", TOKEN).status, 403);
+        let k = format!("k={TOKEN}");
+        let res = get("/o/companion", &k, TOKEN);
+        assert_eq!(res.status, 200);
+        let html = body(&res);
+        assert!(html.contains("Yarda Follow Along"));
+        assert!(html.contains("yarda.companion.notes"));
+        assert!(html.contains("URLSearchParams(location.search).get(\"k\")"));
     }
 
     #[test]

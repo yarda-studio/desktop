@@ -181,12 +181,20 @@ export default function ModuleManager() {
   }
 
   // Built-in lexicons (Thayer, Abbott-Smith, BDB, LSJ) appear in both Browse and Installed.
-  // In Browse, if already installed, they show with their on/off switch and installed status.
+  // Featured free Bibles (KJV, Berean Standard Bible, World English Bible) are pinned at the top of Browse.
+  const FEATURED_ORDER: Record<string, number> = { KJV: 0, BSB: 1, engweb2025peb: 2 };
   const builtinIds = new Set(builtinEntries.map((e) => e.id));
   const availableAll = [
     ...available.filter((m) => !builtinIds.has(m.id)),
     ...builtinEntries,
-  ];
+  ].sort((a, b) => {
+    const fa = FEATURED_ORDER[a.id];
+    const fb = FEATURED_ORDER[b.id];
+    if (fa !== undefined && fb !== undefined) return fa - fb;
+    if (fa !== undefined) return -1;
+    if (fb !== undefined) return 1;
+    return 0;
+  });
   const modules = (tab === "available" ? availableAll : installed).filter((m) => {
     const matchCat = category === "All" || m.category === category;
     const q = query.trim().toLowerCase();
@@ -351,8 +359,11 @@ export default function ModuleManager() {
 
                       <p className="font-body-ui text-[13px] text-on-surface-variant leading-relaxed line-clamp-3 flex-1">{m.description}</p>
 
-                      {(m.has_strongs || m.requires_key || m.source || m.built_in) && (
+                      {(m.has_strongs || m.requires_key || m.source || m.built_in || FEATURED_ORDER[m.id] !== undefined) && (
                         <div className="flex flex-wrap gap-1.5">
+                          {FEATURED_ORDER[m.id] !== undefined && !m.requires_key && (
+                            <Badge tone="gold">Featured Free</Badge>
+                          )}
                           {m.built_in && <Badge tone="gold">Built-in</Badge>}
                           {m.has_strongs && <Badge tone="gold">Strong's</Badge>}
                           {m.requires_key && <Badge tone="error"><span className="material-symbols-outlined text-[12px] leading-none mr-1 align-middle">key</span>Key required</Badge>}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import Dropdown from "../../components/Dropdown";
 import SegmentedControl from "../../components/SegmentedControl";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { fileToBackgroundDataUrl } from "../../lib/imageToDataUrl";
@@ -320,18 +321,19 @@ function BackgroundField({ page, pageCount }: { page: SlidePage; pageCount: numb
   const mode = page.background === "theme" ? "theme" : page.background === "black" ? "black" : "colour";
   return (
     <div className="pt-4 border-t border-outline-variant">
-      <label className="block">
+      <div className="block">
         <span className="field-label">{pageCount > 1 ? "Background (this page)" : "Background"}</span>
-        <select
+        <Dropdown
           value={mode}
-          onChange={(e) => setBackground(e.target.value === "colour" ? "#1e293b" : e.target.value)}
-          className="field-input"
-        >
-          <option value="theme">Presentation theme</option>
-          <option value="black">Black</option>
-          <option value="colour">Solid colour</option>
-        </select>
-      </label>
+          onChange={(val) => setBackground(val === "colour" ? "#1e293b" : val)}
+          ariaLabel={pageCount > 1 ? "Background (this page)" : "Background"}
+          options={[
+            { value: "theme", label: "Presentation theme" },
+            { value: "black", label: "Black" },
+            { value: "colour", label: "Solid colour" },
+          ]}
+        />
+      </div>
       {mode === "colour" && (
         <input type="color" value={page.background} onChange={(e) => setBackground(e.target.value)} aria-label="Background colour" className="mt-2 h-9 w-full rounded-md cursor-pointer bg-transparent" />
       )}

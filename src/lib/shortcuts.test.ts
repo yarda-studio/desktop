@@ -124,7 +124,7 @@ describe("Shortcuts Registry", () => {
   });
 
   test("scoped query and slash shortcuts are included in search category", () => {
-    const searchGroup = INITIAL_SHORTCUT_GROUPS.find((g) => g.label === "Search & AI");
+    const searchGroup = INITIAL_SHORTCUT_GROUPS.find((g) => g.label === "Search & Ask Scripture");
     assert.ok(searchGroup);
     assert.ok(searchGroup.shortcuts.some((s) => s.keys.includes("ot/")));
     assert.ok(searchGroup.shortcuts.some((s) => s.keys.includes("/")));

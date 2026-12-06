@@ -4,54 +4,65 @@
 /* Yarda brand (default), exact logo colours:
    olive #628937 (98 137 55) · sage #88AB81 (136 171 129) · deep forest #1D400B (29 64 11)
    ink #0B171B (11 23 27) · white #FDFDFD (253 253 253).
-   Light mode uses an organic warm bone canvas (#F8F9F5 / #FDFDFB) with rich Yarda olive (#3E5724)
-   for primary actions/accents (7.9:1 contrast, AAA) and soft sage (#E0EBDE) containers.
-   Dark mode uses continuous ink (#0B171B) with sage (#88AB81) accents and deep forest (#1D400B) containers. */
-[data-accent="yarda"] {
-  --col-primary: 62 87 36;                 /* #3E5724 rich Yarda olive (AAA contrast 7.9:1 on bone) */
-  --col-on-primary: 253 253 251;           /* #FDFDFB bone white */
-  --col-primary-container: 224 235 222;    /* #E0EBDE soft sage container (sage-100) */
-  --col-on-primary-container: 29 64 11;    /* #1D400B deep forest text on sage (9.5:1 contrast) */
-  --col-primary-fixed: 224 235 222;        /* #E0EBDE */
+   Light mode is a soft SAGE theme: still light, but nothing is sharp white. The canvas is a
+   soft sage (#F4F7F2), panels sit just 5 steps lighter (#F9FBF7) so everything blends like dark
+   mode, text is deep forest ink, and primary actions are softened olive #48642A (6.3:1, AA).
+   Dark mode uses continuous ink (#0B171B) with sage (#88AB81) accents and deep forest (#1D400B) containers.
+   Scoped with :not(.dark) so none of these values leak into dark mode. */
+[data-accent="yarda"]:not(.dark) {
+  --col-primary: 72 100 42;                 /* #48642A softened olive (5.4:1 on canvas) */
+  --col-on-primary: 236 242 233;
+  --col-primary-container: 228 238 221;    /* #E4EEDD soft sage (mirrors dark forest container) */
+  --col-on-primary-container: 29 64 11;
+  --col-primary-fixed: 228 238 221;
   --col-primary-fixed-dim: 98 137 55;      /* #628937 brand olive */
-  --col-on-primary-fixed: 29 64 11;        /* #1D400B */
-  --col-on-primary-fixed-variant: 62 87 36;/* #3E5724 */
-  --col-secondary: 78 94 77;               /* #4E5E4D muted forest slate */
-  --col-on-secondary: 253 253 251;         /* #FDFDFB */
-  --col-secondary-container: 236 241 234;  /* #ECF1EA soft sage tint */
-  --col-on-secondary-container: 29 64 11;  /* #1D400B */
-  --col-surface-tint: 62 87 36;
+  --col-on-primary-fixed: 29 64 11;
+  --col-on-primary-fixed-variant: 72 100 42;
+  --col-secondary: 62 80 60;               /* #3E503C muted forest slate */
+  --col-on-secondary: 236 242 233;
+  --col-secondary-container: 232 241 226;  /* #E8F1E2 faint sage selection tint */
+  --col-on-secondary-container: 29 64 11;
+  --col-surface-tint: 72 100 42;
   --col-inverse-primary: 136 171 129;
-  --blob-1: rgba(98, 137, 55, 0.12);
-  --blob-2: rgba(136, 171, 129, 0.12);
-  --blob-3: rgba(62, 87, 36, 0.08);
+  --blob-1: rgba(98, 137, 55, 0.14);
+  --blob-2: rgba(136, 171, 129, 0.18);
+  --blob-3: rgba(62, 87, 36, 0.10);
 
-  /* Backgrounds: warm organic bone canvas + paper surface with subtle sage-tinted steps. */
+  /* Backgrounds mirror dark mode: canvas and panels sit a few steps apart and are split by
+     hairlines; hover/selected containers step slightly darker, like dark mode steps lighter. */
   --hairline: rgba(29, 64, 11, 0.08);
-  --glass-bg: rgba(253, 253, 251, 0.82);
-  --glass-strong-bg: rgba(253, 253, 251, 0.98);
-  --glass-shadow: 0 8px 32px -4px rgba(29, 64, 11, 0.08);
-  --col-background: 248 249 245;                 /* #F8F9F5 warm bone canvas */
-  --col-surface: 253 253 251;                    /* #FDFDFB crisp bone paper */
-  --col-surface-bright: 255 255 255;
-  --col-surface-dim: 244 246 240;
-  --col-surface-variant: 232 236 226;
-  --col-surface-container-lowest: 255 255 255;
-  --col-surface-container-low: 248 249 245;
-  --col-surface-container: 243 245 239;
-  --col-surface-container-high: 236 239 231;
-  --col-surface-container-highest: 227 232 221;
-  --col-on-surface: 14 26 15;                    /* #0E1A0F deep forest ink (16.9:1 contrast) */
+  --glass-bg: rgba(249, 251, 247, 0.80);
+  --glass-strong-bg: rgba(249, 251, 247, 0.97);
+  --glass-border: rgba(29, 64, 11, 0.06);
+  --glass-shadow: 0 8px 32px -4px rgba(29, 64, 11, 0.10);
+  --col-background: 244 247 242;                 /* #F4F7F2 sage canvas */
+  --col-surface: 249 251 247;                    /* #F9FBF7 panels: +5, same small step as dark */
+  --col-surface-bright: 252 253 251;
+  --col-surface-dim: 238 242 235;
+  --col-surface-variant: 222 230 219;
+  --col-surface-container-lowest: 251 252 250;
+  --col-surface-container-low: 247 249 245;
+  --col-surface-container: 238 242 235;
+  --col-surface-container-high: 231 236 228;
+  --col-surface-container-highest: 222 230 219;
+  --col-on-surface: 14 26 15;                    /* #0E1A0F deep forest ink */
   --col-on-background: 14 26 15;
-  --col-on-surface-variant: 78 94 77;            /* #4E5E4D muted slate (6.8:1 contrast) */
-  --col-outline: 133 154 128;                    /* #859A80 forest-400 */
-  --col-outline-variant: 227 232 221;            /* #E3E8DD forest-100 hairline */
+  --col-on-surface-variant: 62 80 60;            /* #3E503C (6.8:1 on canvas) */
+  --col-outline: 112 134 106;                    /* ≥3:1 on canvas for control boundaries */
+  --col-outline-variant: 226 232 222;            /* hairline borders, as subtle as dark mode */
   --col-inverse-surface: 14 26 15;
-  --col-inverse-on-surface: 253 253 251;
-  --col-secondary-fixed: 236 239 231;
-  --col-secondary-fixed-dim: 217 223 210;
+  --col-inverse-on-surface: 249 251 247;
+  --col-secondary-fixed: 231 236 228;
+  --col-secondary-fixed-dim: 214 223 209;
   --col-on-secondary-fixed: 14 26 15;
   --col-on-secondary-fixed-variant: 58 72 57;
+
+  /* Status colours, deepened slightly so they stay AA on the sage canvas. */
+  --col-tertiary: 10 105 72;
+  --col-tertiary-container: 200 232 216;
+  --col-error: 176 32 38;
+  --col-error-container: 240 214 210;
+  --col-gold: 120 84 10;
 }
 
 .dark[data-accent="yarda"] {

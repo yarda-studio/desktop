@@ -2,6 +2,8 @@ import SegmentedControl from "../components/SegmentedControl";
 import { useEffect, useState } from "react";
 import { useAppStore } from "../store/app";
 import { api, type Bookmark, type Note } from "../lib/tauri";
+import { exportNotesAsMarkdown } from "../features/notes/noteFormat";
+import { RichNoteView } from "../features/notes/RichNoteView";
 
 export default function BookmarksNotes() {
   const { view, setCurrentRef, setView } = useAppStore();
@@ -33,6 +35,18 @@ export default function BookmarksNotes() {
     setNotes((prev) => prev.filter((n) => n.id !== id));
   }
 
+  function exportNotes() {
+    if (notes.length === 0) return;
+    const md = exportNotesAsMarkdown(notes);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `yarda-notes-${new Date().toISOString().slice(0, 10)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div className="flex flex-1 overflow-hidden">
       <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-background">
@@ -40,17 +54,29 @@ export default function BookmarksNotes() {
           <h1 className="font-display-lg text-display-lg text-on-surface mb-4">
             {view === "bookmarks" ? "Bookmarks" : "Notes"}
           </h1>
-          <SegmentedControl
-            ariaLabel="Bookmarks or notes"
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: "bookmarks", label: `Bookmarks (${bookmarks.length})` },
-              { value: "notes", label: `Notes (${notes.length})` },
-            ]}
-            className="gap-2"
-            itemClassName="px-4 py-1.5 rounded-md text-[13px] font-semibold"
-          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SegmentedControl
+              ariaLabel="Bookmarks or notes"
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: "bookmarks", label: `Bookmarks (${bookmarks.length})` },
+                { value: "notes", label: `Notes (${notes.length})` },
+              ]}
+              className="gap-2"
+              itemClassName="px-4 py-1.5 rounded-md text-[13px] font-semibold"
+            />
+            {tab === "notes" && notes.length > 0 && (
+              <button
+                type="button"
+                onClick={exportNotes}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md ctl font-body-ui text-[12px] font-medium text-on-surface hover:text-primary"
+              >
+                <span className="material-symbols-outlined text-[16px]">download</span>
+                Export Markdown
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto page-gutter py-4 lg:py-6 [scrollbar-gutter:stable_both-edges]">
@@ -103,9 +129,13 @@ export default function BookmarksNotes() {
                 {notes.map((n) => (
                   <div key={n.id} className="p-4 group ctl rounded-xl">
                     <div className="flex items-start justify-between mb-2">
-                      <span className="font-metadata-mono text-metadata-mono text-secondary font-bold">
+                      <button
+                        type="button"
+                        onClick={() => goTo(n.book, n.chapter, n.verse ?? 1)}
+                        className="font-metadata-mono text-metadata-mono text-secondary font-bold hover:underline"
+                      >
                         {n.book} {n.chapter}{n.verse != null ? `:${n.verse}` : ""}
-                      </span>
+                      </button>
                       <button
                         onClick={() => deleteNote(n.id)}
                         aria-label={`Delete note on ${n.book} ${n.chapter}`}
@@ -114,7 +144,7 @@ export default function BookmarksNotes() {
                         <span aria-hidden="true" className="material-symbols-outlined text-[16px]">delete</span>
                       </button>
                     </div>
-                    <p className="font-body-ui text-[13px] text-on-surface leading-relaxed">{n.content}</p>
+                    <RichNoteView content={n.content} onNavigateRef={goTo} />
                     <p className="font-metadata-mono text-[12px] text-on-surface-variant mt-2">{n.updated_at}</p>
                   </div>
                 ))}

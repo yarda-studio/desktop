@@ -7,7 +7,7 @@ export type ShortcutCategory =
   | "Live Show Console"
   | "Presentation Controls"
   | "Songs, Slides & Plan"
-  | "Search & AI"
+  | "Search & Ask Scripture"
   | "Team Collaboration"
   | "Font Size"
   | "Theme Designer"
@@ -35,7 +35,7 @@ export const DEFAULT_CATEGORY_ICONS: Record<string, string> = {
   "Live Show Console": "live_tv",
   "Presentation Controls": "slideshow",
   "Songs, Slides & Plan": "queue_music",
-  "Search & AI": "search",
+  "Search & Ask Scripture": "search",
   "Team Collaboration": "groups",
   "Font Size": "format_size",
   "Theme Designer": "palette",
@@ -114,21 +114,21 @@ export const INITIAL_SHORTCUT_GROUPS: ShortcutGroup[] = [
     ],
   },
   {
-    label: "Search & AI",
+    label: "Search & Ask Scripture",
     icon: "search",
     shortcuts: [
-      { id: "ai-toggle", category: "Search & AI", keys: ["Ctrl", "Shift", "K"], description: "Open / close Ask Scripture", note: "AI search panel" },
-      { id: "search-filter-menu", category: "Search & AI", keys: ["Alt", "F"], description: "Open search filter & scope menu", note: "In search bar" },
-      { id: "search-clear-filters", category: "Search & AI", keys: ["Alt", "Shift", "F"], description: "Clear all search filters", note: "In search bar" },
-      { id: "search-scope-prefix", category: "Search & AI", keys: ["ot/", "nt/", "book/"], description: "Scope search to OT, NT, book, or group (e.g. ot/love, rom/grace, gospels/faith)", note: "Lifts into filter chip" },
-      { id: "search-force-word", category: "Search & AI", keys: ["/"], description: "Force word search for terms matching book names (e.g. /john, /acts)", note: "In search bar" },
-      { id: "search-ai-prefix", category: "Search & AI", keys: ["?"], description: "Start Ask Scripture natural-language query (e.g. ? verses on hope)", note: "In search bar" },
-      { id: "search-prev-result", category: "Search & AI", keys: ["Alt", "P"], description: "Previous search result", note: "When searching" },
-      { id: "search-next-result", category: "Search & AI", keys: ["Alt", "N"], description: "Next search result", note: "When searching" },
-      { id: "search-space-complete", category: "Search & AI", keys: ["Space"], description: "Auto-complete book or insert ':' after chapter", note: "In search bar" },
-      { id: "search-drop-scope", category: "Search & AI", keys: ["Backspace"], description: "Remove the last search filter", note: "On empty search bar" },
-      { id: "strongs-next-page", category: "Search & AI", keys: ["Page Down"], description: "Next Strong's output page", note: "When Strong's is live" },
-      { id: "strongs-prev-page", category: "Search & AI", keys: ["Page Up"], description: "Previous Strong's output page", note: "When Strong's is live" },
+      { id: "ai-toggle", category: "Search & Ask Scripture", keys: ["Ctrl", "Shift", "K"], description: "Open / close Ask Scripture", note: "Ask Scripture panel" },
+      { id: "search-filter-menu", category: "Search & Ask Scripture", keys: ["Alt", "F"], description: "Open search filter & scope menu", note: "In search bar" },
+      { id: "search-clear-filters", category: "Search & Ask Scripture", keys: ["Alt", "Shift", "F"], description: "Clear all search filters", note: "In search bar" },
+      { id: "search-scope-prefix", category: "Search & Ask Scripture", keys: ["ot/", "nt/", "book/"], description: "Scope search to OT, NT, book, or group (e.g. ot/love, rom/grace, gospels/faith)", note: "Lifts into filter chip" },
+      { id: "search-force-word", category: "Search & Ask Scripture", keys: ["/"], description: "Force word search for terms matching book names (e.g. /john, /acts)", note: "In search bar" },
+      { id: "search-ai-prefix", category: "Search & Ask Scripture", keys: ["?"], description: "Start Ask Scripture natural-language query (e.g. ? verses on hope)", note: "In search bar" },
+      { id: "search-prev-result", category: "Search & Ask Scripture", keys: ["Alt", "P"], description: "Previous search result", note: "When searching" },
+      { id: "search-next-result", category: "Search & Ask Scripture", keys: ["Alt", "N"], description: "Next search result", note: "When searching" },
+      { id: "search-space-complete", category: "Search & Ask Scripture", keys: ["Space"], description: "Auto-complete book or insert ':' after chapter", note: "In search bar" },
+      { id: "search-drop-scope", category: "Search & Ask Scripture", keys: ["Backspace"], description: "Remove the last search filter", note: "On empty search bar" },
+      { id: "strongs-next-page", category: "Search & Ask Scripture", keys: ["Page Down"], description: "Next Strong's output page", note: "When Strong's is live" },
+      { id: "strongs-prev-page", category: "Search & Ask Scripture", keys: ["Page Up"], description: "Previous Strong's output page", note: "When Strong's is live" },
     ],
   },
   {

@@ -9,12 +9,14 @@
 //! keep working exactly as before from lib.rs's perspective — the split is purely
 //! internal organization, not a change to the command names or wiring.
 
+mod audio;
 mod bible;
 mod bookmarks;
 mod legacy_import;
 mod lexicon;
 mod media;
 mod module_install;
+mod moonshine;
 mod ndi;
 mod notes;
 mod plan;
@@ -24,9 +26,11 @@ mod presentation_themes;
 mod remote;
 mod search;
 mod search_history;
+mod sermon_ml;
 mod service_order;
 mod slides;
 mod songs;
+mod stt;
 mod sync;
 mod transfer;
 
@@ -36,12 +40,14 @@ mod transfer;
 // A named `pub use module::{foo};` re-exports only `foo` itself and silently
 // leaves those hidden items unreachable through `commands::`, which fails to
 // compile with an opaque "could not find __cmd__foo in commands" error.
+pub use audio::*;
 pub use bible::*;
 pub use bookmarks::*;
 pub use legacy_import::*;
 pub use lexicon::*;
 pub use media::*;
 pub use module_install::*;
+pub use moonshine::*;
 pub use ndi::*;
 pub use notes::*;
 pub use plan::*;
@@ -51,9 +57,11 @@ pub use presentation_themes::*;
 pub use remote::*;
 pub use search::*;
 pub use search_history::*;
+pub use sermon_ml::*;
 pub use service_order::*;
 pub use slides::*;
 pub use songs::*;
+pub use stt::*;
 pub use sync::*;
 pub use transfer::*;
 

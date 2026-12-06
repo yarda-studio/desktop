@@ -59,6 +59,21 @@ fn candidates() -> Vec<PathBuf> {
         if cfg!(target_os = "macos") {
             found.push(PathBuf::from("/usr/local/lib").join(name));
         }
+        if cfg!(target_os = "windows") {
+            for base_var in ["ProgramFiles", "ProgramFiles(x86)"] {
+                if let Some(base) = std::env::var_os(base_var) {
+                    let root = PathBuf::from(base).join("NDI");
+                    for sub in [
+                        "NDI 6 Runtime\\v6",
+                        "NDI 6 Tools\\Runtime\\v6",
+                        "NDI 5 Runtime\\v5",
+                        "NDI 5 Tools\\Runtime\\v5",
+                    ] {
+                        found.push(root.join(sub).join(name));
+                    }
+                }
+            }
+        }
         found.push(PathBuf::from(name));
     }
     found

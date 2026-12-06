@@ -1,8 +1,8 @@
 //! Grabbing a picture of the output window to send over NDI.
 //!
-//! Only macOS is done: it images one window by its window number, so the window
-//! does not have to be in front of others. Other systems say so, and everything
-//! else carries on.
+//! Supported on macOS (CoreGraphics window imaging) and Windows (Win32
+//! `PrintWindow` with `PW_RENDERFULLCONTENT`). Other systems report
+//! unsupported cleanly without affecting the rest of the app.
 
 use crate::types::{AppError, Result};
 
@@ -14,8 +14,7 @@ pub struct Frame {
 }
 
 /// Copy rows that may be padded (`stride` bytes apart) into tight rows of
-/// `width * 4` bytes, which is what the sender wants. Only the macOS capture
-/// uses it; other systems have no capture yet, and the tests run everywhere.
+/// `width * 4` bytes, which is what the sender wants.
 #[cfg(any(target_os = "macos", test))]
 pub fn tighten(width: usize, height: usize, stride: usize, data: &[u8]) -> Result<Vec<u8>> {
     let row = width * 4;
@@ -79,15 +78,191 @@ pub fn capture_window(window_number: u32) -> Result<Frame> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn capture_window(_window_number: u32) -> Result<Frame> {
+/// A picture of the window with this Win32 `HWND` value (client area, BGRA).
+#[cfg(target_os = "windows")]
+pub fn capture_window(hwnd_raw: isize) -> Result<Frame> {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+        ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+        HDC, HGDIOBJ,
+    };
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS, PW_CLIENTONLY};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, PW_RENDERFULLCONTENT};
+
+    struct ScreenDcGuard(HDC);
+    impl Drop for ScreenDcGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: `self.0` came from `GetDC(None)` and is released once here.
+                unsafe {
+                    let _ = ReleaseDC(None, self.0);
+                }
+            }
+        }
+    }
+
+    struct MemDcGuard(HDC);
+    impl Drop for MemDcGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: `self.0` was created by `CreateCompatibleDC` and is deleted once here.
+                unsafe {
+                    let _ = DeleteDC(self.0);
+                }
+            }
+        }
+    }
+
+    struct BitmapGuard(HBITMAP);
+    impl Drop for BitmapGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: `self.0` was deselected before drop and created by `CreateCompatibleBitmap`.
+                unsafe {
+                    let _ = DeleteObject(self.0.into());
+                }
+            }
+        }
+    }
+
+    struct SelectGuard {
+        dc: HDC,
+        prev: HGDIOBJ,
+    }
+    impl Drop for SelectGuard {
+        fn drop(&mut self) {
+            if !self.dc.is_invalid() && !self.prev.is_invalid() {
+                // SAFETY: restores the original GDI object before deleting the bitmap or DC.
+                unsafe {
+                    let _ = SelectObject(self.dc, self.prev);
+                }
+            }
+        }
+    }
+
+    if hwnd_raw == 0 {
+        return Err(AppError::Other(
+            "The presentation window isn't ready to be captured.".into(),
+        ));
+    }
+
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+
+    // SAFETY: `hwnd` is a live window handle queried from Tauri; all GDI handles are RAII-guarded.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            return Err(AppError::Other(
+                "The presentation window is minimised. Restore it so NDI can capture it.".into(),
+            ));
+        }
+
+        let mut rect = RECT::default();
+        GetClientRect(hwnd, &mut rect).map_err(|_| {
+            AppError::Other("The presentation window can't be captured right now.".into())
+        })?;
+
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width <= 0 || height <= 0 {
+            return Err(AppError::Other(
+                "The presentation window has no visible area to capture.".into(),
+            ));
+        }
+
+        let u_width = width as u32;
+        let u_height = height as u32;
+        let byte_len = (u_width as usize)
+            .checked_mul(u_height as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| {
+                AppError::Other("The presentation window picture is too large.".into())
+            })?;
+
+        let screen_dc = ScreenDcGuard(GetDC(None));
+        if screen_dc.0.is_invalid() {
+            return Err(AppError::Other(
+                "Windows could not prepare a screen surface for NDI capture.".into(),
+            ));
+        }
+
+        let mem_dc = MemDcGuard(CreateCompatibleDC(Some(screen_dc.0)));
+        if mem_dc.0.is_invalid() {
+            return Err(AppError::Other(
+                "Windows could not create a memory surface for NDI capture.".into(),
+            ));
+        }
+
+        let bitmap = BitmapGuard(CreateCompatibleBitmap(screen_dc.0, width, height));
+        if bitmap.0.is_invalid() {
+            return Err(AppError::Other(
+                "Windows could not allocate a bitmap for NDI capture.".into(),
+            ));
+        }
+
+        let prev_obj = SelectObject(mem_dc.0, bitmap.0.into());
+        let _select_guard = SelectGuard {
+            dc: mem_dc.0,
+            prev: prev_obj,
+        };
+
+        // `PW_RENDERFULLCONTENT` captures hardware-accelerated WebView2/DWM surfaces.
+        let flags = PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | PW_RENDERFULLCONTENT);
+        if !PrintWindow(hwnd, mem_dc.0, flags).as_bool() {
+            return Err(AppError::Other(
+                "The presentation window can't be captured right now.".into(),
+            ));
+        }
+
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // Negative height requests a top-down BGRA bitmap matching NDI's row order.
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut bgra = vec![0u8; byte_len];
+        let lines = GetDIBits(
+            mem_dc.0,
+            bitmap.0,
+            0,
+            u_height,
+            Some(bgra.as_mut_ptr().cast()),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        if lines == 0 {
+            return Err(AppError::Other(
+                "Windows could not read pixels from the presentation window.".into(),
+            ));
+        }
+
+        Ok(Frame {
+            width: u_width,
+            height: u_height,
+            bgra,
+        })
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn capture_window(_window_id: u32) -> Result<Frame> {
     Err(AppError::Other(
         "NDI output isn't available on this operating system yet.".into(),
     ))
 }
 
 /// Whether this build can capture the output window at all.
-pub const SUPPORTED: bool = cfg!(target_os = "macos");
+pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 #[cfg(test)]
 mod tests {

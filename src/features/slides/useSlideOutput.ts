@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useOutputState } from "../../hooks/useOutputState";
 import { emitPresentation, type PresentState } from "../../lib/presentation";
 import { useAppStore } from "../../store/app";
+import { useWebOutput } from "../remote/webOutput";
 import { toPayload, type SlideDoc } from "./api";
 import { useSlidesLive } from "./liveStore";
 import { pageText } from "./pages";
@@ -34,13 +35,15 @@ export function useSlideOutput() {
   const livePage = useSlidesLive((s) => s.livePage);
   const schedule = useSlidesLive((s) => s.schedule);
   const presentationActive = useAppStore((s) => s.presentationActive);
+  const webOutputEnabled = useWebOutput((s) => s.status.enabled);
+  const outputActive = presentationActive || webOutputEnabled;
   const next = upNext(live, livePage, schedule);
   const state = useSlidePresentState(live, livePage, next);
 
   useEffect(() => {
-    if (!presentationActive || !live) return;
+    if (!outputActive || !live) return;
     emitPresentation(state);
     // `state` is rebuilt every render; its inputs are what matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [presentationActive, live, livePage, next?.text, state.black, state.emergency, state.presentationTheme, state.displayPrefs]);
+  }, [outputActive, live, livePage, next?.text, state.black, state.emergency, state.presentationTheme, state.displayPrefs]);
 }

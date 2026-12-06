@@ -7,7 +7,8 @@ import { useShortcutStore } from "../lib/shortcuts";
 import { useSearchFilterStore } from "../store/searchFilterStore";
 import { createPortal } from "react-dom";
 import { useAppStore, type DisplayPrefs } from "../store/app";
-import { api, type Preferences } from "../lib/tauri";
+import { listen } from "@tauri-apps/api/event";
+import { api, type AudioBookDownloadProgress, type Preferences } from "../lib/tauri";
 import { open as shellOpen } from "@tauri-apps/plugin-shell";
 import { checkForUpdate, downloadAndInstall, getVersion } from "../lib/updater";
 import type { Update } from "@tauri-apps/plugin-updater";
@@ -18,6 +19,8 @@ import AccountPanel from "./account/AccountPanel";
 import TransferPanel from "../features/transfer/TransferPanel";
 import { useAccountStore } from "../store/accountStore";
 import { TourReplayButtons } from "../features/onboarding";
+import { useAudioStore } from "../features/audio";
+import { LiveListenSettings } from "../features/liveListen";
 
 const EXIT_MS = 180;
 
@@ -85,6 +88,15 @@ export default function Settings() {
   const [openSections, setOpenSections] = useState<Set<string>>(new Set());
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [peekingApp, setPeekingApp] = useState(false);
+  const audioStyle = useAudioStore((s) => s.style);
+  const setAudioStyle = useAudioStore((s) => s.setStyle);
+  const audioDeliveryMode = useAudioStore((s) => s.deliveryMode);
+  const setAudioDeliveryMode = useAudioStore((s) => s.setDeliveryMode);
+  const [audioCacheStats, setAudioCacheStats] = useState<{ file_count: number; total_bytes: number } | null>(null);
+  const [clearingAudioCache, setClearingAudioCache] = useState(false);
+  const [audioPackScope, setAudioPackScope] = useState<"ot" | "nt" | "all" | null>(null);
+  const [audioPackProgress, setAudioPackProgress] = useState<AudioBookDownloadProgress | null>(null);
+  const [audioPackError, setAudioPackError] = useState<string | null>(null);
   const rafRef = useRef<number | null>(null);
   const backdropDownRef = useRef(false);
 
@@ -96,6 +108,9 @@ export default function Settings() {
   useEffect(() => {
     if (settingsOpen) {
       api.getPreferences().then(setPrefs).catch(() => {});
+      if (workspace === "study") {
+        api.getKjvAudioCacheStats().then(setAudioCacheStats).catch(() => {});
+      }
       setMounted(true);
       // Two frames: the closed styles must be committed before flipping to
       // the open ones, or the browser skips the transition.
@@ -109,7 +124,19 @@ export default function Settings() {
     setOpenSections(new Set());
     const t = window.setTimeout(() => setMounted(false), EXIT_MS);
     return () => window.clearTimeout(t);
-  }, [settingsOpen]);
+  }, [settingsOpen, workspace]);
+
+  useEffect(() => {
+    if (!audioPackScope) return;
+    let active = true;
+    const unlistenPromise = listen<AudioBookDownloadProgress>("kjv-audio-download-progress", (e) => {
+      if (active) setAudioPackProgress(e.payload);
+    });
+    return () => {
+      active = false;
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [audioPackScope]);
 
   // Restore Settings automatically whenever the user releases the compactness slider.
   useEffect(() => {
@@ -167,6 +194,7 @@ export default function Settings() {
     { id: "appearance", icon: "palette", label: "Appearance", show: true },
     { id: "study", icon: "school", label: "Study Tools", show: true },
     { id: "presentation", icon: "slideshow", label: "Presentation", show: true },
+    { id: "live-listen", icon: "mic", label: "Live Listen", show: true },
     { id: "sync", icon: "sync", label: "Sync & Backup", show: true },
     { id: "help", icon: "help", label: "Help", show: true },
     { id: "about", icon: "info", label: "About", show: true },
@@ -490,6 +518,101 @@ export default function Settings() {
                 ))}
               </div>
             </SubRow>
+            {workspace === "study" && (
+              <>
+                <SubRow
+                  label="KJV Audio edition"
+                  description="Faith Comes By Hearing KJV — Normal (single voice) or Theatrical (dramatized with music & sound effects, as in Life Bible)."
+                >
+                  <div className="flex gap-1.5 flex-wrap items-center">
+                    <ChipButton active={audioStyle === "normal"} onClick={() => setAudioStyle("normal")}>
+                      Normal
+                    </ChipButton>
+                    <ChipButton active={audioStyle === "theatrical"} onClick={() => setAudioStyle("theatrical")}>
+                      Theatrical
+                    </ChipButton>
+                  </div>
+                </SubRow>
+                <SubRow
+                  label="KJV Audio playback mode"
+                  description="Stream plays chapters directly without saving files. Download saves chapters locally for offline listening."
+                >
+                  <div className="flex gap-1.5 flex-wrap items-center">
+                    <ChipButton active={audioDeliveryMode === "stream"} onClick={() => setAudioDeliveryMode("stream")}>
+                      Stream
+                    </ChipButton>
+                    <ChipButton active={audioDeliveryMode === "download"} onClick={() => setAudioDeliveryMode("download")}>
+                      Download (Offline)
+                    </ChipButton>
+                  </div>
+                </SubRow>
+                <SubRow
+                  label="Offline KJV audio cache"
+                  description={
+                    audioPackScope && audioPackProgress
+                      ? `Downloading ${audioPackProgress.book} (${audioPackProgress.completed}/${audioPackProgress.total} chapters · ${(audioPackProgress.bytes / (1024 * 1024)).toFixed(0)} MB)`
+                      : audioPackError
+                        ? audioPackError
+                        : audioCacheStats && audioCacheStats.file_count > 0
+                          ? `${audioCacheStats.file_count} chapter${audioCacheStats.file_count === 1 ? "" : "s"} saved (${(audioCacheStats.total_bytes / (1024 * 1024)).toFixed(1)} MB)`
+                          : "No chapters downloaded yet. Exact verse alignment also runs automatically when Moonshine is installed."
+                  }
+                >
+                  <div className="flex gap-1.5 flex-wrap items-center">
+                    {(["ot", "nt", "all"] as const).map((scope) => (
+                      <ChipButton
+                        key={scope}
+                        active={audioPackScope === scope}
+                        onClick={async () => {
+                          if (audioPackScope) return;
+                          setAudioPackScope(scope);
+                          setAudioPackProgress(null);
+                          setAudioPackError(null);
+                          try {
+                            await api.downloadKjvAudioPack(audioStyle, scope);
+                            setAudioCacheStats(await api.getKjvAudioCacheStats());
+                          } catch (err) {
+                            setAudioPackError(err instanceof Error ? err.message : String(err));
+                          } finally {
+                            setAudioPackScope(null);
+                          }
+                        }}
+                      >
+                        {scope === "ot"
+                          ? "Download OT"
+                          : scope === "nt"
+                            ? "Download NT"
+                            : "Full Bible"}
+                      </ChipButton>
+                    ))}
+                    {audioPackScope && (
+                      <ChipButton
+                        active={false}
+                        onClick={() => void api.cancelKjvAudioPackDownload()}
+                      >
+                        Cancel
+                      </ChipButton>
+                    )}
+                    <ChipButton
+                      active={false}
+                      onClick={async () => {
+                        if (clearingAudioCache || audioPackScope || !audioCacheStats || audioCacheStats.file_count === 0) return;
+                        setClearingAudioCache(true);
+                        try {
+                          await api.clearKjvAudioCache();
+                          const next = await api.getKjvAudioCacheStats();
+                          setAudioCacheStats(next);
+                        } finally {
+                          setClearingAudioCache(false);
+                        }
+                      }}
+                    >
+                      {clearingAudioCache ? "Clearing…" : "Clear audio cache"}
+                    </ChipButton>
+                  </div>
+                </SubRow>
+              </>
+            )}
           </Pane>
 
           {/* ── Presentation ─────────────────────────────────────────── */}
@@ -598,6 +721,11 @@ export default function Settings() {
               <Toggle value={displayPrefs.splitLongVerses} onChange={(v) => setDisplayPrefs({ splitLongVerses: v })} />
             </SubRow>
             </div>
+          </Pane>
+
+          {/* ── Live Listen & Offline Speech ─────────────────────────── */}
+          <Pane id="live-listen">
+            <LiveListenSettings />
           </Pane>
 
           {/* ── Account ──────────────────────────────────────────────── */}

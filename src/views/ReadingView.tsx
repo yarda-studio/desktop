@@ -23,6 +23,8 @@ import { useReadingPositionPersistence } from "../hooks/useReadingPositionPersis
 import { measureVersePartsDOM } from "../lib/verseSplit";
 import { liveDisplayPrefs, liveFontSize, liveSafeMargin, relativeReferenceReservedHeight } from "../lib/liveText";
 import { usePresentationStage } from "../hooks/usePresentationStage";
+import { AudioPlayerBar, useAudioStore } from "../features/audio";
+import { useTeamShareStore } from "../features/teamShare";
 
 export default function ReadingView() {
   const {
@@ -40,6 +42,7 @@ export default function ReadingView() {
     versePart, setVersePart,
   } = useAppStore();
   const presenting = workspace === "presentation";
+  const splitActive = presenting && displayPrefs.splitLongVerses;
 
   // Reset to part "a" whenever the verse reference changes
   useEffect(() => { setVersePart(0); }, [currentRef.book, currentRef.chapter, currentRef.verse]);
@@ -135,7 +138,7 @@ export default function ReadingView() {
   // actual presentation box dimensions — same approach as PresentationView.tsx
   // so the operator console always agrees with the output screen.
   const activeVerseParts = useMemo(() => {
-    if (!displayPrefs.splitLongVerses || !chapter) return [];
+    if (!splitActive || !chapter) return [];
     const v = chapter.verses.find((vv) => vv.verse === currentRef.verse);
     if (!v) return [];
     const text = v.spans.map((s) => s.text).join("").trim();
@@ -172,7 +175,7 @@ export default function ReadingView() {
       textAlign: live.textAlign,
     });
   }, [
-    displayPrefs, chapter, currentRef.verse, effectivePresentationTheme, stage.w, stage.h,
+    displayPrefs, splitActive, chapter, currentRef.verse, effectivePresentationTheme, stage.w, stage.h,
   ]);
 
   // black/emergency are set from the Live Show console, but broadcast from
@@ -184,7 +187,7 @@ export default function ReadingView() {
     parallelMode, selectedStrongs, strongsGroup, strongsSource, displayPrefs,
     readingFontSize, presentationTheme: effectivePresentationTheme,
     black: liveBlack, emergency: liveEmergency,
-    versePart: displayPrefs.splitLongVerses ? versePart : undefined,
+    versePart: splitActive ? versePart : undefined,
   });
   usePresentationCloseSync(setPresentationActive);
 
@@ -206,6 +209,41 @@ export default function ReadingView() {
     setCurrentRef({ book: currentRef.book, chapter: currentRef.chapter, verse });
   }
 
+  const audioPlayerOpen = useAudioStore((s) => s.playerOpen);
+  const audioPlaying = useAudioStore((s) => s.playing);
+  const audioStyle = useAudioStore((s) => s.style);
+  const audioActiveRef = useAudioStore((s) => s.activeRef);
+  const audioPlayingVerseRaw = useAudioStore((s) => s.playingVerse);
+  const playAudioChapter = useAudioStore((s) => s.playChapter);
+  const closeAudioPlayer = useAudioStore((s) => s.closePlayer);
+
+  const audioMatchesChapter =
+    audioActiveRef !== null &&
+    audioActiveRef.book.toLowerCase() === currentRef.book.toLowerCase() &&
+    audioActiveRef.chapter === currentRef.chapter;
+  const audioPlayingVerse = !presenting && audioPlayerOpen && audioMatchesChapter && audioPlaying
+    ? audioPlayingVerseRaw
+    : null;
+
+  const handlePlayVerseAudio = useCallback(
+    (verse: number) => {
+      playAudioChapter(currentRef.book, currentRef.chapter, verse);
+    },
+    [playAudioChapter, currentRef.book, currentRef.chapter],
+  );
+
+  function handleToolbarAudioToggle() {
+    if (audioPlayerOpen) {
+      if (audioMatchesChapter) {
+        closeAudioPlayer();
+      } else {
+        playAudioChapter(currentRef.book, currentRef.chapter, 1);
+      }
+    } else {
+      playAudioChapter(currentRef.book, currentRef.chapter, 1);
+    }
+  }
+
   function handleAddToService(verse: number) {
     if (!primaryModule || !chapter) return;
     const verseData = chapter.verses.find((v) => v.verse === verse);
@@ -217,6 +255,22 @@ export default function ReadingView() {
       verse,
       text,
       module: primaryModule,
+    });
+  }
+
+  function handleSendVerseToTeam(verse: number) {
+    if (!chapter) return;
+    const verseData = chapter.verses.find((v) => v.verse === verse);
+    if (!verseData) return;
+    const text = verseData.spans
+      .filter((s) => !s.is_footnote && !s.is_title)
+      .map((s) => s.text)
+      .join("")
+      .replace(/\s+/g, " ")
+      .trim();
+    void useTeamShareStore.getState().sendVerse({
+      ref: { book: currentRef.book, chapter: currentRef.chapter, verse },
+      text,
     });
   }
 
@@ -399,6 +453,24 @@ export default function ReadingView() {
               <kbd className="hidden md:inline font-metadata-mono text-[12px] px-1 py-0.5 ml-1 field rounded-md">{forPlatform("Ctrl+K")}</kbd>
             </button>
 
+            {/* KJV Audio toggle (Study workspace only) */}
+            {!presenting && (
+              <button
+                onClick={handleToolbarAudioToggle}
+                title={`Listen to KJV Audio (${audioStyle === "theatrical" ? "Theatrical" : "Normal"})`}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl transition-colors ${
+                  audioPlayerOpen ? "ctl-active" : "text-secondary hover:bg-surface-container-low"
+                }`}
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  {audioPlaying ? "graphic_eq" : "headphones"}
+                </span>
+                <span className="font-body-ui text-[13px] hidden sm:inline">
+                  {audioStyle === "theatrical" ? "Theatrical" : "Listen"}
+                </span>
+              </button>
+            )}
+
             {/* All presenting UI is Presentation-workspace only — see
                 Preferences.workspace. Study mode has no path to open the
                 output window at all, so presentationActive can't become
@@ -492,11 +564,14 @@ export default function ReadingView() {
               currentVerse={currentRef.verse}
               onStrongsClick={handleStrongsClick}
               onVerseClick={handleVerseClick}
+              onPlayAudioClick={!presenting ? handlePlayVerseAudio : undefined}
+              audioPlayingVerse={audioPlayingVerse}
               onCrossRefClick={openCrossRef}
               onCompareClick={openCompare}
               onCommentaryClick={openCommentary}
               onNotesClick={openNotes}
               onAddToServiceClick={presenting ? handleAddToService : undefined}
+              onSendToTeamClick={presenting ? handleSendVerseToTeam : undefined}
               showBorder={parallelMode}
               showStrongs={showStrongs}
               showCrossRefs={showCrossRefs}
@@ -508,9 +583,10 @@ export default function ReadingView() {
               presentationTheme={effectivePresentationTheme}
               fullscreen
               scrollContainerRef={primaryScrollRef}
-              currentPart={versePart}
-              onPartClick={setVersePart}
-              activeVerseParts={activeVerseParts}
+              splitLongVerses={splitActive}
+              currentPart={splitActive ? versePart : undefined}
+              onPartClick={splitActive ? setVersePart : undefined}
+              activeVerseParts={splitActive ? activeVerseParts : undefined}
             />
             {parallelMode && (
               <>
@@ -541,6 +617,7 @@ export default function ReadingView() {
               </div>
             )}
           </div>
+          {!presenting && <AudioPlayerBar />}
         </div>
         {presenting && presentationActive && activeVerseParts.length > 1 && (
           <VerseSplitPanel
@@ -604,6 +681,22 @@ export default function ReadingView() {
                   <span className="material-symbols-outlined text-[18px]">sync</span>
                 </button>
               )}
+              {!presenting && (
+                <button
+                  onClick={handleToolbarAudioToggle}
+                  title={`Listen to KJV Audio (${audioStyle === "theatrical" ? "Theatrical" : "Normal"})`}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[13px] font-body-ui transition-colors ${
+                    audioPlayerOpen ? "ctl-active" : "ghost text-secondary hover:text-primary"
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[18px]">
+                    {audioPlaying ? "graphic_eq" : "headphones"}
+                  </span>
+                  <span className="hidden sm:inline">
+                    {audioStyle === "theatrical" ? "Theatrical" : "Audio"}
+                  </span>
+                </button>
+              )}
               <button
                 title={forPlatform("Focus mode (Ctrl+F)")}
                 onClick={() => setIsFullscreen(true)}
@@ -622,11 +715,14 @@ export default function ReadingView() {
               currentVerse={currentRef.verse}
               onStrongsClick={handleStrongsClick}
               onVerseClick={handleVerseClick}
+              onPlayAudioClick={!presenting ? handlePlayVerseAudio : undefined}
+              audioPlayingVerse={audioPlayingVerse}
               onCrossRefClick={openCrossRef}
               onCompareClick={openCompare}
               onCommentaryClick={openCommentary}
               onNotesClick={openNotes}
               onAddToServiceClick={presenting ? handleAddToService : undefined}
+              onSendToTeamClick={presenting ? handleSendVerseToTeam : undefined}
               showBorder={parallelMode}
               showStrongs={showStrongs}
               showCrossRefs={showCrossRefs}
@@ -637,9 +733,10 @@ export default function ReadingView() {
               displayPrefs={displayPrefs}
               presentationTheme={effectivePresentationTheme}
               scrollContainerRef={primaryScrollRef}
-              currentPart={versePart}
-              onPartClick={setVersePart}
-              activeVerseParts={activeVerseParts}
+              splitLongVerses={splitActive}
+              currentPart={splitActive ? versePart : undefined}
+              onPartClick={splitActive ? setVersePart : undefined}
+              activeVerseParts={splitActive ? activeVerseParts : undefined}
             />
 
             {parallelMode && (
@@ -658,6 +755,7 @@ export default function ReadingView() {
               </>
             )}
           </div>
+          {!presenting && <AudioPlayerBar />}
         </section>
       </main>
 

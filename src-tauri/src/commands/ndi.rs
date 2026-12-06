@@ -124,7 +124,45 @@ fn grabber(app: AppHandle) -> ndi::output::Grab {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+fn presentation_window_hwnd(app: &AppHandle) -> Result<isize, crate::types::AppError> {
+    use crate::types::AppError;
+    use tauri::Manager;
+
+    let window = app.get_webview_window("presentation").ok_or_else(|| {
+        AppError::Other(
+            "The presentation window isn't open. Open it from the top bar first.".into(),
+        )
+    })?;
+    let hwnd = window.hwnd().map_err(|_| {
+        AppError::Other("The presentation window isn't ready to be captured.".into())
+    })?;
+    let raw = hwnd.0 as isize;
+    if raw == 0 {
+        return Err(AppError::Other(
+            "The presentation window isn't ready to be captured.".into(),
+        ));
+    }
+    Ok(raw)
+}
+
+#[cfg(target_os = "windows")]
+fn grabber(app: AppHandle) -> ndi::output::Grab {
+    let mut cached_hwnd: Option<isize> = None;
+    Box::new(move || {
+        let hwnd = match cached_hwnd {
+            Some(h) => h,
+            None => {
+                let h = presentation_window_hwnd(&app)?;
+                cached_hwnd = Some(h);
+                h
+            }
+        };
+        capture::capture_window(hwnd).inspect_err(|_| cached_hwnd = None)
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn grabber(_app: AppHandle) -> ndi::output::Grab {
     Box::new(|| capture::capture_window(0))
 }

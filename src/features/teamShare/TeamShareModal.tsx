@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import Dropdown from "../../components/Dropdown.tsx";
 import { useDialogA11y } from "../../hooks/useDialogA11y.ts";
 import { useOrgStore } from "../orgs/orgStore.ts";
 import { useTeamShareStore } from "./teamShareStore.ts";
@@ -97,10 +98,9 @@ export default function TeamShareModal() {
           <label className="text-[12px] font-body-ui font-semibold text-on-surface-variant">
             Recipient
           </label>
-          <select
+          <Dropdown
             value={target.type === "all" ? "all" : target.userId}
-            onChange={(e) => {
-              const val = e.target.value;
+            onChange={(val) => {
               if (val === "all") {
                 setTarget({ type: "all" });
               } else {
@@ -109,18 +109,20 @@ export default function TeamShareModal() {
                 setTarget({ type: "member", userId: val, name });
               }
             }}
-            className="w-full px-3 py-2 rounded-lg bg-surface border border-outline-variant text-[13px] font-body-ui text-on-surface focus:outline-none focus:border-primary"
-          >
-            <option value="all">👥 Entire Team (All Members)</option>
-            {members.map((m) => {
-              const name = m.full_name?.trim() || m.email?.split("@")[0] || "Member";
-              return (
-                <option key={m.user_id} value={m.user_id}>
-                  👤 {name} {m.email ? `(${m.email})` : ""}
-                </option>
-              );
-            })}
-          </select>
+            ariaLabel="Recipient"
+            options={[
+              { value: "all", label: "Entire Team (All Members)", icon: "groups" },
+              ...members.map((m) => {
+                const name = m.full_name?.trim() || m.email?.split("@")[0] || "Member";
+                return {
+                  value: m.user_id,
+                  label: name,
+                  description: m.email || undefined,
+                  icon: "person",
+                };
+              }),
+            ]}
+          />
         </div>
 
         {/* Optional note */}

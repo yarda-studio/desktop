@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import Dropdown from "../../components/Dropdown";
 import { useNow } from "../../lib/clock";
 import { formatRemaining, remainingMs } from "./model";
 import { useCountdown } from "./countdownStore";
@@ -13,7 +14,9 @@ export default function CountdownPanel({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     function onMouseDown(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+      const target = e.target as Element | null;
+      if (target?.closest("[data-dropdown-portal]")) return;
+      if (ref.current && !ref.current.contains(target as Node)) onClose();
     }
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") onClose();
@@ -41,13 +44,19 @@ export default function CountdownPanel({ onClose }: { onClose: () => void }) {
       </label>
 
       <div className="grid grid-cols-2 gap-3">
-        <label className="block">
+        <div className="block">
           <span className="field-label">Count down</span>
-          <select value={s.mode} onChange={(e) => s.setConfig({ mode: e.target.value === "clock" ? "clock" : "duration" })} disabled={!idle} className="field-input">
-            <option value="duration">For a length of time</option>
-            <option value="clock">To a time of day</option>
-          </select>
-        </label>
+          <Dropdown
+            value={s.mode}
+            onChange={(mode) => s.setConfig({ mode })}
+            disabled={!idle}
+            ariaLabel="Count down"
+            options={[
+              { value: "duration", label: "For a length of time" },
+              { value: "clock", label: "To a time of day" },
+            ]}
+          />
+        </div>
         {s.mode === "duration" ? (
           <label className="block">
             <span className="field-label">Minutes</span>

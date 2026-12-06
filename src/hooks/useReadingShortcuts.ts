@@ -196,8 +196,8 @@ export function useReadingShortcuts(args: Args) {
         return;
       }
 
-      // Ctrl+Shift+T: send current verse to team
-      if (ctrl && e.shiftKey && (e.code === "KeyT" || e.key.toLowerCase() === "t")) {
+      // Ctrl+Shift+T: send current verse to team (Presentation workspace only)
+      if (ctrl && e.shiftKey && (e.code === "KeyT" || e.key.toLowerCase() === "t") && workspace === "presentation") {
         e.preventDefault();
         void useTeamShareStore.getState().sendVerse({ ref: currentRef });
         return;

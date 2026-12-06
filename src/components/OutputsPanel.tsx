@@ -107,8 +107,22 @@ export default function OutputsPanel({ output, stage, onClose }: Props) {
             <LinkRow label="Output" url={web.status.output_url} />
             <LinkRow label="Output, transparent" url={web.status.alpha_url} hint="Only the text, for keying over video." />
             <LinkRow label="Stage display" url={web.status.stage_url} />
+            <LinkRow
+              label="Member Follow-Along (QR)"
+              url={web.status.companion_url}
+              hint="Read-only phone link for congregants to follow live verses & take sermon notes on sanctuary Wi-Fi."
+            />
+            {web.status.companion_qr_svg && (
+              <div className="flex justify-center pt-1">
+                <img
+                  src={`data:image/svg+xml;utf8,${encodeURIComponent(web.status.companion_qr_svg)}`}
+                  alt="QR code for Member Follow-Along"
+                  className="h-28 w-28 rounded-lg bg-white p-1 border border-outline-variant/60"
+                />
+              </div>
+            )}
             <p className="font-body-ui text-[12px] text-on-surface-variant leading-relaxed">
-              Anyone with a link can see your output, and the connection isn't encrypted, so use a network you trust. In OBS set the source to 1920×1080.
+              Anyone with a link can see your output, and the connection isn't encrypted, so use a network you trust. In OBS set the Browser Source to 1920×1080 (if OBS is on this same PC and the LAN IP doesn't connect, use <code className="font-metadata-mono">localhost</code> in place of the IP).
             </p>
             <button onClick={() => void web.resetAccess()} disabled={web.busy} className="w-full h-8 rounded-md ctl font-body-ui text-[12px] text-on-surface disabled:opacity-40">
               Reset links

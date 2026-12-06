@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import Dropdown from "../../components/Dropdown";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import DetailsPane from "./DetailsPane";
 import PasteLyrics from "./PasteLyrics";
@@ -127,15 +128,21 @@ export default function SongEditorDialog() {
               <DetailsPane song={draft} onChange={update} />
             ) : (
               <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-5">
-                <label className="block">
+                <div className="block">
                   <span className="field-label">Max lines per slide</span>
-                  <select value={maxLines} onChange={(e) => setMaxLines(Number(e.target.value))} className="field-input">
-                    {Array.from({ length: MAX_LINES - MIN_LINES + 1 }, (_, i) => MIN_LINES + i).map((n) => <option key={n} value={n}>{n}</option>)}
-                  </select>
+                  <Dropdown
+                    value={maxLines}
+                    onChange={setMaxLines}
+                    ariaLabel="Max lines per slide"
+                    options={Array.from({ length: MAX_LINES - MIN_LINES + 1 }, (_, i) => {
+                      const n = MIN_LINES + i;
+                      return { value: n, label: String(n) };
+                    })}
+                  />
                   <span className="block mt-1.5 text-[12px] font-body-ui text-on-surface-variant leading-relaxed">
                     Longer sections split into evenly sized slides. A blank line in the lyrics always starts a new slide.
                   </span>
-                </label>
+                </div>
                 <label className="flex items-center gap-2 font-body-ui text-[13px] text-on-surface">
                   <input type="checkbox" checked={showCopyright} onChange={(e) => setShowCopyright(e.target.checked)} className="accent-primary" />
                   Show copyright line

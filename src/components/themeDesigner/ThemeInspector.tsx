@@ -4,6 +4,7 @@ import { api, type PresentationThemeInput } from "../../lib/tauri";
 import { useMediaUrl } from "../../lib/mediaUrl";
 import { fileToBackgroundDataUrl } from "../../lib/imageToDataUrl";
 import { FRAME_H, FRAME_W, boxKey, readabilityWarnings, type ThemeElement } from "../../lib/themeDraft";
+import Dropdown from "../Dropdown";
 import { ColorField, FieldLabel, InspectorSection, NumberField, RangeRow, Segmented, ToggleRow } from "./fields";
 
 type Patch = Partial<PresentationThemeInput>;
@@ -159,19 +160,27 @@ export default function ThemeInspector({ draft, onChange, selected, onSelect, lo
             <InspectorSection title="Scripture">
               <div>
                 <FieldLabel>Font</FieldLabel>
-                <select value={draft.font_family} onChange={(e) => onChange({ font_family: e.target.value })} className="field-input">
-                  <option value="system">Default</option>
-                  <option value="serif">Serif</option>
-                  <option value="times">Times</option>
-                  <option value="mono">Mono</option>
-                </select>
+                <Dropdown
+                  value={draft.font_family}
+                  onChange={(font_family) => onChange({ font_family })}
+                  ariaLabel="Font"
+                  options={[
+                    { value: "system", label: "Default" },
+                    { value: "serif", label: "Serif" },
+                    { value: "times", label: "Times" },
+                    { value: "mono", label: "Mono" },
+                  ]}
+                />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <FieldLabel>Weight</FieldLabel>
-                  <select value={draft.text_font_weight} onChange={(e) => onChange({ text_font_weight: Number(e.target.value) })} className="field-input">
-                    {WEIGHTS.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
-                  </select>
+                  <Dropdown
+                    value={draft.text_font_weight}
+                    onChange={(text_font_weight) => onChange({ text_font_weight })}
+                    ariaLabel="Body weight"
+                    options={WEIGHTS}
+                  />
                 </div>
                 <div>
                   <FieldLabel>Size</FieldLabel>
@@ -228,9 +237,12 @@ export default function ThemeInspector({ draft, onChange, selected, onSelect, lo
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <FieldLabel>Weight</FieldLabel>
-                <select value={draft.reference_font_weight} onChange={(e) => onChange({ reference_font_weight: Number(e.target.value) })} className="field-input">
-                  {WEIGHTS.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
-                </select>
+                <Dropdown
+                  value={draft.reference_font_weight}
+                  onChange={(reference_font_weight) => onChange({ reference_font_weight })}
+                  ariaLabel="Reference weight"
+                  options={WEIGHTS}
+                />
               </div>
               {draft.reference_follow_verse ? (
                 <div>
@@ -272,11 +284,16 @@ export default function ThemeInspector({ draft, onChange, selected, onSelect, lo
           <RangeRow label="Scroll padding" value={draft.scroll_v_padding} min={0} max={120} step={4} format={(v) => `${v}px`} onChange={(scroll_v_padding) => onChange({ scroll_v_padding })} />
           <div>
             <FieldLabel>Verse transition</FieldLabel>
-            <select value={draft.transition_type} onChange={(e) => onChange({ transition_type: e.target.value as PresentationThemeInput["transition_type"] })} className="field-input">
-              <option value="fade">Fade</option>
-              <option value="slide">Slide up</option>
-              <option value="none">None</option>
-            </select>
+            <Dropdown
+              value={draft.transition_type}
+              onChange={(transition_type) => onChange({ transition_type })}
+              ariaLabel="Verse transition"
+              options={[
+                { value: "fade", label: "Fade" },
+                { value: "slide", label: "Slide up" },
+                { value: "none", label: "None" },
+              ]}
+            />
           </div>
           <RangeRow label="Transition duration" value={draft.transition_duration} min={0} max={1200} step={50} format={(v) => (v === 0 ? "Instant" : `${v}ms`)} onChange={(transition_duration) => onChange({ transition_duration })} />
         </InspectorSection>

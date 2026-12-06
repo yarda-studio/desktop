@@ -19,10 +19,12 @@ export type AccountStatus =
 export interface AccountSummary {
   /** Plan id, e.g. "free". */
   plan: string;
-  /** Searches allowed per day on this plan. */
+  /** Searches allowed per active quota period on this plan. */
   dailyLimit: number | null;
-  /** Searches used so far today (UTC day). */
+  /** Searches used so far in the active period. */
   usedToday: number;
+  /** Whether the limit resets daily (Free) or monthly (Pro / Team). */
+  quotaPeriod: "daily" | "monthly";
 }
 
 interface AccountState {
@@ -81,17 +83,41 @@ export const useAccountStore = create<AccountState>()((set) => ({
       const { data: sessionData } = await supabase.auth.getSession();
       const uid = sessionData.session?.user.id;
       if (!uid) { set({ summary: null }); return; }
+      const { data: entRaw, error: entErr } = await supabase.rpc("my_entitlements");
+      if (!entErr && entRaw && typeof entRaw === "object") {
+        const ent = entRaw as {
+          plan?: string;
+          quota_period?: string;
+          search_limit?: number;
+          daily_searches?: number;
+          searches_used?: number;
+        };
+        set({
+          summary: {
+            plan: ent.plan ?? "free",
+            dailyLimit: ent.search_limit ?? ent.daily_searches ?? null,
+            usedToday: ent.searches_used ?? 0,
+            quotaPeriod: ent.quota_period === "monthly" ? "monthly" : "daily",
+          },
+        });
+        return;
+      }
+
       const today = new Date().toISOString().slice(0, 10);
       const [profile, usage] = await Promise.all([
-        supabase.from("profiles").select("plan, plans(daily_searches)").eq("id", uid).maybeSingle(),
+        supabase.from("profiles").select("plan, plans(daily_searches, quota_period)").eq("id", uid).maybeSingle(),
         supabase.from("search_usage").select("searches").eq("user_id", uid).eq("day", today).maybeSingle(),
       ]);
-      const row = profile.data as { plan?: string; plans?: { daily_searches?: number } | null } | null;
+      const row = profile.data as {
+        plan?: string;
+        plans?: { daily_searches?: number; quota_period?: string } | null;
+      } | null;
       set({
         summary: {
           plan: row?.plan ?? "free",
           dailyLimit: row?.plans?.daily_searches ?? null,
           usedToday: (usage.data as { searches?: number } | null)?.searches ?? 0,
+          quotaPeriod: row?.plans?.quota_period === "monthly" ? "monthly" : "daily",
         },
       });
     } catch {

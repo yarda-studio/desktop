@@ -3,6 +3,7 @@ import * as assert from "node:assert/strict";
 import { planName } from "../../components/account/planName.ts";
 import { useEntitlementStore } from "./entitlementStore.ts";
 import { FREE_ENTITLEMENTS } from "./api.ts";
+import { formatTierPrice, PRICING_TIERS, teamMonthlyPoolForSeats } from "./pricing.ts";
 
 describe("Entitlements feature unit tests", () => {
   test("planName formats plans properly", () => {
@@ -17,9 +18,37 @@ describe("Entitlements feature unit tests", () => {
   test("FREE_ENTITLEMENTS defaults safely", () => {
     assert.equal(FREE_ENTITLEMENTS.plan, "free");
     assert.equal(FREE_ENTITLEMENTS.source, "personal");
-    assert.equal(FREE_ENTITLEMENTS.daily_searches, 50);
+    assert.equal(FREE_ENTITLEMENTS.daily_searches, 5);
+    assert.equal(FREE_ENTITLEMENTS.quota_period, "daily");
+    assert.equal(FREE_ENTITLEMENTS.search_limit, 5);
+    assert.equal(FREE_ENTITLEMENTS.search_remaining, 5);
     assert.equal(FREE_ENTITLEMENTS.sync_storage_mb, 0);
     assert.deepEqual(FREE_ENTITLEMENTS.features, {});
+  });
+
+  test("PRICING_TIERS and teamMonthlyPoolForSeats match published USD/NGN plans", () => {
+    const pro = PRICING_TIERS.find((t) => t.id === "pro")!;
+    const team5 = PRICING_TIERS.find((t) => t.id === "team_5")!;
+    const team10 = PRICING_TIERS.find((t) => t.id === "team_10")!;
+
+    assert.equal(formatTierPrice(pro, "USD", "monthly"), "$10/mo");
+    assert.equal(formatTierPrice(pro, "USD", "yearly"), "$100/yr");
+    assert.equal(formatTierPrice(pro, "NGN", "monthly"), "₦10,000/mo");
+    assert.equal(formatTierPrice(pro, "NGN", "yearly"), "₦100,000/yr");
+
+    assert.equal(formatTierPrice(team5, "USD", "monthly"), "$25/mo");
+    assert.equal(formatTierPrice(team5, "USD", "yearly"), "$250/yr");
+    assert.equal(formatTierPrice(team5, "NGN", "monthly"), "₦30,000/mo");
+    assert.equal(formatTierPrice(team5, "NGN", "yearly"), "₦300,000/yr");
+
+    assert.equal(formatTierPrice(team10, "USD", "monthly"), "$40/mo");
+    assert.equal(formatTierPrice(team10, "USD", "yearly"), "$400/yr");
+    assert.equal(formatTierPrice(team10, "NGN", "monthly"), "₦50,000/mo");
+    assert.equal(formatTierPrice(team10, "NGN", "yearly"), "₦500,000/yr");
+
+    assert.equal(teamMonthlyPoolForSeats(5), 1500);
+    assert.equal(teamMonthlyPoolForSeats(10), 2500);
+    assert.equal(teamMonthlyPoolForSeats(15), 3500);
   });
 
   test("useEntitlementStore has() feature checking", () => {

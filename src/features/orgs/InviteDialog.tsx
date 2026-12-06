@@ -1,4 +1,5 @@
 import { useState } from "react";
+import Dropdown from "../../components/Dropdown.tsx";
 import { useOrgStore } from "./orgStore.ts";
 
 interface Props {
@@ -191,15 +192,16 @@ export default function InviteDialog({ onClose }: Props) {
 
             <div className="space-y-1">
               <label className="font-body-ui text-[12px] font-medium text-on-surface">Role</label>
-              <select
+              <Dropdown
                 value={role}
-                onChange={(e) => setRole(e.target.value as any)}
-                className="w-full field px-3 py-1.5 rounded-lg text-[13px] capitalize"
-              >
-                <option value="member">Member (Can edit and present)</option>
-                <option value="viewer">Viewer (Read-only)</option>
-                <option value="admin">Admin (Can manage members and settings)</option>
-              </select>
+                onChange={(val) => setRole(val)}
+                ariaLabel="Role"
+                options={[
+                  { value: "member", label: "Member", description: "Can edit and present" },
+                  { value: "viewer", label: "Viewer", description: "Read-only" },
+                  { value: "admin", label: "Admin", description: "Can manage members and settings" },
+                ]}
+              />
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-outline-variant">

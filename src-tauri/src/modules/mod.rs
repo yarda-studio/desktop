@@ -63,6 +63,20 @@ const FREE_MODULES: &[(&str, &str, &str, &str, &str)] = &[
         "eng",
     ),
     (
+        "BSB",
+        "Berean Standard Bible",
+        "Modern, faithful English translation keyed directly to Greek and Hebrew manuscripts",
+        "Bible",
+        "eng",
+    ),
+    (
+        "engweb2025peb",
+        "World English Bible",
+        "Modern public-domain English Bible in clear contemporary wording",
+        "Bible",
+        "eng",
+    ),
+    (
         "KJV1611",
         "KJV — Original 1611 Text",
         "First printed KJV with original spelling and translational choices",

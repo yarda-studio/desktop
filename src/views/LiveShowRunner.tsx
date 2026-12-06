@@ -23,7 +23,9 @@ import type { PresentState } from "../lib/presentation";
 import TranslationBar from "../components/TranslationBar";
 import PresentationSearchBar, { type PresentationSearchBarHandle } from "../components/PresentationSearchBar";
 import { ResizeHandle, useResizable } from "../hooks/useResizable";
-import AiSearchDock from "../components/aiSearch/AiSearchDock";
+import AssistantDock from "../components/aiSearch/AssistantDock";
+import { setLiveListenHandlers, useLiveListenStore } from "../features/liveListen";
+import { registerShortcuts, unregisterShortcut } from "../lib/shortcuts";
 import ConsolePaneTabs, { type ConsolePane } from "../components/ConsolePaneTabs";
 import { columnLayoutClasses } from "../lib/consoleDensity";
 
@@ -442,6 +444,7 @@ export default function LiveShowRunner() {
   }, [previewSlides.length, activeSlideIndex]);
 
   const goLive = useCallback(() => {
+    useLiveListenStore.getState().markManualNavigation();
     if (currentPreviewSlide) {
       sendLive(currentPreviewSlide.ref, currentPreviewSlide.part);
     } else {
@@ -450,6 +453,7 @@ export default function LiveShowRunner() {
   }, [sendLive, currentPreviewSlide, previewRef, previewPart]);
 
   const goBack = useCallback(() => {
+    useLiveListenStore.getState().markManualNavigation();
     const prev = popLiveHistory();
     if (prev) setCurrentRef(prev);
   }, [popLiveHistory, setCurrentRef]);
@@ -553,6 +557,7 @@ export default function LiveShowRunner() {
   const handleVerseClick = useCallback((verseNum: number, shiftKey: boolean, fromPointer = false) => {
     cancelPendingClickSettle();
     setActiveQueueItemId(null);
+    useLiveListenStore.getState().markManualNavigation();
     if (shiftKey) {
       skipNextCenterRef.current = false;
       const anchor = selectionAnchor ?? previewRef.verse;
@@ -787,6 +792,82 @@ export default function LiveShowRunner() {
     }
   }, [versePart, liveParts.length, liveChapter, primaryModule, currentRef, pushLiveHistory, setCurrentRef, setVersePart]);
   useEffect(() => registerScriptureStepper(stepLiveVerse), [stepLiveVerse]);
+
+  // Keep Live Listen synchronized with what is currently loaded on air and queued in the plan.
+  useEffect(() => {
+    const queuedRefs = serviceOrder
+      .filter((item) => Boolean(item.book) && item.chapter > 0)
+      .map((item) => ({ book: item.book, chapter: item.chapter, verse: item.verse }));
+    const chapterVerses =
+      liveChapter && liveChapter.book === currentRef.book && liveChapter.chapter === currentRef.chapter
+        ? liveChapter.verses.map((v) => ({ verse: v.verse, text: v.spans.map((s) => s.text).join("") }))
+        : undefined;
+    useLiveListenStore.getState().syncContext({
+      moduleId: primaryModule ?? undefined,
+      activeRef: currentRef,
+      queuedRefs,
+      chapterVerses,
+      splitParts: displayPrefs.splitLongVerses && chapterLoaded ? liveParts : [],
+      currentPart: versePart,
+    });
+  }, [primaryModule, currentRef, serviceOrder, liveChapter, displayPrefs.splitLongVerses, chapterLoaded, liveParts, versePart]);
+
+  useEffect(() => {
+    return setLiveListenHandlers({
+      onPreview(item) {
+        navigatePreview({ book: item.book, chapter: item.chapter, verse: item.verse });
+        if (item.endVerse && item.endVerse > item.verse) {
+          setSelectionAnchor(item.verse);
+          setSelectedRange({ start: item.verse, end: item.endVerse });
+        }
+      },
+      onGoLive(item) {
+        sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0);
+      },
+      onFollowStep(step) {
+        if (step.part !== undefined) {
+          setVersePart(step.part);
+        } else if (step.verse !== undefined && step.verse !== currentRef.verse) {
+          pushLiveHistory(currentRef);
+          setCurrentRef({ ...currentRef, verse: step.verse });
+          setVersePart(0);
+        }
+      },
+    });
+  }, [navigatePreview, sendLive, currentRef, pushLiveHistory, setCurrentRef, setVersePart]);
+
+  // Register Live Listen keyboard shortcuts and stop mic capture cleanly on exit.
+  useEffect(() => {
+    registerShortcuts([
+      { id: "live-listen-toggle", category: "Search & Ask Scripture", keys: ["Ctrl", "Shift", "L"], description: "Open / close Live Listen", note: "Speech-to-Verse" },
+      { id: "live-listen-10s", category: "Search & Ask Scripture", keys: ["Ctrl", "Shift", "G"], description: "Quick Find verse from 10s of speech", note: "Live Listen" },
+      { id: "live-listen-mute", category: "Search & Ask Scripture", keys: ["Ctrl", "Shift", "M"], description: "Toggle Worship Mute", note: "Live Listen" },
+    ]);
+    function onListenShortcut(e: KeyboardEvent) {
+      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey) return;
+      const s = useLiveListenStore.getState();
+      if (e.code === "KeyL") {
+        e.preventDefault();
+        s.setPanelOpen(!s.panelOpen);
+      } else if (e.code === "KeyG") {
+        e.preventDefault();
+        s.setPanelOpen(true);
+        void s.capture10sAndSearch();
+      } else if (e.code === "KeyM" && s.listening) {
+        e.preventDefault();
+        s.togglePause();
+      }
+    }
+    void useLiveListenStore.getState().armStandbyIfEnabled();
+    window.addEventListener("keydown", onListenShortcut);
+    return () => {
+      window.removeEventListener("keydown", onListenShortcut);
+      unregisterShortcut("live-listen-toggle");
+      unregisterShortcut("live-listen-10s");
+      unregisterShortcut("live-listen-mute");
+      void useLiveListenStore.getState().teardown();
+    };
+  }, []);
 
   const overridden = liveBlack || liveEmergency;
   // A Strong's lookup is being shown on the output: the Live column mirrors it (instead of the live verse)
@@ -1166,10 +1247,10 @@ export default function LiveShowRunner() {
 
       <ResizeHandle axis="y" label="library" dragging={bottomH.dragging} handleProps={bottomH.handleProps} />
 
-      {/* ── Library: reference bar + verse list + Ask Scripture ── */}
-      <div style={{ height: bottomH.size, maxHeight: "52%" }} className="relative shrink-0 panel rounded-[var(--c-radius,16px)] flex overflow-hidden">
+      {/* ── Library + Ask Scripture / Listen Dock ── */}
+      <div style={{ height: bottomH.size, maxHeight: "52%" }} className="relative shrink-0 flex min-h-0 overflow-hidden">
         {/* Left column: reference bar + verses list */}
-        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        <div className="flex-1 min-w-0 h-full panel rounded-[var(--c-radius,16px)] flex flex-col overflow-hidden">
           <div className="shrink-0 min-h-[var(--c-toolbar-h,45px)] flex flex-wrap items-center gap-x-2 gap-y-1 px-[var(--c-toolbar-px,12px)] py-[var(--c-toolbar-py,6px)] border-b border-outline-variant/40">
             <TranslationBar />
             <span className="hidden min-[960px]:inline font-body-ui text-[12.5px] font-semibold text-on-surface shrink-0">{rangeCitation}</span>
@@ -1182,7 +1263,7 @@ export default function LiveShowRunner() {
               </button>
             </div>
             <div className="hidden sm:block w-px h-4 bg-outline-variant shrink-0" />
-            <div data-tour="live-search" className="flex-1 min-w-[180px] max-w-3xl">
+            <div data-tour="live-search" className="flex-1 min-w-[100px] max-w-3xl">
               <PresentationSearchBar
                 ref={searchBarRef}
                 baseRef={previewRef}
@@ -1334,8 +1415,25 @@ export default function LiveShowRunner() {
           </div>
         </div>
 
-        {/* ── Ask Scripture Dock (uses full height of library panel) ── */}
-        <AiSearchDock onNavigate={navigatePreview} activeRef={previewRef} />
+        {/* ── Merged & Resizable Ask Scripture | Listen Dock ── */}
+        <AssistantDock
+          onNavigate={navigatePreview}
+          activeRef={previewRef}
+          onPreviewListen={(item) => {
+            navigatePreview({ book: item.book, chapter: item.chapter, verse: item.verse });
+            if (item.endVerse && item.endVerse > item.verse) {
+              setSelectionAnchor(item.verse);
+              setSelectedRange({ start: item.verse, end: item.endVerse });
+            }
+          }}
+          onGoLiveListen={(item) => sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0)}
+          onUndoLive={goBack}
+          canUndoLive={liveHistory.length > 0}
+          onOpenStrongsNumber={(num) => {
+            setStrongsGroup([num]);
+            setSelectedStrongs(num);
+          }}
+        />
       </div>
 
     </div>
