@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import ErrorBoundary from "../../components/ErrorBoundary";
 import { api, type ChapterText, type KjvAudioEnvelope } from "../../lib/tauri";
 import { useAppStore } from "../../store/app";
+import { formatAudioError } from "./audioErrors";
 import { useAudioStore, type AudioStyle } from "./audioStore";
 import {
   adjacentChapter,
@@ -46,7 +48,7 @@ async function loadChapterPlainVerses(book: string, chapter: number): Promise<Pl
  * Headless `<audio>` controller mounted once in `App.tsx` so KJV playback
  * continues uninterrupted across view switches and fullscreen transitions.
  */
-export default function AudioEngine() {
+function AudioEngineInner() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const loadSeqRef = useRef(0);
   const timingsRef = useRef<VerseTiming[]>([]);
@@ -55,6 +57,8 @@ export default function AudioEngine() {
   const versesRef = useRef<PlainVerseInput[]>([]);
   const activeStyleRef = useRef<AudioStyle>("normal");
   const metadataLoadedRef = useRef(false);
+  const isCachedRef = useRef(false);
+  const activeAttemptUrlRef = useRef<string | null>(null);
   const pendingSeekRef = useRef<{
     verse: number | null;
     verseFraction?: number;
@@ -84,41 +88,97 @@ export default function AudioEngine() {
 
   const syncTimeAndVerse = useCallback(
     (forceStoreUpdate = false) => {
-      const audio = audioRef.current;
-      if (!audio) return;
-      const currentTime = audio.currentTime;
-      const timings = timingsRef.current;
-      const nextVerse = verseAtTime(timings, currentTime);
-      const prevState = useAudioStore.getState();
+      try {
+        const audio = audioRef.current;
+        if (!audio) return;
+        const currentTime = audio.currentTime;
+        const timings = timingsRef.current;
+        const nextVerse = verseAtTime(timings, currentTime);
+        const prevState = useAudioStore.getState();
 
-      const verseChanged = nextVerse !== null && nextVerse !== prevState.playingVerse;
-      const now = performance.now();
-      if (!forceStoreUpdate && !verseChanged && now - lastStoreTickMsRef.current < 32) {
-        return;
-      }
-      lastStoreTickMsRef.current = now;
+        const verseChanged = nextVerse !== null && nextVerse !== prevState.playingVerse;
+        const now = performance.now();
+        if (!forceStoreUpdate && !verseChanged && now - lastStoreTickMsRef.current < 32) {
+          return;
+        }
+        lastStoreTickMsRef.current = now;
 
-      const patch: { currentTime: number; playingVerse?: number | null } = { currentTime };
-      if (verseChanged) {
-        patch.playingVerse = nextVerse;
+        const patch: { currentTime: number; playingVerse?: number | null } = { currentTime };
+        if (verseChanged) {
+          patch.playingVerse = nextVerse;
 
-        if (prevState.followVerse && !audio.paused && prevState.activeRef) {
-          const app = useAppStore.getState();
-          if (
-            app.view === "reading" &&
-            app.currentRef.book.toLowerCase() === prevState.activeRef.book.toLowerCase() &&
-            app.currentRef.chapter === prevState.activeRef.chapter &&
-            app.currentRef.verse !== nextVerse
-          ) {
-            app.setCurrentRef({
-              book: prevState.activeRef.book,
-              chapter: prevState.activeRef.chapter,
-              verse: nextVerse,
-            });
+          if (prevState.followVerse && !audio.paused && prevState.activeRef) {
+            const app = useAppStore.getState();
+            if (
+              app.view === "reading" &&
+              app.currentRef.book.toLowerCase() === prevState.activeRef.book.toLowerCase() &&
+              app.currentRef.chapter === prevState.activeRef.chapter &&
+              app.currentRef.verse !== nextVerse
+            ) {
+              app.setCurrentRef({
+                book: prevState.activeRef.book,
+                chapter: prevState.activeRef.chapter,
+                verse: nextVerse,
+              });
+            }
           }
         }
+        _setPlaybackState(patch);
+      } catch (err) {
+        console.warn("[audio] failed to sync playback position:", err);
       }
-      _setPlaybackState(patch);
+    },
+    [_setPlaybackState],
+  );
+
+  const handlePlaybackFailure = useCallback(
+    (err: unknown, seq: number, attemptUrl: string | null) => {
+      if (seq !== loadSeqRef.current) return;
+      if (!useAudioStore.getState().playerOpen) return;
+      if (attemptUrl !== null && attemptUrl !== activeAttemptUrlRef.current) return;
+
+      const el = audioRef.current;
+      const mediaErrorCode = el?.error?.code ?? null;
+      const friendly = formatAudioError(err ?? el?.error, {
+        context: "playback",
+        isCached: isCachedRef.current,
+        mediaErrorCode,
+      });
+
+      if (friendly === null) {
+        return;
+      }
+
+      const isNotAllowed =
+        err !== null &&
+        typeof err === "object" &&
+        "name" in err &&
+        (err as { name?: unknown }).name === "NotAllowedError";
+
+      if (!isNotAllowed) {
+        const nextIdx = streamUrlIndexRef.current + 1;
+        if (nextIdx < streamUrlsRef.current.length && el) {
+          const nextUrl = streamUrlsRef.current[nextIdx];
+          streamUrlIndexRef.current = nextIdx;
+          activeAttemptUrlRef.current = nextUrl;
+          el.src = nextUrl;
+          el.playbackRate = useAudioStore.getState().playbackRate;
+          el.load();
+          el.play().catch((nextErr) => {
+            handlePlaybackFailure(nextErr, seq, nextUrl);
+          });
+          return;
+        }
+      }
+
+      console.warn("[audio] playback failure:", err ?? el?.error);
+      _setPlaybackState({
+        loading: false,
+        playing: false,
+        error: friendly,
+        failedAction: "play",
+        failedBook: null,
+      });
     },
     [_setPlaybackState],
   );
@@ -135,10 +195,15 @@ export default function AudioEngine() {
     }
   }, [playbackRate]);
 
-  // Stop playback when the user closes the audio bar
+  // Stop playback and invalidate any in-flight loads when the user closes the audio bar
   useEffect(() => {
-    if (!playerOpen && audioRef.current) {
-      audioRef.current.pause();
+    if (!playerOpen) {
+      loadSeqRef.current++;
+      pendingSeekRef.current = null;
+      activeAttemptUrlRef.current = null;
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
     }
   }, [playerOpen]);
 
@@ -168,6 +233,7 @@ export default function AudioEngine() {
       activeRef.chapter === playRequest.chapter &&
       loadedStyle === playRequest.style &&
       audio.src.length > 0 &&
+      !audio.error &&
       Number.isFinite(audio.duration) &&
       audio.duration > 0;
 
@@ -179,12 +245,16 @@ export default function AudioEngine() {
           currentTime: targetTime,
           playingVerse: playRequest.verse,
           error: null,
+          failedAction: null,
+          failedBook: null,
         });
       }
       if (playRequest.autoPlay) {
+        const seq = loadSeqRef.current;
+        const attemptUrl = activeAttemptUrlRef.current;
         audio.playbackRate = useAudioStore.getState().playbackRate;
         audio.play().catch((err) => {
-          _setPlaybackState({ playing: false, error: String(err) });
+          handlePlaybackFailure(err, seq, attemptUrl);
         });
       }
       return;
@@ -205,6 +275,8 @@ export default function AudioEngine() {
     const cacheKey = `${playRequest.style}:${playRequest.book.toLowerCase()}:${playRequest.chapter}`;
     activeStyleRef.current = playRequest.style;
     metadataLoadedRef.current = false;
+    isCachedRef.current = false;
+    activeAttemptUrlRef.current = null;
     envelopeRef.current = null;
     pendingSeekRef.current = {
       verse: preserveVerse,
@@ -220,6 +292,8 @@ export default function AudioEngine() {
       activeRef: { book: playRequest.book, chapter: playRequest.chapter },
       loading: true,
       error: null,
+      failedAction: null,
+      failedBook: null,
       playing: false,
       currentTime: 0,
       duration: 0,
@@ -314,70 +388,101 @@ export default function AudioEngine() {
         const el = audioRef.current;
         if (!el) return;
 
-        versesRef.current = plainVerses;
+        try {
+          versesRef.current = plainVerses;
 
-        let srcUrl: string | null = null;
-        if (res.file_path) {
-          srcUrl = convertFileSrc(res.file_path);
-        } else if (res.stream_urls.length > 0) {
-          streamUrlsRef.current = res.stream_urls;
-          streamUrlIndexRef.current = 0;
-          srcUrl = res.stream_urls[0];
-        }
+          let srcUrl: string | null = null;
+          if (res.file_path) {
+            srcUrl = convertFileSrc(res.file_path);
+            isCachedRef.current = true;
+          } else if (res.stream_urls.length > 0) {
+            streamUrlsRef.current = res.stream_urls;
+            streamUrlIndexRef.current = 0;
+            srcUrl = res.stream_urls[0];
+            isCachedRef.current = false;
+          }
 
-        if (!srcUrl) {
+          if (!srcUrl) {
+            _setPlaybackState({
+              loading: false,
+              playing: false,
+              error: formatAudioError(null, { context: "no_source" }),
+              failedAction: "play",
+              failedBook: null,
+            });
+            return;
+          }
+
+          _setPlaybackState({
+            activeRef: { book: res.book, chapter: res.chapter },
+            loadedStyle: res.style,
+            cached: res.cached,
+            loading: true,
+          });
+
+          activeAttemptUrlRef.current = srcUrl;
+          el.src = srcUrl;
+          el.playbackRate = useAudioStore.getState().playbackRate;
+          el.load();
+          const needsSeekBeforePlay =
+            (preserveVerse !== null && preserveVerse > 1) ||
+            (preserveFraction !== undefined && preserveFraction > 0);
+          if (playRequest.autoPlay && !res.file_path && !needsSeekBeforePlay) {
+            // Kick off stream buffering immediately while metadata arrives.
+            const attemptUrl = srcUrl;
+            el.play().catch((err) => {
+              handlePlaybackFailure(err, seq, attemptUrl);
+            });
+          }
+        } catch (err) {
+          console.warn("[audio] failed to initialize chapter source:", err);
           _setPlaybackState({
             loading: false,
             playing: false,
-            error: "No audio source available for this chapter.",
+            error:
+              formatAudioError(err, { context: "playback" }) ??
+              "Unable to play this chapter right now. Please try again.",
+            failedAction: "play",
+            failedBook: null,
           });
-          return;
-        }
-
-        _setPlaybackState({
-          activeRef: { book: res.book, chapter: res.chapter },
-          loadedStyle: res.style,
-          cached: res.cached,
-          loading: true,
-        });
-
-        el.src = srcUrl;
-        el.playbackRate = useAudioStore.getState().playbackRate;
-        el.load();
-        const needsSeekBeforePlay =
-          (preserveVerse !== null && preserveVerse > 1) ||
-          (preserveFraction !== undefined && preserveFraction > 0);
-        if (playRequest.autoPlay && !res.file_path && !needsSeekBeforePlay) {
-          // Kick off stream buffering immediately while metadata arrives.
-          el.play().catch(() => {});
         }
       })
       .catch((err) => {
-        if (seq !== loadSeqRef.current) return;
+        if (seq !== loadSeqRef.current || !useAudioStore.getState().playerOpen) return;
+        console.warn("[audio] chapter load failed:", err);
         _setPlaybackState({
           loading: false,
           playing: false,
-          error: err instanceof Error ? err.message : String(err),
+          error:
+            formatAudioError(err, { context: "playback" }) ??
+            "Unable to play this chapter right now. Please try again.",
+          failedAction: "play",
+          failedBook: null,
         });
       });
-  }, [playRequest, _setPlaybackState, syncTimeAndVerse]);
+  }, [playRequest, _setPlaybackState, syncTimeAndVerse, handlePlaybackFailure]);
 
   // Handle Play/Pause toggle button
   useEffect(() => {
     if (togglePlayNonce === lastToggleNonceRef.current) return;
     lastToggleNonceRef.current = togglePlayNonce;
     const audio = audioRef.current;
-    if (!audio || !audio.src) return;
+    if (!audio || !audio.src || audio.error) {
+      useAudioStore.getState().retryError();
+      return;
+    }
 
     if (audio.paused) {
+      const seq = loadSeqRef.current;
+      const attemptUrl = activeAttemptUrlRef.current;
       audio.playbackRate = useAudioStore.getState().playbackRate;
       audio.play().catch((err) => {
-        _setPlaybackState({ playing: false, error: String(err) });
+        handlePlaybackFailure(err, seq, attemptUrl);
       });
     } else {
       audio.pause();
     }
-  }, [togglePlayNonce, _setPlaybackState]);
+  }, [togglePlayNonce, handlePlaybackFailure]);
 
   // Handle scrubber seek
   useEffect(() => {
@@ -412,65 +517,80 @@ export default function AudioEngine() {
   }, [seekRequest, _setPlaybackState]);
 
   function handleLoadedMetadata() {
-    const audio = audioRef.current;
-    if (!audio) return;
-    metadataLoadedRef.current = true;
-    const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
-    const state = useAudioStore.getState();
-    const style = activeStyleRef.current;
-    const cacheKey = state.activeRef
-      ? `${style}:${state.activeRef.book.toLowerCase()}:${state.activeRef.chapter}`
-      : "";
+    try {
+      const audio = audioRef.current;
+      if (!audio) return;
+      metadataLoadedRef.current = true;
+      const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+      const state = useAudioStore.getState();
+      const style = activeStyleRef.current;
+      const cacheKey = state.activeRef
+        ? `${style}:${state.activeRef.book.toLowerCase()}:${state.activeRef.chapter}`
+        : "";
 
-    let timings = cacheKey ? alignedCacheRef.current.get(cacheKey) : undefined;
-    if (!timings && envelopeRef.current) {
-      timings = alignVerseTimingsFromEnvelope(versesRef.current, envelopeRef.current, style);
-      if (timings.length > 0 && cacheKey) {
-        alignedCacheRef.current.set(cacheKey, timings);
+      let timings = cacheKey ? alignedCacheRef.current.get(cacheKey) : undefined;
+      if (!timings && envelopeRef.current) {
+        timings = alignVerseTimingsFromEnvelope(versesRef.current, envelopeRef.current, style);
+        if (timings.length > 0 && cacheKey) {
+          alignedCacheRef.current.set(cacheKey, timings);
+        }
       }
-    }
-    const isExactAligned = Boolean(timings && timings.length > 0);
-    if (!timings || timings.length === 0) {
-      timings = estimateVerseTimings(versesRef.current, duration, undefined, style);
-    }
-    timingsRef.current = timings;
-
-    const pending = pendingSeekRef.current;
-    pendingSeekRef.current = null;
-
-    let startSec = 0;
-    if (pending && pending.verse !== null) {
-      if (pending.verseFraction !== undefined) {
-        startSec = verseProgressSeekTime(timings, pending.verse, pending.verseFraction);
-      } else {
-        startSec = verseSeekTime(timings, pending.verse);
+      const isExactAligned = Boolean(timings && timings.length > 0);
+      if (!timings || timings.length === 0) {
+        timings = estimateVerseTimings(versesRef.current, duration, undefined, style);
       }
-      if (!isExactAligned && (pending.verse > 1 || (pending.verseFraction ?? 0) > 0)) {
-        refineTargetRef.current = {
-          verse: pending.verse,
-          verseFraction: pending.verseFraction ?? 0,
-          requestedAtMs: performance.now(),
-          initialSeekSec: startSec,
-        };
+      timingsRef.current = timings;
+
+      const pending = pendingSeekRef.current;
+      pendingSeekRef.current = null;
+
+      let startSec = 0;
+      if (pending && pending.verse !== null) {
+        if (pending.verseFraction !== undefined) {
+          startSec = verseProgressSeekTime(timings, pending.verse, pending.verseFraction);
+        } else {
+          startSec = verseSeekTime(timings, pending.verse);
+        }
+        if (!isExactAligned && (pending.verse > 1 || (pending.verseFraction ?? 0) > 0)) {
+          refineTargetRef.current = {
+            verse: pending.verse,
+            verseFraction: pending.verseFraction ?? 0,
+            requestedAtMs: performance.now(),
+            initialSeekSec: startSec,
+          };
+        }
       }
-    }
 
-    if (startSec > 0 && duration > 0) {
-      audio.currentTime = Math.min(duration - 0.1, startSec);
-    }
+      if (startSec > 0 && duration > 0) {
+        audio.currentTime = Math.min(duration - 0.1, startSec);
+      }
 
-    const startVerse = verseAtTime(timings, startSec) ?? pending?.verse ?? 1;
-    _setPlaybackState({
-      loading: false,
-      duration,
-      currentTime: startSec,
-      playingVerse: startVerse,
-    });
+      const startVerse = verseAtTime(timings, startSec) ?? pending?.verse ?? 1;
+      _setPlaybackState({
+        loading: false,
+        duration,
+        currentTime: startSec,
+        playingVerse: startVerse,
+      });
 
-    if (pending?.autoPlay) {
-      audio.playbackRate = useAudioStore.getState().playbackRate;
-      audio.play().catch((err) => {
-        _setPlaybackState({ playing: false, error: String(err) });
+      if (pending?.autoPlay) {
+        const seq = loadSeqRef.current;
+        const attemptUrl = activeAttemptUrlRef.current;
+        audio.playbackRate = useAudioStore.getState().playbackRate;
+        audio.play().catch((err) => {
+          handlePlaybackFailure(err, seq, attemptUrl);
+        });
+      }
+    } catch (err) {
+      console.warn("[audio] failed to process chapter metadata:", err);
+      _setPlaybackState({
+        loading: false,
+        playing: false,
+        error:
+          formatAudioError(err, { context: "playback", isCached: isCachedRef.current }) ??
+          "Unable to play this chapter right now. Please try again.",
+        failedAction: "play",
+        failedBook: null,
       });
     }
   }
@@ -480,41 +600,34 @@ export default function AudioEngine() {
   }
 
   function handleEnded() {
-    const state = useAudioStore.getState();
-    if (state.autoAdvance && state.activeRef) {
-      const next = adjacentChapter(state.activeRef.book, state.activeRef.chapter, 1);
-      if (next) {
-        const app = useAppStore.getState();
-        if (
-          app.view === "reading" &&
-          app.currentRef.book.toLowerCase() === state.activeRef.book.toLowerCase() &&
-          app.currentRef.chapter === state.activeRef.chapter
-        ) {
-          app.setCurrentRef({ book: next.book, chapter: next.chapter, verse: 1 });
+    try {
+      const state = useAudioStore.getState();
+      if (state.autoAdvance && state.activeRef) {
+        const next = adjacentChapter(state.activeRef.book, state.activeRef.chapter, 1);
+        if (next) {
+          const app = useAppStore.getState();
+          if (
+            app.view === "reading" &&
+            app.currentRef.book.toLowerCase() === state.activeRef.book.toLowerCase() &&
+            app.currentRef.chapter === state.activeRef.chapter
+          ) {
+            app.setCurrentRef({ book: next.book, chapter: next.chapter, verse: 1 });
+          }
+          state.playChapter(next.book, next.chapter, 1);
+          return;
         }
-        state.playChapter(next.book, next.chapter, 1);
-        return;
       }
+      _setPlaybackState({ playing: false, currentTime: state.duration });
+    } catch (err) {
+      console.warn("[audio] failed to advance after chapter end:", err);
+      _setPlaybackState({ playing: false });
     }
-    _setPlaybackState({ playing: false, currentTime: state.duration });
   }
 
   function handleError() {
-    const nextIdx = streamUrlIndexRef.current + 1;
-    if (nextIdx < streamUrlsRef.current.length && audioRef.current) {
-      streamUrlIndexRef.current = nextIdx;
-      const el = audioRef.current;
-      el.src = streamUrlsRef.current[nextIdx];
-      el.playbackRate = useAudioStore.getState().playbackRate;
-      el.load();
-      el.play().catch(() => {});
-      return;
-    }
-    _setPlaybackState({
-      loading: false,
-      playing: false,
-      error: "Unable to load this chapter audio. Check your connection or try Download mode.",
-    });
+    const el = audioRef.current;
+    if (!el || !el.getAttribute("src")) return;
+    handlePlaybackFailure(el.error, loadSeqRef.current, activeAttemptUrlRef.current);
   }
 
   return (
@@ -523,10 +636,25 @@ export default function AudioEngine() {
       preload="auto"
       onLoadedMetadata={handleLoadedMetadata}
       onTimeUpdate={handleTimeUpdate}
-      onPlay={() => _setPlaybackState({ playing: true, loading: false })}
+      onPlay={() => _setPlaybackState({ playing: true, loading: false, error: null, failedAction: null, failedBook: null })}
       onPause={() => _setPlaybackState({ playing: false })}
       onEnded={handleEnded}
       onError={handleError}
     />
+  );
+}
+
+/**
+ * Headless `<audio>` controller mounted once in `App.tsx`, wrapped in an
+ * ErrorBoundary so an unexpected runtime failure never crashes the app shell.
+ */
+export default function AudioEngine() {
+  const engineRecoveryKey = useAudioStore((s) => s.engineRecoveryKey);
+  const reportCrash = useAudioStore((s) => s._reportEngineCrash);
+
+  return (
+    <ErrorBoundary key={engineRecoveryKey} fallback={null} onError={() => reportCrash()}>
+      <AudioEngineInner />
+    </ErrorBoundary>
   );
 }

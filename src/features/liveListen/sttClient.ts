@@ -59,6 +59,12 @@ interface SttTokenResponse {
 const DEEPGRAM_WS_ENDPOINT = "wss://api.deepgram.com/v1/listen";
 const MAX_URL_KEYTERMS = 45;
 
+export function deepgramAuthSubprotocol(token: string): "bearer" | "token" {
+  // Deepgram `/v1/auth/grant` issues JWT access tokens (`header.payload.sig`), which
+  // require the `bearer` WebSocket subprotocol, whereas raw API keys use `token`.
+  return token.includes(".") ? "bearer" : "token";
+}
+
 export function buildDeepgramUrl(keyterms: readonly string[] = []): string {
   const params = new URLSearchParams({
     encoding: "linear16",
@@ -94,7 +100,14 @@ export function parseDeepgramMessage(raw: string): { text: string; isFinal: bool
   }
 }
 
-async function fetchDeepgramSessionToken(): Promise<SttTokenResponse> {
+let hostedEngineUnavailable = false;
+let cachedDeepgramSession: {
+  userId: string;
+  expiresAtMs: number;
+  data: SttTokenResponse;
+} | null = null;
+
+async function fetchDeepgramSessionToken(forceRefresh = false): Promise<SttTokenResponse> {
   const supabase = getSupabase();
   if (!supabase) {
     throw new Error("Sign in to use Cloud Speech-to-Text.");
@@ -106,8 +119,19 @@ async function fetchDeepgramSessionToken(): Promise<SttTokenResponse> {
     throw new Error("Sign in to use Cloud Speech-to-Text.");
   }
 
+  const userId = session.user?.id ?? "";
+  if (
+    !forceRefresh &&
+    cachedDeepgramSession &&
+    cachedDeepgramSession.userId === userId &&
+    Date.now() < cachedDeepgramSession.expiresAtMs
+  ) {
+    return cachedDeepgramSession.data;
+  }
+
   const { data, error } = await supabase.functions.invoke<SttTokenResponse>("stt-token");
   if (error) {
+    cachedDeepgramSession = null;
     const maybeErr = error as { context?: Response; message?: string };
     let msg = maybeErr.message || "Couldn't start Cloud Speech-to-Text.";
     if (maybeErr.context && typeof maybeErr.context.json === "function") {
@@ -117,17 +141,28 @@ async function fetchDeepgramSessionToken(): Promise<SttTokenResponse> {
       } catch {
         // Ignore body parse errors and keep fallback message.
       }
+    } else if (/failed to send a request to the edge function/i.test(msg)) {
+      msg = "Couldn't reach the Cloud Speech-to-Text function (stt-token). Check internet connection or Supabase deployment.";
     }
     throw new Error(msg);
   }
   if (!data?.token) {
     throw new Error("Cloud Speech-to-Text didn't return an active token.");
   }
+  const ttlSec = Math.max(60, Number(data.expires_in_seconds ?? 300));
+  cachedDeepgramSession = {
+    userId,
+    expiresAtMs: Date.now() + (ttlSec - 45) * 1000,
+    data,
+  };
   return data;
 }
 
-async function startHostedEngineController(callbacks: SttClientCallbacks): Promise<SttController> {
-  const grant = await fetchHostedEngineGrant();
+async function startHostedEngineController(
+  callbacks: SttClientCallbacks,
+  prefetchedGrant?: Awaited<ReturnType<typeof fetchHostedEngineGrant>>,
+): Promise<SttController> {
+  const grant = prefetchedGrant ?? (await fetchHostedEngineGrant());
   const conn = await connectEngineWebSocket(grant.ws_url, grant.token, {
     onTranscript(text, isFinal) {
       callbacks.onTranscript({
@@ -198,12 +233,15 @@ async function startLocalSidecarController(callbacks: SttClientCallbacks): Promi
   };
 }
 
-async function startCloudDeepgramController(callbacks: SttClientCallbacks): Promise<SttController> {
-  const { token, keyterms = [] } = await fetchDeepgramSessionToken();
+async function startCloudDeepgramController(
+  callbacks: SttClientCallbacks,
+  prefetchedToken?: SttTokenResponse,
+): Promise<SttController> {
+  const { token, keyterms = [] } = prefetchedToken ?? (await fetchDeepgramSessionToken());
   const url = buildDeepgramUrl(keyterms);
 
   const ws = await new Promise<WebSocket>((resolve, reject) => {
-    const socket = new WebSocket(url, ["token", token]);
+    const socket = new WebSocket(url, [deepgramAuthSubprotocol(token), token]);
     socket.binaryType = "arraybuffer";
     let settled = false;
     const timer = setTimeout(() => {
@@ -211,7 +249,7 @@ async function startCloudDeepgramController(callbacks: SttClientCallbacks): Prom
       settled = true;
       socket.close();
       reject(new Error("Timed out connecting to Cloud Speech-to-Text."));
-    }, 8_000);
+    }, 5_000);
 
     socket.onopen = () => {
       if (settled) return;
@@ -223,6 +261,7 @@ async function startCloudDeepgramController(callbacks: SttClientCallbacks): Prom
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      cachedDeepgramSession = null;
       reject(new Error("Couldn't connect to Cloud Speech-to-Text."));
     };
   });
@@ -283,17 +322,17 @@ async function startCloudDeepgramController(callbacks: SttClientCallbacks): Prom
 }
 
 function localNotReadyMessage(status: LocalSttStatus): string {
-  const hasMoonshine = Boolean(status.moonshine_ready);
+  const hasNative = Boolean(status.moonshine_ready || status.nemotron_ready);
   const hasSidecar = Boolean(status.sidecar_path);
   const hasBinary = Boolean(status.binary_path);
   const hasModel = Boolean(status.model_path);
-  if (!hasMoonshine && !hasSidecar && !hasBinary && !hasModel) {
-    return "Offline mode needs a downloaded Moonshine model (recommended) or whisper-cli.";
+  if (!hasNative && !hasSidecar && !hasBinary && !hasModel) {
+    return "Offline mode needs a downloaded Moonshine/Nemotron model or whisper-cli.";
   }
-  if (!hasMoonshine && !hasSidecar && !hasBinary) {
-    return "Download a Moonshine offline model (recommended) or configure whisper-cli.";
+  if (!hasNative && !hasSidecar && !hasBinary) {
+    return "Download a Moonshine/Nemotron offline model or configure whisper-cli.";
   }
-  return "Download an Offline Speech model (Moonshine or Whisper) first.";
+  return "Download an Offline Speech model (Moonshine, Nemotron, or Whisper) first.";
 }
 
 async function startLocalWhisperController(callbacks: SttClientCallbacks): Promise<SttController> {
@@ -348,32 +387,129 @@ async function startLocalWhisperController(callbacks: SttClientCallbacks): Promi
 }
 
 async function startBestCloudController(callbacks: SttClientCallbacks): Promise<SttController> {
-  try {
-    return await startHostedEngineController(callbacks);
-  } catch (hostedErr) {
-    const hostedReason = hostedErr instanceof Error ? hostedErr.message : "";
+  if (hostedEngineUnavailable) {
+    return await startCloudDeepgramController(callbacks);
+  }
+
+  // Probe hosted engine and mint Deepgram token concurrently so an undeployed `engine-session`
+  // adds zero serial latency ahead of Deepgram.
+  const [hostedRes, dgTokenRes] = await Promise.allSettled([
+    fetchHostedEngineGrant(),
+    fetchDeepgramSessionToken(),
+  ]);
+
+  let hostedReason = "";
+  if (hostedRes.status === "fulfilled") {
     try {
-      return await startCloudDeepgramController(callbacks);
-    } catch (dgErr) {
-      const dgReason = dgErr instanceof Error ? dgErr.message : "Cloud Speech-to-Text unavailable.";
-      throw new Error(hostedReason && !hostedReason.includes("not configured") ? hostedReason : dgReason);
+      return await startHostedEngineController(callbacks, hostedRes.value);
+    } catch (hostedErr) {
+      hostedReason = hostedErr instanceof Error ? hostedErr.message : "";
+    }
+  } else {
+    hostedReason = hostedRes.reason instanceof Error ? hostedRes.reason.message : "";
+    if (
+      hostedReason.includes("not configured") ||
+      hostedReason.includes("isn't deployed") ||
+      hostedReason.includes("Failed to send a request")
+    ) {
+      hostedEngineUnavailable = true;
     }
   }
+
+  if (dgTokenRes.status === "fulfilled") {
+    try {
+      return await startCloudDeepgramController(callbacks, dgTokenRes.value);
+    } catch (dgErr) {
+      const dgReason = dgErr instanceof Error ? dgErr.message : "Cloud Speech-to-Text unavailable.";
+      throw new Error(!hostedEngineUnavailable && hostedReason ? hostedReason : dgReason);
+    }
+  }
+
+  const dgReason =
+    dgTokenRes.reason instanceof Error
+      ? dgTokenRes.reason.message
+      : "Cloud Speech-to-Text unavailable.";
+  throw new Error(!hostedEngineUnavailable && hostedReason ? hostedReason : dgReason);
 }
 
 async function startNativeMoonshineController(
   callbacks: SttClientCallbacks,
   status: LocalSttStatus,
 ): Promise<SttController> {
-  if (!status.moonshine_ready) {
+  if (!status.moonshine_ready && !status.nemotron_ready) {
     throw new Error(localNotReadyMessage(status));
   }
+
+  const activeMeta =
+    status.available_models.find((m) => m.id === status.model_id && m.downloaded) ??
+    status.available_models.find(
+      (m) => (m.kind === "moonshine" || m.kind === "nemotron") && m.downloaded,
+    );
+  const useStreaming = activeMeta?.streaming !== false;
+
+  if (!useStreaming) {
+    let stopped = false;
+    let queue: Array<{ samples: number[]; hint?: string }> = [];
+    let busy = false;
+
+    const drainSegments = async () => {
+      if (busy || stopped) return;
+      busy = true;
+      try {
+        while (!stopped && queue.length > 0) {
+          if (queue.length > 2) {
+            queue = queue.slice(-2);
+          }
+          const next = queue.shift()!;
+          const res = await api.transcribeLocalAudioPcm(next.samples, 16_000, next.hint);
+          const cleaned = res.text.trim();
+          if (!stopped && cleaned) {
+            callbacks.onTranscript({
+              text: cleaned,
+              isFinal: true,
+              provider: "local",
+            });
+          }
+        }
+      } catch (err) {
+        if (!stopped) {
+          callbacks.onError?.(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        busy = false;
+      }
+    };
+
+    callbacks.onProviderChange?.("local");
+
+    return {
+      provider: "local",
+      streamsLivePcm: false,
+      pushPcmFrame() {},
+      pushSpeechSegment(pcm: Int16Array, hint?: string) {
+        if (stopped || pcm.length === 0) return;
+        queue.push({ samples: Array.from(pcm), hint });
+        void drainSegments();
+      },
+      async stop() {
+        stopped = true;
+        queue = [];
+      },
+    };
+  }
+
   await api.startLocalMoonshineStream();
+  callbacks.onProviderChange?.("local");
 
   let stopped = false;
   let flushInFlight = false;
   let activeDrain: Promise<void> | null = null;
+  let pendingSamples = 0;
   const pendingFrames: Int16Array[] = [];
+  // Batch at least ~80 ms of 16 kHz audio per IPC invoke to avoid 24 round-trips/sec,
+  // and bound queued audio to 8 s if a heavier CPU model temporarily falls behind.
+  const MIN_BATCH_SAMPLES = 1280;
+  const MAX_PENDING_SAMPLES = 128_000;
 
   const emitChunks = (chunks: Array<{ text: string; is_final: boolean }>) => {
     for (const chunk of chunks) {
@@ -389,16 +525,18 @@ async function startNativeMoonshineController(
 
   const drainFrames = (flushOnStop = false): Promise<void> => {
     if (flushInFlight && activeDrain) return activeDrain;
-    if ((!flushOnStop && stopped) || pendingFrames.length === 0) {
+    if ((!flushOnStop && (stopped || pendingSamples < MIN_BATCH_SAMPLES)) || pendingFrames.length === 0) {
       return Promise.resolve();
     }
     flushInFlight = true;
     const run = (async () => {
       try {
         while ((!stopped || flushOnStop) && pendingFrames.length > 0) {
+          if (!flushOnStop && pendingSamples < MIN_BATCH_SAMPLES) break;
           const batch = pendingFrames.splice(0, pendingFrames.length);
           let totalLen = 0;
           for (const f of batch) totalLen += f.length;
+          pendingSamples = Math.max(0, pendingSamples - totalLen);
           const merged = new Array<number>(totalLen);
           let offset = 0;
           for (const f of batch) {
@@ -419,7 +557,7 @@ async function startNativeMoonshineController(
       } finally {
         flushInFlight = false;
         activeDrain = null;
-        if (!stopped && pendingFrames.length > 0) {
+        if (!stopped && pendingSamples >= MIN_BATCH_SAMPLES) {
           void drainFrames();
         }
       }
@@ -434,26 +572,16 @@ async function startNativeMoonshineController(
     pushPcmFrame(pcm: Int16Array) {
       if (stopped || pcm.length === 0) return;
       pendingFrames.push(new Int16Array(pcm));
-      void drainFrames();
-    },
-    async pushSpeechSegment(pcm: Int16Array, hint?: string) {
-      if (stopped || pcm.length === 0) return;
-      try {
-        const res = await api.transcribeLocalAudioPcm(Array.from(pcm), 16_000, hint);
-        const cleaned = res.text.trim();
-        if (cleaned) {
-          callbacks.onTranscript({
-            text: cleaned,
-            isFinal: true,
-            provider: "local",
-          });
-        }
-      } catch (err) {
-        if (!stopped) {
-          callbacks.onError?.(err instanceof Error ? err.message : String(err));
-        }
+      pendingSamples += pcm.length;
+      while (pendingSamples > MAX_PENDING_SAMPLES && pendingFrames.length > 1) {
+        const dropped = pendingFrames.shift()!;
+        pendingSamples = Math.max(0, pendingSamples - dropped.length);
+      }
+      if (pendingSamples >= MIN_BATCH_SAMPLES) {
+        void drainFrames();
       }
     },
+    pushSpeechSegment() {},
     async stop() {
       stopped = true;
       try {
@@ -474,14 +602,20 @@ async function startNativeMoonshineController(
   };
 }
 
-async function startBestLocalController(callbacks: SttClientCallbacks): Promise<SttController> {
+async function startBestLocalController(
+  callbacks: SttClientCallbacks,
+  cachedStatus?: LocalSttStatus | null,
+): Promise<SttController> {
   try {
-    const status = await api.getLocalSttStatus();
-    if (status.moonshine_ready) {
+    const status =
+      cachedStatus && (cachedStatus.moonshine_ready || cachedStatus.nemotron_ready)
+        ? cachedStatus
+        : await api.getLocalSttStatus();
+    if (status.moonshine_ready || status.nemotron_ready) {
       return await startNativeMoonshineController(callbacks, status);
     }
   } catch {
-    // Fall back to local sidecar or whisper-cli when Moonshine fails to initialize.
+    // Fall back to local sidecar or whisper-cli when Moonshine/Nemotron fails to initialize.
   }
   try {
     return await startLocalSidecarController(callbacks);
@@ -493,9 +627,10 @@ async function startBestLocalController(callbacks: SttClientCallbacks): Promise<
 export async function startSttController(
   mode: SttMode,
   callbacks: SttClientCallbacks,
+  cachedLocalStatus?: LocalSttStatus | null,
 ): Promise<SttController> {
   if (mode === "local") {
-    return startBestLocalController(callbacks);
+    return startBestLocalController(callbacks, cachedLocalStatus);
   }
   if (mode === "cloud") {
     return startBestCloudController(callbacks);
@@ -514,14 +649,17 @@ export async function startSttController(
   }
 
   try {
-    const controller = await startBestLocalController(callbacks);
-    const localStatus = await api.getLocalSttStatus().catch(() => null);
+    const controller = await startBestLocalController(callbacks, cachedLocalStatus);
+    const localStatus =
+      cachedLocalStatus ?? (await api.getLocalSttStatus().catch(() => null));
     const label =
       controller.provider === "engine_local"
         ? "Local Sidecar Engine"
-        : localStatus?.moonshine_ready
-          ? "Offline Moonshine"
-          : "Offline Whisper";
+        : localStatus?.nemotron_ready
+          ? "Offline Nemotron"
+          : localStatus?.moonshine_ready
+            ? "Offline Moonshine"
+            : "Offline Whisper";
     callbacks.onProviderChange?.(controller.provider, `${cloudReason} Using ${label} instead.`);
     return controller;
   } catch (localErr) {

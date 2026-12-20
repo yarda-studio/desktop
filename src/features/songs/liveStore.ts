@@ -1,7 +1,9 @@
 import { create } from "zustand";
 import { songsApi, type Song, type SongSummary } from "./api";
-import { readMaxLines } from "./prefs";
+import { globalHymnToSong, type GlobalHymn } from "./globalHymns";
+import { readDefaultCollection, readMaxLines } from "./prefs";
 import { buildSlides, type Slide } from "./slides";
+import { useSongsStore } from "./songsStore";
 
 /** What's on the output: a frozen copy of a song's slides, so edits don't change it mid-service. */
 export interface LiveSong {
@@ -24,10 +26,12 @@ interface LiveState {
   /** Re-read the schedule and preview after the library changed (edit, delete, import). */
   syncWithLibrary: () => Promise<void>;
   addToSchedule: (id: number) => Promise<void>;
+  addGlobalToSchedule: (hymn: GlobalHymn) => Promise<void>;
   removeFromSchedule: (id: number) => Promise<void>;
   moveInSchedule: (id: number, dir: -1 | 1) => Promise<void>;
   clearSchedule: () => Promise<void>;
   preview: (id: number) => Promise<void>;
+  previewGlobal: (hymn: GlobalHymn) => void;
   setPreviewIndex: (i: number) => void;
   /** Send a slide of the previewed song to the output (defaults to the previewed slide). */
   goLive: (index?: number) => void;
@@ -91,6 +95,17 @@ export const useSongsLive = create<LiveState>((set, get) => ({
     await get().preview(id);
   },
 
+  addGlobalToSchedule: async (hymn) => {
+    try {
+      const saved = await useSongsStore.getState().saveGlobalHymn(hymn);
+      if (saved.id !== null) {
+        await get().addToSchedule(saved.id);
+      }
+    } catch (e) {
+      console.error("[songs] failed to add global hymn to schedule", e);
+    }
+  },
+
   removeFromSchedule: async (id) => {
     const ids = get().schedule.map((s) => s.id).filter((x) => x !== id);
     await persist(ids);
@@ -126,17 +141,22 @@ export const useSongsLive = create<LiveState>((set, get) => ({
     }
   },
 
+  previewGlobal: (hymn) => {
+    const song = globalHymnToSong(hymn, readDefaultCollection());
+    set({ previewId: null, previewSong: song, previewIndex: 0 });
+  },
+
   setPreviewIndex: (previewIndex) => set({ previewIndex }),
 
   goLive: (index) => {
     const { previewSong, previewIndex } = get();
-    if (!previewSong || previewSong.id === null) return;
+    if (!previewSong) return;
     const slides = slidesFor(previewSong);
     if (slides.length === 0) return;
     const i = Math.min(Math.max(index ?? previewIndex, 0), slides.length - 1);
     set({
       previewIndex: i,
-      live: { songId: previewSong.id, title: previewSong.title, copyright: previewSong.copyright, slides, index: i },
+      live: { songId: previewSong.id ?? 0, title: previewSong.title, copyright: previewSong.copyright, slides, index: i },
     });
   },
 

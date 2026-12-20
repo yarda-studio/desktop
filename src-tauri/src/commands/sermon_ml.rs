@@ -21,7 +21,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
 const DEFAULT_MATCH_THRESHOLD: f32 = 0.70;
-const DEFAULT_RELATED_THRESHOLD: f32 = 0.35;
+const DEFAULT_RELATED_THRESHOLD: f32 = 0.50;
 pub const DEFAULT_ML_ARTIFACTS_MANIFEST_URL: &str =
     "https://github.com/yarda-studio/desktop/releases/download/sermon-ml-latest/sermon-ml-manifest.json";
 const ARTIFACTS_VERSION_FILE: &str = "version.txt";
@@ -34,9 +34,15 @@ static LOGISTICS_RE: Lazy<Regex> = Lazy::new(|| {
     )
     .unwrap()
 });
+static SERMON_CHATTER_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)\b(?:next\s+slide|previous\s+slide|are\s+you\s+with\s+me|do\s+you\s+follow(?:\s+me)?|did\s+you\s+follow(?:\s+me)?|say\s+amen|wedding\s+ceremony|church\s+close\s+meeting|(?:brother|bro|sister|sis|pastor)\s+[a-z]+\s+(?:said|came|was|is|again|church))\b",
+    )
+    .unwrap()
+});
 static SCRIPTURE_CUE_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?i)\b(?:bible|scripture|verse|gospel|testament|prophet|apostle|psalmist|(?:he|she|it|paul|jesus|god)\s+(?:wrote|said|says|tells|told)|there'?s\s+(?:a\s+)?verse|which\s+verse|lord\s+is|god\s+so\s+loved|it\s+is\s+written|word\s+of\s+god|remember\s+when|the\s+one\s+about|saith\s+the\s+lord)\b",
+        r"(?i)\b(?:bible|scripture|verse|gospel|testament|prophet|apostle|psalmist|(?:he|she|it|paul|jesus|christ|god|the\s+lord|peter|john|david|moses|solomon)\s+(?:wrote|said|says|tells|told|declares|declared)|there'?s\s+(?:a\s+)?verse|which\s+verse|what\s+verse|it\s+is\s+written|as\s+it\s+is\s+written|word\s+of\s+god|remember\s+when|the\s+one\s+about|saith\s+the\s+lord|thus\s+saith|whosoever|thou\s+(?:shalt|hast|art)|for\s+god\s+(?:so\s+loved|has\s+not\s+given)|the\s+lord\s+is\s+my|by\s+his\s+stripes|walk\s+by\s+faith|plans\s+i\s+have\s+for\s+you)\b",
     )
     .unwrap()
 });
@@ -815,6 +821,8 @@ struct LoadedSermonMl {
     bm25: Option<Bm25PhoneticIndex>,
     tokenizer: Option<BertWordPieceTokenizer>,
     biencoder: Option<Session>,
+    rr_tokenizer: Option<BertWordPieceTokenizer>,
+    reranker: Option<Session>,
     verse_vecs: Vec<f32>,
     emb_rows: usize,
     emb_cols: usize,
@@ -1115,6 +1123,8 @@ fn load_sermon_ml_from_dir(
 
     let mut tokenizer = None;
     let mut biencoder = None;
+    let mut rr_tokenizer = None;
+    let mut reranker = None;
     let mut verse_vecs = Vec::new();
     let mut emb_rows = 0;
     let mut emb_cols = 0;
@@ -1122,6 +1132,8 @@ fn load_sermon_ml_from_dir(
     let bi_onnx = dir.join("biencoder.onnx");
     let tok_json = dir.join("bi_tokenizer").join("tokenizer.json");
     let npz_path = dir.join("verse_embeddings.npz");
+    let rr_onnx = dir.join("reranker.onnx");
+    let rr_tok_json = dir.join("rr_tokenizer").join("tokenizer.json");
     if bi_onnx.is_file() && tok_json.is_file() && npz_path.is_file() && !verse_meta.is_empty() {
         if let Ok(env) = ensure_ort_env(ort_path) {
             let sess_res = (|| -> ort::Result<Session> {
@@ -1142,6 +1154,19 @@ fn load_sermon_ml_from_dir(
                     biencoder = Some(sess);
                 }
             }
+            if biencoder.is_some() && rr_onnx.is_file() && rr_tok_json.is_file() {
+                if let (Ok(rtok), Ok(rsess)) = (
+                    BertWordPieceTokenizer::from_tokenizer_json(&rr_tok_json),
+                    (|| -> ort::Result<Session> {
+                        let mut builder = Session::builder(&env)?;
+                        builder = builder.with_intra_threads(2)?;
+                        builder.commit_from_file(&rr_onnx)
+                    })(),
+                ) {
+                    rr_tokenizer = Some(rtok);
+                    reranker = Some(rsess);
+                }
+            }
         }
     }
 
@@ -1151,12 +1176,14 @@ fn load_sermon_ml_from_dir(
         bm25,
         tokenizer,
         biencoder,
+        rr_tokenizer,
+        reranker,
         verse_vecs,
         emb_rows,
         emb_cols,
         verse_meta,
         match_threshold: cal.match_threshold,
-        related_threshold: cal.related_threshold,
+        related_threshold: cal.related_threshold.max(DEFAULT_RELATED_THRESHOLD),
         use_cls_pooling: cal.bi_pooling.eq_ignore_ascii_case("cls"),
     })
 }
@@ -1211,14 +1238,42 @@ impl LoadedSermonMl {
         Some(out_vec.into_iter().map(|x| x / norm).collect())
     }
 
-    fn classify(&mut self, window: &str, force_ai: bool) -> LocalSermonClassification {
+    fn score_rerank(&mut self, query: &str, verse_text: &str) -> Option<f32> {
+        let tok = self.rr_tokenizer.as_ref()?;
+        let sess = self.reranker.as_mut()?;
+        let (a_ids, _) = tok.encode(query, 128);
+        let (b_ids, _) = tok.encode(verse_text, 128);
+        let mut ids = a_ids;
+        let mut token_type_ids = vec![0_i64; ids.len()];
+        if b_ids.len() > 1 {
+            ids.extend_from_slice(&b_ids[1..]);
+            token_type_ids.extend(std::iter::repeat(1_i64).take(b_ids.len() - 1));
+        }
+        let seq_len = ids.len();
+        let mask = vec![1_i64; seq_len];
+
+        let id_tensor = Tensor::from_array(([1_usize, seq_len], ids)).ok()?;
+        let mask_tensor = Tensor::from_array(([1_usize, seq_len], mask)).ok()?;
+        let tt_tensor = Tensor::from_array(([1_usize, seq_len], token_type_ids)).ok()?;
+        let outputs = sess
+            .run(ort::inputs![
+                "input_ids" => id_tensor,
+                "attention_mask" => mask_tensor,
+                "token_type_ids" => tt_tensor,
+            ])
+            .ok()?;
+        let (_, data) = outputs[0].try_extract_tensor::<f32>().ok()?;
+        let raw_logit = *data.first()?;
+        let clamped = raw_logit.clamp(-20.0, 20.0);
+        Some(1.0 / (1.0 + (-clamped).exp()))
+    }
+
+    fn classify(&mut self, window: &str, force_ai: bool, cued: bool) -> LocalSermonClassification {
+        let has_cue = cued || SCRIPTURE_CUE_RE.is_match(window);
         let mut gate_intent = "paraphrase".to_string();
+        let mut strict_chatter = false;
         if !force_ai {
-            let dec = match &self.intent_gate {
-                Some(gate) => gate.predict(window),
-                None => heuristic_intent_predict(window),
-            };
-            if !dec.should_retrieve {
+            if LOGISTICS_RE.is_match(window) || (!has_cue && SERMON_CHATTER_RE.is_match(window)) {
                 return LocalSermonClassification {
                     intent: "none".into(),
                     supersedes_previous: false,
@@ -1226,12 +1281,15 @@ impl LoadedSermonMl {
                     results: Vec::new(),
                 };
             }
-            gate_intent = if dec.label == "explicit_quote" {
-                "paraphrase".into()
-            } else if dec.label == "scripture_hint" {
+            let dec = match &self.intent_gate {
+                Some(gate) => gate.predict(window),
+                None => heuristic_intent_predict(window),
+            };
+            strict_chatter = !dec.should_retrieve;
+            gate_intent = if dec.label == "scripture_hint" {
                 "hint".into()
             } else {
-                dec.label
+                "paraphrase".into()
             };
         }
 
@@ -1244,6 +1302,13 @@ impl LoadedSermonMl {
         if self.biencoder.is_none() || self.emb_cols == 0 || self.verse_vecs.is_empty() {
             let results: Vec<LocalSermonHit> = bm25_hits
                 .into_iter()
+                .filter(|(_, sc)| {
+                    if strict_chatter || (!has_cue && !force_ai) {
+                        *sc >= self.match_threshold
+                    } else {
+                        *sc >= self.related_threshold
+                    }
+                })
                 .take(5)
                 .map(|(m, sc)| LocalSermonHit {
                     book: m.book,
@@ -1342,28 +1407,89 @@ impl LoadedSermonMl {
             }
         }
 
-        let mut scored: Vec<LocalSermonHit> = merged
+        // Preserve pure dense semantic paraphrases without a 15% penalty when KJV lexical
+        // overlap (bm25) is low, while still letting BM25 boost matching wording.
+        let mut pre_ranked: Vec<(Pooled, f32)> = merged
             .into_values()
             .map(|p| {
-                let fused = (0.85 * p.dense + 0.15 * p.bm25).min(0.99);
-                let conf = if fused >= self.match_threshold {
-                    "match"
-                } else if fused >= self.related_threshold {
-                    "related"
+                let fused = if p.dense > 0.0 {
+                    (p.dense + 0.12 * p.bm25).min(0.99)
                 } else {
-                    "unverified"
+                    (0.50 * p.bm25).min(0.65)
                 };
-                LocalSermonHit {
-                    book: p.meta.book,
-                    chapter: p.meta.chapter,
-                    verse: p.meta.verse,
-                    end_verse: p.meta.end_verse.filter(|&ev| ev > p.meta.verse),
-                    score: (fused * 10_000.0).round() / 10_000.0,
-                    confidence: conf.into(),
-                }
+                (p, fused)
             })
-            .filter(|h| h.confidence != "unverified")
             .collect();
+        pre_ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        let related_floor = if has_cue || force_ai {
+            self.related_threshold.max(0.48)
+        } else {
+            self.related_threshold.max(0.55)
+        };
+        let has_reranker = self.reranker.is_some() && self.rr_tokenizer.is_some();
+
+        let mut scored: Vec<LocalSermonHit> = Vec::new();
+        for (idx, (p, fused)) in pre_ranked.into_iter().take(8).enumerate() {
+            if fused < related_floor && p.dense < related_floor {
+                continue;
+            }
+            let rr = if has_reranker && idx < 5 && !p.meta.text.is_empty() {
+                self.score_rerank(window, &p.meta.text)
+            } else {
+                None
+            };
+
+            let conf = match rr {
+                Some(r) => {
+                    if r >= 0.78 && (p.dense >= 0.50 || fused >= 0.55) {
+                        "match"
+                    } else if fused >= self.match_threshold
+                        && (has_cue || force_ai || r >= 0.25 || p.dense >= 0.78)
+                    {
+                        "match"
+                    } else if (has_cue || force_ai)
+                        && ((fused >= related_floor && (r >= 0.10 || fused >= 0.62))
+                            || p.dense >= 0.58)
+                    {
+                        "related"
+                    } else if !has_cue && !force_ai && (r >= 0.70 && p.dense >= 0.52) {
+                        "match"
+                    } else {
+                        "unverified"
+                    }
+                }
+                None => {
+                    if fused >= self.match_threshold {
+                        "match"
+                    } else if (has_cue || force_ai) && fused >= related_floor {
+                        "related"
+                    } else {
+                        "unverified"
+                    }
+                }
+            };
+
+            if conf == "unverified" || (strict_chatter && conf != "match") {
+                continue;
+            }
+            if !has_cue && !force_ai && conf != "match" {
+                continue;
+            }
+
+            let display_score = rr
+                .map(|r| (0.55 * fused + 0.45 * r).max(fused))
+                .unwrap_or(fused);
+
+            scored.push(LocalSermonHit {
+                book: p.meta.book,
+                chapter: p.meta.chapter,
+                verse: p.meta.verse,
+                end_verse: p.meta.end_verse.filter(|&ev| ev > p.meta.verse),
+                score: (display_score * 10_000.0).round() / 10_000.0,
+                confidence: conf.into(),
+            });
+        }
 
         scored.sort_by(|a, b| b.score.total_cmp(&a.score));
 
@@ -1389,7 +1515,7 @@ impl LoadedSermonMl {
             intent: if deduped.is_empty() {
                 "none".into()
             } else {
-                "paraphrase".into()
+                gate_intent
             },
             supersedes_previous: false,
             hint_summary: (!deduped.is_empty()).then(|| "Local ML match".into()),
@@ -1836,6 +1962,7 @@ pub async fn classify_local_sermon_transcript(
     app: AppHandle,
     transcript: String,
     force_ai: Option<bool>,
+    cued: Option<bool>,
 ) -> std::result::Result<LocalSermonClassification, AppError> {
     let clean = transcript.trim().to_string();
     if clean.split_whitespace().count() < 2 {
@@ -1847,6 +1974,7 @@ pub async fn classify_local_sermon_transcript(
         });
     }
     let force = force_ai.unwrap_or(false);
+    let has_cue = cued.unwrap_or(false);
     tokio::task::spawn_blocking(
         move || -> std::result::Result<LocalSermonClassification, AppError> {
             ensure_loaded(&app)?;
@@ -1856,7 +1984,7 @@ pub async fn classify_local_sermon_transcript(
             let ml = guard
                 .as_mut()
                 .ok_or_else(|| AppError::Other("Local sermon ML engine unavailable".into()))?;
-            Ok(ml.classify(&clean, force))
+            Ok(ml.classify(&clean, force, has_cue))
         },
     )
     .await
@@ -1950,6 +2078,54 @@ mod tests {
             assert_eq!(c, 384);
             assert_eq!(vecs.len(), r * c);
         }
+
+        // End-to-end check with ONNX Runtime when present on this machine: verify casual
+        // Deepgram sermon chatter is suppressed while real quotes/paraphrases succeed.
+        let home_ort = std::env::var("HOME")
+            .ok()
+            .map(|h| {
+                PathBuf::from(h)
+                    .join("Library/Application Support/com.yarda.app/stt/moonshine/libonnxruntime.1.23.2.dylib")
+            })
+            .filter(|p| p.is_file());
+        if let Some(ort) = home_ort {
+            if let Ok(mut ml) = load_sermon_ml_from_dir(&dev_art, Some(&ort)) {
+                for casual in [
+                    "Next slide. sister Colin's wedding ceremony Next slide. Brother Polly's church close meeting.",
+                    "And then, sister Ezekiel, we've discussed all this in details.",
+                    "The meaning of that unwritten stone. The rock below the rock.",
+                    "And the brother came up and said, Elijah is gonna speak tonight.",
+                    "I mean, is about a wedding The bride is not ready.",
+                    "Brother Brown said, that was me watching eastward Did you follow me, say amen?",
+                ] {
+                    let res = ml.classify(casual, false, false);
+                    assert!(
+                        res.results.is_empty(),
+                        "expected no false detection for '{casual}', got {:?}",
+                        res.results
+                    );
+                }
+
+                let tim = ml.classify(
+                    "God has not given us the spirit of fear, but of power and of love and of a sound mind.",
+                    false,
+                    false,
+                );
+                assert_eq!(tim.results.first().map(|h| h.book.as_str()), Some("2 Timothy"));
+                assert_eq!(tim.results.first().map(|h| h.confidence.as_str()), Some("match"));
+
+                let isa = ml.classify("By his stripes we are healed", false, true);
+                assert_eq!(isa.results.first().map(|h| h.book.as_str()), Some("Isaiah"));
+                assert_eq!(isa.results.first().map(|h| h.confidence.as_str()), Some("match"));
+
+                let hab = ml.classify(
+                    "Remember when the Lord tells you to write the vision down clearly so anyone reading it can run with it.",
+                    false,
+                    true,
+                );
+                assert_eq!(hab.results.first().map(|h| h.book.as_str()), Some("Habakkuk"));
+            }
+        }
     }
 
     #[test]
@@ -2019,5 +2195,53 @@ mod tests {
         );
         assert_eq!(delta_bytes_to_approx_mb(1_200_000, Some(67)), Some(2));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn classify_runs_retrieval_without_cue_words_and_blocks_logistics() {
+        let index = Bm25PhoneticIndex::from_verses(vec![VerseMetaEntry {
+            book: "1 Corinthians".into(),
+            chapter: 13,
+            verse: 4,
+            end_verse: Some(4),
+            text: "Charity suffereth long, and is kind; charity envieth not.".into(),
+        }]);
+        let mut ml = LoadedSermonMl {
+            artifacts_dir: PathBuf::new(),
+            intent_gate: None,
+            bm25: Some(index),
+            tokenizer: None,
+            biencoder: None,
+            rr_tokenizer: None,
+            reranker: None,
+            verse_vecs: Vec::new(),
+            emb_rows: 0,
+            emb_cols: 0,
+            verse_meta: Vec::new(),
+            match_threshold: 0.65,
+            related_threshold: 0.45,
+            use_cls_pooling: false,
+        };
+
+        let hit = ml.classify("Charity suffereth long and envieth not", false, false);
+        assert_eq!(hit.results.len(), 1);
+        assert_eq!(hit.results[0].book, "1 Corinthians");
+        assert_eq!(hit.results[0].confidence, "match");
+
+        let logistics = ml.classify(
+            "Good morning church please check the microphones in the parking lot",
+            false,
+            false,
+        );
+        assert_eq!(logistics.intent, "none");
+        assert!(logistics.results.is_empty());
+
+        let stage_chatter = ml.classify(
+            "Next slide. Brother Brown said, that was me watching eastward Did you follow me, say amen?",
+            false,
+            false,
+        );
+        assert_eq!(stage_chatter.intent, "none");
+        assert!(stage_chatter.results.is_empty());
     }
 }

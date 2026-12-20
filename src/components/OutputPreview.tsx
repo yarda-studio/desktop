@@ -37,13 +37,21 @@ export default function OutputPreview({ state, chapter, parallelChapter, stage, 
   }, []);
 
   const scale = avail.w && avail.h ? Math.min(avail.w / stage.w, avail.h / stage.h) : 0;
+  const thumbW = stage.w * scale;
+  const closedLabel = thumbW < 82 ? "Closed" : "Output closed";
+  const closedBadgeSize =
+    thumbW < 96
+      ? "text-[8.5px] px-1.5 py-0.5"
+      : thumbW < 118
+        ? "text-[9.5px] px-1.5 py-0.5"
+        : "text-[10.5px] px-2 py-0.5";
 
   return (
     <div ref={hostRef} className="w-full h-full flex items-center justify-center">
       {scale > 0 && (
         <div
           className="relative overflow-hidden rounded-lg bg-black shrink-0"
-          style={{ width: stage.w * scale, height: stage.h * scale }}
+          style={{ width: thumbW, height: stage.h * scale }}
           aria-label="Live output preview"
         >
           <div
@@ -56,9 +64,13 @@ export default function OutputPreview({ state, chapter, parallelChapter, stage, 
             </StageSizeContext.Provider>
           </div>
           {!outputOpen && (
-            <span className="absolute bottom-1 right-1.5 font-body-ui font-medium text-[12px] text-white/50 bg-black/60 rounded px-1.5 py-0.5">
-              Output closed
-            </span>
+            <div className="pointer-events-none absolute inset-x-1 bottom-1 flex justify-center">
+              <span
+                className={`whitespace-nowrap leading-none font-body-ui font-medium text-white/80 bg-black/75 border border-white/10 rounded ${closedBadgeSize}`}
+              >
+                {closedLabel}
+              </span>
+            </div>
           )}
         </div>
       )}

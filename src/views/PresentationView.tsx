@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { listenPresentation, type PresentState } from "../lib/presentation";
 import { api, type ChapterText, type PresentationTheme } from "../lib/tauri";
 import StrongsLive from "../features/strongs/StrongsLive";
-import { useShrinkToFit } from "../hooks/useShrinkToFit";
+import { UNSPLIT_MIN_FONT_PX, useShrinkToFit } from "../hooks/useShrinkToFit";
 import { useAppStore, type DisplayPrefs } from "../store/app";
 import {
   FONT_FAMILY_CSS,
@@ -21,6 +21,11 @@ import CountdownStage from "../features/countdown/CountdownStage";
 import { listenCountdown } from "../features/countdown/relay";
 import type { CountdownPayload } from "../features/countdown/model";
 import { PART_LABELS, measureVersePartsDOM, type MeasureTextStyle } from "../lib/verseSplit";
+import {
+  contrastingTextColor,
+  isLightBackground,
+  resolveThemeBackgroundHex,
+} from "../lib/themeDraft";
 
 interface TextStyle {
   fontSize: string;
@@ -47,15 +52,17 @@ export const StageSizeContext = createContext<StageSize>({ w: window.innerWidth,
 function useStage() { return useContext(StageSizeContext); }
 
 function makeTextStyle(prefs: DisplayPrefs, fontSize: number, theme: PresentationTheme | null): TextStyle {
+  const bgHex = resolveThemeBackgroundHex(theme);
+  const lightBg = isLightBackground(bgHex);
   return {
     fontSize: `${fontSize * (theme?.font_scale ?? 1)}px`,
     fontFamily: FONT_FAMILY_CSS[theme?.font_family ?? prefs.fontFamily] ?? FONT_FAMILY_CSS.system,
     lineHeight: 1 + prefs.lineSpacing,
     letterSpacing: `${prefs.letterSpacing * 0.1}em`,
-    color: theme?.text_color ?? "#ffffff",
+    color: contrastingTextColor(bgHex, theme?.text_color ?? "#ffffff"),
     textAlign: (theme?.text_align as TextStyle["textAlign"] | undefined) ?? prefs.textAlign,
     fontWeight: theme?.text_font_weight ?? 600,
-    textShadow: theme?.text_shadow ? "0 2px 12px rgba(0,0,0,.75)" : undefined,
+    textShadow: theme?.text_shadow && !lightBg ? "0 2px 12px rgba(0,0,0,.75)" : undefined,
   };
 }
 
@@ -73,8 +80,9 @@ function measureStyle(prefs: DisplayPrefs, fontSize: number, theme: Presentation
 }
 
 function referenceStyle(theme: PresentationTheme | null, fontSize: number, followVerse = false): React.CSSProperties {
+  const bgHex = resolveThemeBackgroundHex(theme);
   return {
-    color: theme?.reference_color ?? "#b8c4d8",
+    color: contrastingTextColor(bgHex, theme?.reference_color ?? "#b8c4d8"),
     fontSize: `${followVerse ? fontSize : fontSize * (theme?.reference_font_scale ?? 1)}px`,
     fontWeight: theme?.reference_font_weight ?? 500,
   };
@@ -228,14 +236,15 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
   // A Strong's lookup doesn't depend on the chapter, so it still shows if the
   // chapter is slow or failed to load.
   if (state?.strongsDoc && !chapter && !state.black) {
+    const bgHex = resolveThemeBackgroundHex(state.presentationTheme);
     return (
       <div className="relative h-full bg-black output-backdrop overflow-hidden">
         <StrongsLive
           doc={state.strongsDoc}
           page={state.strongsPage ?? 0}
           stage={stage}
-          textStyle={{ color: state.presentationTheme?.text_color ?? "#ffffff" }}
-          accent={state.presentationTheme?.reference_color ?? "#b8c4d8"}
+          textStyle={{ color: contrastingTextColor(bgHex, state.presentationTheme?.text_color ?? "#ffffff") }}
+          accent={contrastingTextColor(bgHex, state.presentationTheme?.reference_color ?? "#b8c4d8")}
         />
       </div>
     );
@@ -275,11 +284,15 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
         backgroundPosition: "center",
       }
     : { background: presentationTheme?.background_gradient || presentationTheme?.background_color || "#000000" };
+  const effectiveBgHex = resolveThemeBackgroundHex(presentationTheme);
+  const effectiveTextColor = contrastingTextColor(effectiveBgHex, presentationTheme?.text_color ?? "#ffffff");
+  const effectiveRefColor = contrastingTextColor(effectiveBgHex, presentationTheme?.reference_color ?? "#b8c4d8");
+  const lightBg = isLightBackground(effectiveBgHex);
   const themeStyle: React.CSSProperties = {
     ...backdrop,
-    "--presentation-text": presentationTheme?.text_color ?? "#ffffff",
-    "--presentation-reference": presentationTheme?.reference_color ?? "#b8c4d8",
-    "--presentation-shadow": presentationTheme?.text_shadow ? "0 2px 12px rgba(0,0,0,.75)" : "none",
+    "--presentation-text": effectiveTextColor,
+    "--presentation-reference": effectiveRefColor,
+    "--presentation-shadow": presentationTheme?.text_shadow && !lightBg ? "0 2px 12px rgba(0,0,0,.75)" : "none",
     "--presentation-transition-duration": `${presentationTheme?.transition_duration ?? 0}ms`,
   } as React.CSSProperties;
 
@@ -324,8 +337,8 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
             doc={state.strongsDoc}
             page={state.strongsPage ?? 0}
             stage={stage}
-            textStyle={{ color: presentationTheme?.text_color ?? "#ffffff", textShadow: presentationTheme?.text_shadow ? "0 2px 12px rgba(0,0,0,.75)" : undefined }}
-            accent={presentationTheme?.reference_color ?? "#b8c4d8"}
+            textStyle={{ color: effectiveTextColor, textShadow: presentationTheme?.text_shadow && !lightBg ? "0 2px 12px rgba(0,0,0,.75)" : undefined }}
+            accent={effectiveRefColor}
           />
         )}
       </div>
@@ -561,13 +574,12 @@ function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeig
   // The text is drawn at maxFontSize x font_scale, so the fit loop has to work in those same pixels.
   const scale = presentationTheme?.font_scale ?? 1;
   const maxPx = maxFontSize * scale;
-  // A verse that was split to fit keeps its size; the floor below is only a safety net, so a part
-  // that still overflows (a very long word, a late font load) shrinks a little rather than being cut off.
+  // When split mode is ON (`noShrink`), keep parts near the configured font size with a generous
+  // safety floor. When split mode is OFF (`!noShrink`), keep shrinking as far as needed so even
+  // the longest verses (e.g. Esther 8:9) fit inside the placeholder without clipping.
   const minSize = noShrink
     ? Math.max(14, maxPx * 0.6)
-    : presentationTheme
-      ? (presentationTheme.auto_layout ? Math.max(14, maxPx * presentationTheme.min_font_scale) : maxPx)
-      : 24;
+    : UNSPLIT_MIN_FONT_PX;
 
   const measureKey = attachedReference
     ? `${attachedReference.label}|${attachedReference.module}|${attachedReference.ratio}|${attachedReference.top}|${attachedReference.position}`
@@ -615,7 +627,7 @@ function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeig
       <div
         ref={containerRef}
         className={maxHeightVh
-          ? "flex flex-col overflow-hidden"
+          ? "flex-1 min-w-0 flex flex-col overflow-hidden"
           : "flex-1 min-h-0 flex flex-col overflow-hidden"}
         style={containerStyle}
       >
@@ -632,7 +644,7 @@ function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeig
     <div
       ref={containerRef}
       className={maxHeightVh
-        ? "flex flex-col justify-center overflow-hidden"
+        ? "flex-1 min-w-0 flex flex-col justify-center overflow-hidden"
         : "flex-1 min-h-0 flex flex-col justify-center overflow-hidden"}
       style={containerStyle}
     >

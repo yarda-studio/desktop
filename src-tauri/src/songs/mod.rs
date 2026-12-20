@@ -11,5 +11,5 @@ pub mod model;
 pub mod rtf;
 pub mod store;
 
-pub use model::{ImportSummary, Song, SongSummary};
+pub use model::{ImportSummary, RemoteTeamSong, Song, SongSummary};
 pub use store::SongStore;

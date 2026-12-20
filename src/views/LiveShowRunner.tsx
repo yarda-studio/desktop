@@ -22,12 +22,36 @@ import { useTeamShareStore } from "../features/teamShare";
 import type { PresentState } from "../lib/presentation";
 import TranslationBar from "../components/TranslationBar";
 import PresentationSearchBar, { type PresentationSearchBarHandle } from "../components/PresentationSearchBar";
+import { ChevronDownIcon, SubPartBranchIcon } from "../components/icons";
 import { ResizeHandle, useResizable } from "../hooks/useResizable";
-import AssistantDock from "../components/aiSearch/AssistantDock";
-import { setLiveListenHandlers, useLiveListenStore } from "../features/liveListen";
+import { LiveListenPanel, setLiveListenHandlers, useLiveListenStore } from "../features/liveListen";
 import { registerShortcuts, unregisterShortcut } from "../lib/shortcuts";
-import ConsolePaneTabs, { type ConsolePane } from "../components/ConsolePaneTabs";
 import { columnLayoutClasses } from "../lib/consoleDensity";
+import AiSearchPanel from "../components/aiSearch/AiSearchPanel";
+import AssistantDock from "../components/aiSearch/AssistantDock";
+import { useAssistantDock } from "../components/aiSearch/assistantDockStore";
+import { useAiSearchStore } from "../store/aiSearchStore";
+import {
+  ConsoleEmptySlotCard,
+  ConsoleLayoutBar,
+  ModuleDragGrip,
+  ModuleRemoveButton,
+} from "../components/ConsoleLayoutControls";
+import {
+  BOTTOM_SLOT_INDICES,
+  CONSOLE_MODULES,
+  TOP_SLOT_INDICES,
+  activeModules,
+  activeModulesInRow,
+  availableModuleIds,
+  computeRowModuleLayouts,
+  missingModules,
+  resetRowWeights,
+  resizeAdjacentModules,
+  rowJustifyClass,
+  slotPositionLabel,
+  type ConsoleModuleId,
+} from "../lib/consoleLayout";
 
 function verseText(chapterVerses: { verse: number; spans: { text: string }[] }[] | undefined, verse: number): string {
   return chapterVerses?.find((v) => v.verse === verse)?.spans.map((s) => s.text).join("") ?? "";
@@ -59,6 +83,11 @@ export default function LiveShowRunner() {
     setSelectedStrongs, setStrongsGroup, showStrongs, showRedLetter,
     strongsLive, strongsPage, strongsDoc,
     splitConsoleColumns,
+    consoleMergeAskListen, setConsoleMergeAskListen,
+    consoleEditMode, setConsoleEditMode,
+    consoleSlots, swapConsoleSlots, assignConsoleSlot, addConsoleModule, removeConsoleModule, removeConsoleSlot,
+    consoleModuleFill, setConsoleModuleFill, consoleModuleAlign, setConsoleModuleAlign,
+    consoleModuleWeights, setConsoleModuleWeights, resetConsoleLayout,
   } = useAppStore();
 
   // Same click contract as ReadingView's handleStrongsClick. StrongsSheet
@@ -112,12 +141,6 @@ export default function LiveShowRunner() {
     return { start: currentRef.verse, end: currentRef.verse };
   });
 
-  // Reset range and anchor when preview book or chapter changes
-  useEffect(() => {
-    setSelectionAnchor(previewRef.verse);
-    setSelectedRange({ start: previewRef.verse, end: previewRef.verse });
-  }, [previewRef.book, previewRef.chapter]);
-
   // Keep activeQueueItemId in sync if serviceOrder changes
   useEffect(() => {
     if (activeQueueItemId && !serviceOrder.some((it) => it.id === activeQueueItemId)) {
@@ -132,27 +155,70 @@ export default function LiveShowRunner() {
   // agrees with what the output window shows.
   const stage = usePresentationStage(presentationActive);
 
-  // Every major panel is user-resizable; sizes persist across restarts and
-  // double-clicking a divider restores its default.
-  const queueW = useResizable({
-    storageKey: "scriptura.live.queueWidth", initial: Math.round(window.innerWidth * 0.22), min: 150, axis: "x",
-    max: () => Math.max(150, Math.round(window.innerWidth * 0.34)),
-  });
-  const liveW = useResizable({
-    storageKey: "scriptura.live.liveWidth", initial: Math.round(window.innerWidth * 0.27), min: 175, axis: "x", invert: true,
-    max: () => Math.max(175, Math.round(window.innerWidth * 0.38)),
-  });
+  // Vertical split between top (3 up) and bottom (3 down) rows persists across restarts.
   const bottomH = useResizable({
-    storageKey: "scriptura.live.bottomHeight", initial: Math.round(window.innerHeight * 0.38), min: 130, axis: "y", invert: true,
-    max: () => Math.max(160, window.innerHeight - 240),
+    storageKey: "scriptura.live.bottomHeight", initial: Math.round(window.innerHeight * 0.42), min: 140, axis: "y", invert: true,
+    max: () => Math.max(180, window.innerHeight - 240),
   });
-  const [pane, setPane] = useState<ConsolePane>("preview");
+  const [narrowModule, setNarrowModule] = useState<ConsoleModuleId>("preview");
+  const [pointerDrag, setPointerDrag] = useState<{
+    fromSlot: number;
+    moduleId: ConsoleModuleId;
+    x: number;
+    y: number;
+    hoverSlot: number | null;
+  } | null>(null);
+  const topRowRef = useRef<HTMLDivElement>(null);
+  const bottomRowRef = useRef<HTMLDivElement>(null);
 
-  // On narrow screens where only one upper column is visible, opening a
+  // Pointer-based drag-and-drop across all 6 slots (works reliably in Tauri WebView and browsers).
+  useEffect(() => {
+    if (!pointerDrag) return;
+    const fromSlot = pointerDrag.fromSlot;
+    function findSlotAt(x: number, y: number): number | null {
+      const els = document.elementsFromPoint(x, y);
+      for (const el of els) {
+        if (el instanceof HTMLElement && el.dataset.consoleSlot !== undefined) {
+          const parsed = Number(el.dataset.consoleSlot);
+          if (Number.isInteger(parsed) && parsed >= 0 && parsed < 6 && parsed !== fromSlot) {
+            return parsed;
+          }
+          return null;
+        }
+      }
+      return null;
+    }
+    function onMove(ev: PointerEvent) {
+      const hoverSlot = findSlotAt(ev.clientX, ev.clientY);
+      setPointerDrag((prev) => (prev ? { ...prev, x: ev.clientX, y: ev.clientY, hoverSlot } : null));
+    }
+    function onUp(ev: PointerEvent) {
+      const targetSlot = findSlotAt(ev.clientX, ev.clientY);
+      if (targetSlot !== null && targetSlot !== fromSlot) {
+        swapConsoleSlots(fromSlot, targetSlot);
+      }
+      setPointerDrag(null);
+    }
+    function onKey(ev: KeyboardEvent) {
+      if (ev.key === "Escape") setPointerDrag(null);
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [pointerDrag?.fromSlot, swapConsoleSlots]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // On narrow screens where only one module is visible, opening a
   // Strong's lookup from the verse list jumps straight to Preview so the user sees it.
   useEffect(() => {
-    if (selectedStrongs) setPane("preview");
-  }, [selectedStrongs]);
+    if (selectedStrongs && consoleSlots.includes("preview")) setNarrowModule("preview");
+  }, [selectedStrongs, consoleSlots]);
 
 
   const { chapter: previewChapter, parallelChapter: previewParallelChapter } = useChapterData(primaryModule, previewRef.book, previewRef.chapter, parallelMode, parallelModule);
@@ -222,6 +288,8 @@ export default function LiveShowRunner() {
   // the preview ref changes a moment before its chapter's verses arrive.
   // Pointer clicks defer centering until after the double-click window so the
   // row doesn't scroll out from under the cursor before the second click lands.
+  // Always target the head row (`p1`) so opening a split verse keeps `p1`
+  // anchored instead of scrolling to the middle of all expanded split parts.
   const loadedChapterMatches = previewChapter?.book === previewRef.book && previewChapter?.chapter === previewRef.chapter;
   useEffect(() => {
     if (skipNextCenterRef.current) {
@@ -230,30 +298,15 @@ export default function LiveShowRunner() {
     }
     const list = verseListRef.current;
     if (!list || !loadedChapterMatches) return;
-    const el = list.querySelector<HTMLElement>(`[data-verse="${previewRef.verse}"]`);
+    const el =
+      list.querySelector<HTMLElement>(`[data-verse-head="${previewRef.verse}"]`) ??
+      list.querySelector<HTMLElement>(`[data-verse="${previewRef.verse}"]`);
     if (!el) return;
     const listRect = list.getBoundingClientRect();
     const rect = el.getBoundingClientRect();
     const delta = rect.top - listRect.top - (list.clientHeight - rect.height) / 2;
     return animateScrollBy(list, delta);
   }, [previewRef.book, previewRef.chapter, previewRef.verse, loadedChapterMatches, centerTick]);
-
-  // Unfolding a split verse can push its parts below the fold.
-  useEffect(() => {
-    if (!expandedKey) return;
-    let cancel = () => {};
-    const timer = setTimeout(() => {
-      const list = verseListRef.current;
-      const el = list?.querySelector<HTMLElement>(`[data-verse="${previewRef.verse}"]`);
-      if (!list || !el) return;
-      const l = list.getBoundingClientRect();
-      const r = el.getBoundingClientRect();
-      const delta = r.bottom > l.bottom ? r.bottom - l.bottom + 8 : r.top < l.top ? r.top - l.top - 8 : 0;
-      if (delta !== 0) cancel = animateScrollBy(list, delta);
-    }, 220);
-    return () => { clearTimeout(timer); cancel(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expandedKey]);
 
   const previewQueueIndex = serviceOrder.findIndex((item) =>
     activeQueueItemId ? item.id === activeQueueItemId : itemContainsRef(item, previewRef)
@@ -532,15 +585,19 @@ export default function LiveShowRunner() {
     }
   }, [primaryModule, previewRef]);
 
-  // Loads a verse into the Preview and selects it — shared by the search bar and
-  // the Ask Scripture panel so both land on a verse the same way.
-  const navigatePreview = useCallback((ref: VerseRef) => {
+  // Loads a verse (or range of verses) into the Preview and selects it — shared by the
+  // search bar, Ask Scripture panel, and Live Listen so all land on a verse/range the same way.
+  const navigatePreview = useCallback((ref: VerseRef & { endVerse?: number }) => {
     cancelPendingClickSettle();
     skipNextCenterRef.current = false;
     setActiveQueueItemId(null);
-    setPreviewRef(ref);
+    const cleanRef: VerseRef = { book: ref.book, chapter: ref.chapter, verse: ref.verse };
+    const end = ref.endVerse && ref.endVerse > ref.verse ? ref.endVerse : ref.verse;
+    setPreviewRef(cleanRef);
+    setPreviewPart(0);
+    setExpandedKey(null);
     setSelectionAnchor(ref.verse);
-    setSelectedRange({ start: ref.verse, end: ref.verse });
+    setSelectedRange({ start: ref.verse, end });
     setActiveSlideIndex(0);
   }, [cancelPendingClickSettle]);
 
@@ -572,11 +629,17 @@ export default function LiveShowRunner() {
       return;
     }
 
+    const returningToFirstPart = previewRef.verse === verseNum && previewPart > 0;
     setSelectionAnchor(verseNum);
     setSelectedRange({ start: verseNum, end: verseNum });
     setPreviewRef((prev) => ({ ...prev, verse: verseNum }));
     setPreviewPart(0);
     setActiveSlideIndex(0);
+
+    if (returningToFirstPart) {
+      skipNextCenterRef.current = false;
+      return;
+    }
 
     if (fromPointer) {
       // Hold off centering and split-row collapse/expand until the double-click
@@ -593,7 +656,7 @@ export default function LiveShowRunner() {
       skipNextCenterRef.current = false;
       applySplitExpand(verseNum, previewRef.book, previewRef.chapter);
     }
-  }, [cancelPendingClickSettle, selectionAnchor, previewRef, applySplitExpand]);
+  }, [cancelPendingClickSettle, selectionAnchor, previewRef, previewPart, applySplitExpand]);
 
   // Keyboard shortcuts, scoped to this console only (not the global reading
   // shortcuts) — an operator running a live show wants Up/Down/Left/Right/
@@ -743,6 +806,9 @@ export default function LiveShowRunner() {
   }, [outputState, currentPreviewSlide, previewRef, previewPart, displayPrefs.splitLongVerses, selectedStrongs, strongsGroup, strongsSource, strongsPage, strongsDoc]);
 
   const liveText = verseText(liveChapter?.verses, currentRef.verse);
+  const listenNotification = useLiveListenStore((s) => s.notificationItem);
+  const listenDetectionMode = useLiveListenStore((s) => s.detectionMode);
+  const dismissListenNotification = useLiveListenStore((s) => s.dismissNotification);
   const liveParts = useMemo(
     () => (displayPrefs.splitLongVerses ? splitParts(liveText) : [liveText]),
     [displayPrefs.splitLongVerses, splitParts, liveText],
@@ -807,6 +873,7 @@ export default function LiveShowRunner() {
       activeRef: currentRef,
       queuedRefs,
       chapterVerses,
+      chapterRef: liveChapter ? { book: liveChapter.book, chapter: liveChapter.chapter } : undefined,
       splitParts: displayPrefs.splitLongVerses && chapterLoaded ? liveParts : [],
       currentPart: versePart,
     });
@@ -824,17 +891,36 @@ export default function LiveShowRunner() {
       onGoLive(item) {
         sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0);
       },
-      onFollowStep(step) {
-        if (step.part !== undefined) {
-          setVersePart(step.part);
-        } else if (step.verse !== undefined && step.verse !== currentRef.verse) {
-          pushLiveHistory(currentRef);
-          setCurrentRef({ ...currentRef, verse: step.verse });
-          setVersePart(0);
+      onFollowStep(step, followRef) {
+        const matchesLive =
+          !followRef || (followRef.book === currentRef.book && followRef.chapter === currentRef.chapter);
+        if (matchesLive) {
+          if (step.part !== undefined) {
+            setVersePart(step.part);
+          } else if (step.verse !== undefined && step.verse !== currentRef.verse) {
+            pushLiveHistory(currentRef);
+            setCurrentRef({ ...currentRef, verse: step.verse });
+            setVersePart(0);
+          }
+          return;
+        }
+        const matchesPreview =
+          followRef &&
+          followRef.book === previewRef.book &&
+          followRef.chapter === previewRef.chapter &&
+          useLiveListenStore.getState().detectionMode === "preview";
+        if (matchesPreview) {
+          if (step.part !== undefined) {
+            setPreviewPart(step.part);
+          } else if (step.verse !== undefined && step.verse !== previewRef.verse) {
+            setPreviewRef({ ...previewRef, verse: step.verse });
+            setSelectedRange({ start: step.verse, end: step.verse });
+            setPreviewPart(0);
+          }
         }
       },
     });
-  }, [navigatePreview, sendLive, currentRef, pushLiveHistory, setCurrentRef, setVersePart]);
+  }, [navigatePreview, sendLive, currentRef, previewRef, pushLiveHistory, setCurrentRef, setVersePart]);
 
   // Register Live Listen keyboard shortcuts and stop mic capture cleanly on exit.
   useEffect(() => {
@@ -846,11 +932,35 @@ export default function LiveShowRunner() {
     function onListenShortcut(e: KeyboardEvent) {
       if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey) return;
       const s = useLiveListenStore.getState();
-      if (e.code === "KeyL") {
+      const app = useAppStore.getState();
+      if (e.code === "KeyK") {
         e.preventDefault();
-        s.setPanelOpen(!s.panelOpen);
+        useAiSearchStore.getState().toggle();
+      } else if (e.code === "KeyL") {
+        e.preventDefault();
+        if (app.consoleMergeAskListen) {
+          if (!app.consoleSlots.includes("assistant")) {
+            app.addConsoleModule("assistant");
+            useAssistantDock.getState().openTab("listen");
+            s.setPanelOpen(true);
+          } else if (useAssistantDock.getState().mode === "listen") {
+            app.removeConsoleModule("assistant");
+            s.setPanelOpen(false);
+          } else {
+            useAssistantDock.getState().openTab("listen");
+            s.setPanelOpen(true);
+          }
+        } else if (app.consoleSlots.includes("listen")) {
+          app.removeConsoleModule("listen");
+          s.setPanelOpen(false);
+        } else {
+          app.addConsoleModule("listen");
+          s.setPanelOpen(true);
+        }
       } else if (e.code === "KeyG") {
         e.preventDefault();
+        app.addConsoleModule(app.consoleMergeAskListen ? "assistant" : "listen");
+        if (app.consoleMergeAskListen) useAssistantDock.getState().openTab("listen");
         s.setPanelOpen(true);
         void s.capture10sAndSearch();
       } else if (e.code === "KeyM" && s.listening) {
@@ -869,575 +979,1028 @@ export default function LiveShowRunner() {
     };
   }, []);
 
+  const listenActive = useLiveListenStore((s) => s.listening);
+  const listenPaused = useLiveListenStore((s) => s.paused);
+  const listenStandby = useLiveListenStore((s) => s.standbyArmed);
+
   const overridden = liveBlack || liveEmergency;
   // A Strong's lookup is being shown on the output: the Live column mirrors it (instead of the live verse)
   // so the operator can see what is on air and step its pages from here.
   const strongsOnAir = strongsLive && !!selectedStrongs && !!strongsDoc && strongsDoc.pages.length > 0;
-  const layout = columnLayoutClasses(pane, splitConsoleColumns);
+  const layout = columnLayoutClasses("preview", splitConsoleColumns);
 
-  return (
-    <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-[var(--c-shell-pad,10px)] gap-[var(--c-shell-gap,10px)]">
-      <ConsolePaneTabs pane={pane} onChange={setPane} scheduleCount={serviceOrder.length} liveActive={presentationActive} />
+  const topEntries = activeModulesInRow(consoleSlots, "top");
+  const bottomEntries = activeModulesInRow(consoleSlots, "bottom");
+  const allActive = activeModules(consoleSlots);
+  const availableIds = availableModuleIds(consoleMergeAskListen);
+  const missing = missingModules(consoleSlots, consoleMergeAskListen);
+  const effectiveNarrowModule: ConsoleModuleId = allActive.some((m) => m.moduleId === narrowModule)
+    ? narrowModule
+    : (allActive[0]?.moduleId ?? "preview");
+  const narrowBreakpoint = splitConsoleColumns ? "min-[660px]" : "min-[880px]";
+  const narrowShowFor = (id: ConsoleModuleId) =>
+    effectiveNarrowModule === id ? "flex" : `hidden ${narrowBreakpoint}:flex`;
+  const narrowHideClass = splitConsoleColumns ? "min-[660px]:hidden" : "min-[880px]:hidden";
+  const narrowDividerClass = splitConsoleColumns ? "hidden min-[660px]:flex" : "hidden min-[880px]:flex";
 
-      {/* Schedule | Preview | Live — each column ends in an output strip */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* ── Schedule (queue) ── */}
-        <section
-          data-tour="live-schedule"
-          style={{ "--pane-w": `${queueW.size}px` } as React.CSSProperties}
-          className={`${layout.scheduleShow} ${layout.scheduleSize} flex-col overflow-hidden panel rounded-[var(--c-radius,16px)]`}
-        >
-          <ErrorBoundary compact label="Plan and schedule">
-          <PlanSection scheduleCount={serviceOrder.length}>
-          <div className="shrink-0 flex items-center justify-between gap-2 px-[var(--c-hdr-px,14px)] py-[var(--c-hdr-py,8px)] border-b border-outline-variant">
-            <span className="font-body-ui text-[11.5px] text-on-surface-variant shrink-0">{serviceOrder.length} {serviceOrder.length === 1 ? "item" : "items"} queued</span>
-            <div className="flex items-center gap-1.5 whitespace-nowrap">
-              <button
-                onClick={() => setServiceOrderOpen(true)}
-                className="flex items-center gap-1 font-body-ui font-medium text-[11.5px] text-on-surface-variant hover:text-primary transition-colors"
-                title="Reorder or remove queue items (Ctrl+Shift+Q)"
+  function startPointerDrag(slotIndex: number, moduleId: ConsoleModuleId, e: React.PointerEvent) {
+    if (!consoleEditMode || e.button !== 0) return;
+    e.preventDefault();
+    setPointerDrag({
+      fromSlot: slotIndex,
+      moduleId,
+      x: e.clientX,
+      y: e.clientY,
+      hoverSlot: null,
+    });
+  }
+
+  function makeGrip(moduleId: ConsoleModuleId, slotIndex: number) {
+    if (!consoleEditMode) return null;
+    return (
+      <ModuleDragGrip
+        label={CONSOLE_MODULES[moduleId].label}
+        onPointerDown={(e) => startPointerDrag(slotIndex, moduleId, e)}
+      />
+    );
+  }
+
+  function makeRemove(moduleId: ConsoleModuleId) {
+    if (!consoleEditMode) return null;
+    return (
+      <ModuleRemoveButton
+        label={CONSOLE_MODULES[moduleId].label}
+        onRemove={() => {
+          removeConsoleModule(moduleId);
+          if (moduleId === "ask" || moduleId === "assistant") useAiSearchStore.getState().setOpen(false);
+          if (moduleId === "listen" || moduleId === "assistant") useLiveListenStore.getState().setPanelOpen(false);
+        }}
+      />
+    );
+  }
+
+  function headerDragProps(slotIndex: number, moduleId: ConsoleModuleId) {
+    if (!consoleEditMode) return {};
+    return {
+      onPointerDown: (e: React.PointerEvent) => {
+        if ((e.target as HTMLElement).closest("button, input, select, textarea, a, [role='button'], [role='tab']")) return;
+        startPointerDrag(slotIndex, moduleId, e);
+      },
+    };
+  }
+
+  function renderModuleCard(
+    moduleId: ConsoleModuleId,
+    slotIndex: number,
+    showClass: string,
+    style?: React.CSSProperties,
+  ) {
+    const isDropTarget = pointerDrag !== null && pointerDrag.hoverSlot === slotIndex && pointerDrag.fromSlot !== slotIndex;
+    const isDragging = pointerDrag !== null && pointerDrag.fromSlot === slotIndex;
+    const cardFrame = `min-w-0 min-h-0 flex-col overflow-hidden panel rounded-[var(--c-radius,16px)] transition-all ${
+      isDropTarget ? "ring-2 ring-primary bg-primary/10" : isDragging ? "opacity-55 ring-1 ring-primary/50" : ""
+    }`;
+
+    switch (moduleId) {
+      case "schedule":
+        return (
+          <section
+            key={`slot-${slotIndex}-schedule`}
+            data-console-slot={slotIndex}
+            data-tour="live-schedule"
+            style={style}
+            className={`${showClass} ${cardFrame}`}
+          >
+            <ErrorBoundary compact label="Plan and schedule">
+              <PlanSection
+                scheduleCount={serviceOrder.length}
+                headerStart={makeGrip("schedule", slotIndex)}
+                headerEnd={makeRemove("schedule")}
+                onHeaderPointerDown={headerDragProps(slotIndex, "schedule").onPointerDown}
               >
-                <span className="material-symbols-outlined text-[15px]">reorder</span>
-                <span className="hidden min-[1100px]:inline">Edit</span>
-              </button>
-              {serviceOrder.length > 0 && (
-                <button
-                  onClick={clearServiceOrder}
-                  className="flex items-center gap-1 px-1.5 py-0.5 rounded font-body-ui font-medium text-[11.5px] text-on-surface-variant hover:text-error ghost"
-                  title="Clear the whole schedule"
-                >
-                  <span className="material-symbols-outlined text-[15px]">delete_sweep</span>
-                  <span className="hidden min-[1100px]:inline">Clear</span>
-                </button>
-              )}
-            </div>
-          </div>
-          <div data-tour="live-schedule-list" className="flex-1 min-h-0 overflow-y-auto px-[var(--c-sched-list-px,12px)] py-[var(--c-sched-list-py,8px)]">
-            {serviceOrder.length === 0 ? (
-              <div className="p-3 text-center">
-                <p className="font-body-ui text-[12px] text-on-surface-variant leading-relaxed">
-                  Nothing scheduled yet. Add verses from the library below with Queue (Ctrl+Q).
-                </p>
-              </div>
-            ) : (
-              <ul className="space-y-1">
-                {serviceOrder.map((item, idx) => {
-                  const isSelected = activeQueueItemId ? item.id === activeQueueItemId : idx === previewQueueIndex;
-                  const isLive = itemContainsRef(item, currentRef);
-                  return (
-                    <li key={item.id} className="motion-item">
+                <div className="shrink-0 flex items-center justify-between gap-2 px-[var(--c-hdr-px,14px)] py-[var(--c-hdr-py,8px)] border-b border-outline-variant">
+                  <span className="font-body-ui text-[11.5px] text-on-surface-variant shrink-0">{serviceOrder.length} {serviceOrder.length === 1 ? "item" : "items"} queued</span>
+                  <div className="flex items-center gap-1.5 whitespace-nowrap">
+                    <button
+                      onClick={() => setServiceOrderOpen(true)}
+                      className="flex items-center gap-1 font-body-ui font-medium text-[11.5px] text-on-surface-variant hover:text-primary transition-colors"
+                      title="Reorder or remove queue items (Ctrl+Shift+Q)"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">reorder</span>
+                      <span className="hidden min-[1100px]:inline">Edit</span>
+                    </button>
+                    {serviceOrder.length > 0 && (
                       <button
-                        onClick={() => selectQueueItem(item)}
-                        onDoubleClick={() => {
-                          selectQueueItem(item);
-                          sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0);
-                        }}
-                        title="Click to preview slides • Double-click to send live"
-                        className={`w-full text-left px-[var(--c-sched-card-px,10px)] py-[var(--c-sched-card-py,6px)] rounded-lg border transition-colors select-none ${
-                          isSelected ? "row-selected border-primary/30" : "border-transparent hover:bg-surface-container-low"
-                        }`}
+                        onClick={clearServiceOrder}
+                        className="flex items-center gap-1 px-1.5 py-0.5 rounded font-body-ui font-medium text-[11.5px] text-on-surface-variant hover:text-error ghost"
+                        title="Clear the whole schedule"
                       >
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-metadata-mono text-[11px] text-on-surface-variant">{idx + 1}</span>
-                          <span className={`font-body-ui text-[length:var(--c-sched-title,12.5px)] font-semibold truncate ${isSelected ? "text-primary" : "text-on-surface"}`}>
-                            {serviceItemLabel(item)} {item.module ? `(${item.module})` : ""}
-                          </span>
-                          {isLive && (
-                            <span className="font-body-ui font-medium text-[11px] text-error ml-auto shrink-0 flex items-center gap-1">
-                              <span className="w-1.5 h-1.5 rounded-full bg-error animate-pulse" />
-                              Live
-                            </span>
-                          )}
-                        </div>
-                        <p className="font-body-ui text-[length:var(--c-sched-sub,12px)] text-on-surface-variant truncate mt-0.5 leading-tight">{item.text}</p>
+                        <span className="material-symbols-outlined text-[15px]">delete_sweep</span>
+                        <span className="hidden min-[1100px]:inline">Clear</span>
                       </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-          </PlanSection>
-          </ErrorBoundary>
-        </section>
-
-        <div className={layout.handleShow}>
-          <ResizeHandle spaced axis="x" label="schedule" dragging={queueW.dragging} handleProps={queueW.handleProps} />
-        </div>
-
-        {/* ── Preview ── */}
-        <section data-tour="live-preview" className={`${layout.previewShow} flex-1 min-w-0 flex-col overflow-hidden panel rounded-[var(--c-radius,16px)]`}>
-          <div className="shrink-0 flex items-center gap-1.5 px-[var(--c-hdr-px,14px)] py-[var(--c-hdr-py,8px)] border-b border-outline-variant">
-            <h2 className="min-w-0 flex-1 font-body-ui text-[length:var(--c-hdr-text,13px)] font-bold text-on-surface truncate">
-              Preview <span className="font-normal normal-case tracking-normal text-on-surface-variant">— {rangeCitation}{primaryModule ? ` (${primaryModule})` : ""}</span>
-            </h2>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                data-tour="live-queue-add"
-                onClick={addSelectedToQueue}
-                disabled={allSelectedInQueue}
-                className="flex items-center gap-1 px-1.5 py-1 rounded-md ctl font-body-ui font-medium text-[11.5px] text-on-surface-variant hover:text-primary disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                title={
-                  allSelectedInQueue
-                    ? "Already in the schedule"
-                    : isMultiSelect
-                    ? `Add ${selectedCount} verses to schedule (Ctrl+Q)`
-                    : "Add to schedule (Ctrl+Q)"
-                }
-              >
-                <span className="material-symbols-outlined text-[14px]">playlist_add</span>
-                <span className="hidden min-[1400px]:inline">
-                  Queue{isMultiSelect ? ` (${selectedCount})` : ""}
-                </span>
-                <span className="min-[1400px]:hidden">
-                  {isMultiSelect ? `(${selectedCount})` : ""}
-                </span>
-              </button>
-              <button
-                onClick={() => {
-                  const first = Math.min(selectedRange.start, selectedRange.end);
-                  const last = Math.max(selectedRange.start, selectedRange.end);
-                  void addVerseToPlan({ book: previewRef.book, chapter: previewRef.chapter, verse: first }, primaryModule, last);
-                }}
-                disabled={!primaryModule}
-                className="p-1 ctl rounded-md text-on-surface-variant hover:text-primary disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Add this passage to the service plan"
-                aria-label="Add this passage to the service plan"
-              >
-                <span className="material-symbols-outlined text-[14px]">playlist_add_check</span>
-              </button>
-              <button
-                onClick={() => {
-                  const first = Math.min(selectedRange.start, selectedRange.end);
-                  const last = Math.max(selectedRange.start, selectedRange.end);
-                  void useTeamShareStore.getState().sendVerse({
-                    ref: { book: previewRef.book, chapter: previewRef.chapter, verse: first },
-                    verseEnd: last > first ? last : undefined,
-                    module: primaryModule,
-                  });
-                }}
-                disabled={!primaryModule}
-                className="p-1 ctl rounded-md text-on-surface-variant hover:text-primary disabled:opacity-40 disabled:cursor-not-allowed"
-                title={forPlatform("Send previewed passage to team (Ctrl+Shift+T)")}
-                aria-label="Send previewed passage to team"
-              >
-                <span className="material-symbols-outlined text-[14px]">forward_to_inbox</span>
-              </button>
-              <button
-                onClick={goBack}
-                disabled={liveHistory.length === 0}
-                className="p-1 ctl rounded-md text-on-surface disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Return to the previously-live verse (Backspace)"
-                aria-label="Return to the previously live verse"
-              >
-                <span className="material-symbols-outlined text-[15px]">undo</span>
-              </button>
-              <button
-                data-tour="live-golive"
-                onClick={goLive}
-                disabled={currentPreviewSlide ? (sameRef(currentPreviewSlide.ref, currentRef) && currentPreviewSlide.part === versePart) : (sameRef(previewRef, currentRef) && previewPart === versePart)}
-                className="flex items-center gap-1 px-[var(--c-golive-px,12px)] !min-h-0 h-[var(--c-golive-h,32px)] rounded-md btn-primary font-body-ui !text-[length:var(--c-golive-text,13px)] font-bold disabled:opacity-40 disabled:cursor-not-allowed transition-opacity"
-                title="Send the previewed verse live (Enter, or double-click it)"
-                aria-label="Go Live"
-              >
-                <span className="material-symbols-outlined text-[15px]">play_arrow</span>
-                <span className={layout.goLiveLabel}>Go Live</span>
-              </button>
-            </div>
-          </div>
-
-          {selectedStrongs ? (
-            <ErrorBoundary
-              key={`${selectedStrongs}|${strongsGroup?.join(",") ?? ""}`}
-              compact
-              label="Strong's lookup"
-              onError={() => setSelectedStrongs(null)}
-            >
-              <StrongsSheet docked output={{ stage, theme: activePresentationTheme }} />
+                    )}
+                  </div>
+                </div>
+                <div data-tour="live-schedule-list" className="flex-1 min-h-0 overflow-y-auto px-[var(--c-sched-list-px,12px)] py-[var(--c-sched-list-py,8px)]">
+                  {serviceOrder.length === 0 ? (
+                    <div className="p-3 text-center">
+                      <p className="font-body-ui text-[12px] text-on-surface-variant leading-relaxed">
+                        Nothing scheduled yet. Add verses from the library below with Queue (Ctrl+Q).
+                      </p>
+                    </div>
+                  ) : (
+                    <ul className="space-y-1">
+                      {serviceOrder.map((item, idx) => {
+                        const isSelected = activeQueueItemId ? item.id === activeQueueItemId : idx === previewQueueIndex;
+                        const isLive = itemContainsRef(item, currentRef);
+                        return (
+                          <li key={item.id} className="motion-item">
+                            <button
+                              onClick={() => selectQueueItem(item)}
+                              onDoubleClick={() => {
+                                selectQueueItem(item);
+                                sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0);
+                              }}
+                              title="Click to preview slides • Double-click to send live"
+                              className={`w-full text-left px-[var(--c-sched-card-px,10px)] py-[var(--c-sched-card-py,6px)] rounded-lg border transition-colors select-none ${
+                                isSelected ? "row-selected border-primary/30" : "border-transparent hover:bg-surface-container-low"
+                              }`}
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-metadata-mono text-[11px] text-on-surface-variant">{idx + 1}</span>
+                                <span className={`font-body-ui text-[length:var(--c-sched-title,12.5px)] font-semibold truncate ${isSelected ? "text-primary" : "text-on-surface"}`}>
+                                  {serviceItemLabel(item)} {item.module ? `(${item.module})` : ""}
+                                </span>
+                                {isLive && (
+                                  <span className="font-body-ui font-medium text-[11px] text-error ml-auto shrink-0 flex items-center gap-1">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-error animate-pulse" />
+                                    Live
+                                  </span>
+                                )}
+                              </div>
+                              <p className="font-body-ui text-[length:var(--c-sched-sub,12px)] text-on-surface-variant truncate mt-0.5 leading-tight">{item.text}</p>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              </PlanSection>
             </ErrorBoundary>
-          ) : (
-          <div className="flex-1 min-h-0 overflow-y-auto p-[var(--c-list-pad,10px)] flex flex-col gap-[var(--c-list-gap,6px)]">
-            {previewSlides.map((slide, i) => {
-              const active = i === activeSlideIndex;
-              return (
-                <div
-                  key={`${slide.ref.book}-${slide.ref.chapter}-${slide.ref.verse}-${slide.part}-${i}`}
-                  role="button"
-                  tabIndex={0}
+          </section>
+        );
+
+      case "preview":
+        return (
+          <section
+            key={`slot-${slotIndex}-preview`}
+            data-console-slot={slotIndex}
+            data-tour="live-preview"
+            style={style}
+            className={`${showClass} ${cardFrame}`}
+          >
+            <div
+              {...headerDragProps(slotIndex, "preview")}
+              className={`shrink-0 flex items-center gap-1.5 px-[var(--c-hdr-px,14px)] py-[var(--c-hdr-py,8px)] border-b border-outline-variant ${consoleEditMode ? "cursor-grab" : ""}`}
+            >
+              {makeGrip("preview", slotIndex)}
+              <h2 className="min-w-0 flex-1 font-body-ui text-[length:var(--c-hdr-text,13px)] font-bold text-on-surface truncate">
+                Preview <span className="font-normal normal-case tracking-normal text-on-surface-variant">— {rangeCitation}{primaryModule ? ` (${primaryModule})` : ""}</span>
+              </h2>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  data-tour="live-queue-add"
+                  onClick={addSelectedToQueue}
+                  disabled={allSelectedInQueue}
+                  className="flex items-center gap-1 px-1.5 py-1 rounded-md ctl font-body-ui font-medium text-[11.5px] text-on-surface-variant hover:text-primary disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  title={
+                    allSelectedInQueue
+                      ? "Already in the schedule"
+                      : isMultiSelect
+                      ? `Add ${selectedCount} verses to schedule (Ctrl+Q)`
+                      : "Add to schedule (Ctrl+Q)"
+                  }
+                >
+                  <span className="material-symbols-outlined text-[14px]">playlist_add</span>
+                  <span className="hidden min-[1400px]:inline">
+                    Queue{isMultiSelect ? ` (${selectedCount})` : ""}
+                  </span>
+                  <span className="min-[1400px]:hidden">
+                    {isMultiSelect ? `(${selectedCount})` : ""}
+                  </span>
+                </button>
+                <button
                   onClick={() => {
-                    setActiveSlideIndex(i);
-                    setPreviewRef(slide.ref);
-                    setPreviewPart(slide.part);
+                    const first = Math.min(selectedRange.start, selectedRange.end);
+                    const last = Math.max(selectedRange.start, selectedRange.end);
+                    void addVerseToPlan({ book: previewRef.book, chapter: previewRef.chapter, verse: first }, primaryModule, last);
                   }}
-                  onDoubleClick={() => {
-                    setActiveSlideIndex(i);
-                    setPreviewRef(slide.ref);
-                    setPreviewPart(slide.part);
-                    sendLive(slide.ref, slide.part);
+                  disabled={!primaryModule}
+                  className="p-1 ctl rounded-md text-on-surface-variant hover:text-primary disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Add this passage to the service plan"
+                  aria-label="Add this passage to the service plan"
+                >
+                  <span className="material-symbols-outlined text-[14px]">playlist_add_check</span>
+                </button>
+                <button
+                  onClick={() => {
+                    const first = Math.min(selectedRange.start, selectedRange.end);
+                    const last = Math.max(selectedRange.start, selectedRange.end);
+                    void useTeamShareStore.getState().sendVerse({
+                      ref: { book: previewRef.book, chapter: previewRef.chapter, verse: first },
+                      verseEnd: last > first ? last : undefined,
+                      module: primaryModule,
+                    });
                   }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
+                  disabled={!primaryModule}
+                  className="p-1 ctl rounded-md text-on-surface-variant hover:text-primary disabled:opacity-40 disabled:cursor-not-allowed"
+                  title={forPlatform("Send previewed passage to team (Ctrl+Shift+T)")}
+                  aria-label="Send previewed passage to team"
+                >
+                  <span className="material-symbols-outlined text-[14px]">forward_to_inbox</span>
+                </button>
+                <button
+                  onClick={goBack}
+                  disabled={liveHistory.length === 0}
+                  className="p-1 ctl rounded-md text-on-surface disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Return to the previously-live verse (Backspace)"
+                  aria-label="Return to the previously live verse"
+                >
+                  <span className="material-symbols-outlined text-[15px]">undo</span>
+                </button>
+                <button
+                  data-tour="live-golive"
+                  onClick={goLive}
+                  disabled={currentPreviewSlide ? (sameRef(currentPreviewSlide.ref, currentRef) && currentPreviewSlide.part === versePart) : (sameRef(previewRef, currentRef) && previewPart === versePart)}
+                  className="flex items-center gap-1 px-[var(--c-golive-px,12px)] !min-h-0 h-[var(--c-golive-h,32px)] rounded-md btn-primary font-body-ui !text-[length:var(--c-golive-text,13px)] font-bold disabled:opacity-40 disabled:cursor-not-allowed transition-opacity"
+                  title="Send the previewed verse live (Enter, or double-click it)"
+                  aria-label="Go Live"
+                >
+                  <span className="material-symbols-outlined text-[15px]">play_arrow</span>
+                  <span className={layout.goLiveLabel}>Go Live</span>
+                </button>
+                {makeRemove("preview")}
+              </div>
+            </div>
+
+            {listenDetectionMode === "notify" && listenNotification && (
+              <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-primary/30 bg-primary/10 font-body-ui text-[12px]">
+                <div className="min-w-0 flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[15px] text-primary shrink-0">
+                    notifications_active
+                  </span>
+                  <span className="text-on-surface-variant shrink-0">Heard:</span>
+                  <span className="font-bold text-on-surface truncate">
+                    {listenNotification.book} {listenNotification.chapter}:{listenNotification.verse}
+                    {listenNotification.endVerse && listenNotification.endVerse > listenNotification.verse
+                      ? `–${listenNotification.endVerse}`
+                      : ""}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigatePreview({
+                        book: listenNotification.book,
+                        chapter: listenNotification.chapter,
+                        verse: listenNotification.verse,
+                        endVerse: listenNotification.endVerse,
+                      });
+                      dismissListenNotification();
+                    }}
+                    className="px-2 py-0.5 rounded bg-surface border border-outline-variant/70 hover:border-primary/60 text-[11px] font-semibold text-on-surface"
+                  >
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sendLive(
+                        {
+                          book: listenNotification.book,
+                          chapter: listenNotification.chapter,
+                          verse: listenNotification.verse,
+                        },
+                        0,
+                      );
+                      dismissListenNotification();
+                    }}
+                    className="px-2 py-0.5 rounded btn-primary text-[11px] font-semibold"
+                  >
+                    Go Live
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Dismiss heard scripture notification"
+                    onClick={dismissListenNotification}
+                    className="p-0.5 rounded text-on-surface-variant hover:text-on-surface"
+                  >
+                    <span className="material-symbols-outlined text-[14px]">close</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {selectedStrongs ? (
+              <ErrorBoundary
+                key={`${selectedStrongs}|${strongsGroup?.join(",") ?? ""}`}
+                compact
+                label="Strong's lookup"
+                onError={() => setSelectedStrongs(null)}
+              >
+                <StrongsSheet docked output={{ stage, theme: activePresentationTheme }} />
+              </ErrorBoundary>
+            ) : (
+            <div className="flex-1 min-h-0 overflow-y-auto p-[var(--c-list-pad,10px)] flex flex-col gap-[var(--c-list-gap,6px)]">
+              {previewSlides.map((slide, i) => {
+                const active = i === activeSlideIndex;
+                return (
+                  <div
+                    key={`${slide.ref.book}-${slide.ref.chapter}-${slide.ref.verse}-${slide.part}-${i}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
                       setActiveSlideIndex(i);
                       setPreviewRef(slide.ref);
                       setPreviewPart(slide.part);
-                    }
-                  }}
-                  title="Click to preview • Double-click to send live"
-                  className={`flex items-start gap-[var(--c-card-gap,10px)] px-[var(--c-card-px,12px)] py-[var(--c-card-py,8px)] rounded-lg border transition-colors cursor-pointer select-none ${
-                    active ? "row-selected border-primary/40" : "border-outline-variant/50 hover:bg-surface-container-low"
-                  }`}
-                >
-                  <span className={`font-metadata-mono text-[11px] shrink-0 mt-0.5 ${active ? "text-primary font-bold" : "text-on-surface-variant"}`}>
-                    {i + 1}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className={`font-body-ui text-[length:var(--c-card-title,12px)] font-bold ${active ? "text-primary" : "text-on-surface"}`}>
-                      {slide.label}
-                    </p>
-                    <p
-                      className="font-body-reading text-[length:var(--c-card-text,13px)] text-on-surface mt-0.5"
-                      style={{ lineHeight: showStrongs ? "var(--c-card-strongs-lh, 1.8)" : "1.375" }}
-                    >
-                      {slide.spans && slide.spans.length > 0 ? (
-                        <VerseSpans
-                          spans={slide.spans}
-                          showStrongs={showStrongs}
-                          showRedLetter={showRedLetter}
-                          onStrongsClick={handleStrongsClick}
-                        />
-                      ) : (
-                        slide.text || "—"
-                      )}
-                    </p>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          )}
-
-          <OutputStrip
-            title="Preview Output"
-            label={currentPreviewSlide?.label ?? slideLabel(previewRef, previewSplit ? previewPart : null, primaryModule)}
-            slide={activeSlideIndex}
-            slides={previewSlides.length}
-            onSlide={(n) => {
-              setActiveSlideIndex(n);
-              const s = previewSlides[n];
-              if (s) {
-                setPreviewRef(s.ref);
-                setPreviewPart(s.part);
-              }
-            }}
-            stage={stage}
-          >
-            <OutputPreview state={previewOutputState} chapter={previewChapter} parallelChapter={previewParallelChapter} stage={stage} outputOpen />
-          </OutputStrip>
-        </section>
-
-        <div className={layout.handleShow}>
-          <ResizeHandle spaced axis="x" label="live" dragging={liveW.dragging} handleProps={liveW.handleProps} />
-        </div>
-
-        {/* ── Live ── */}
-        <section
-          data-tour="live-output"
-          style={{ "--pane-w": `${liveW.size}px` } as React.CSSProperties}
-          className={`${layout.liveShow} ${layout.liveSize} flex-col overflow-hidden panel rounded-[var(--c-radius,16px)]`}
-        >
-          <div className="shrink-0 flex items-center gap-2.5 px-[var(--c-hdr-px,14px)] py-[var(--c-hdr-py,8px)] border-b border-outline-variant">
-            <h2 className="font-body-ui text-[length:var(--c-hdr-text,13px)] font-bold text-on-surface">Live</h2>
-            {presentationActive && (
-              <span className="flex items-center gap-1 font-body-ui font-medium text-[11.5px] text-error">
-                <span className="w-1.5 h-1.5 rounded-full bg-error animate-pulse" />
-                On air
-              </span>
-            )}
-          </div>
-
-          <div className="flex-1 min-h-0 overflow-y-auto p-[var(--c-list-pad,10px)] flex flex-col gap-[var(--c-list-gap,6px)]">
-            {overridden && (
-              <div className="px-2.5 py-1.5 text-center ctl rounded-lg">
-                <p className="font-body-ui text-[11.5px] text-on-surface-variant">
-                  {liveEmergency ? "Standby screen is showing on the output." : "Output is cut to black."}
-                </p>
-              </div>
-            )}
-            {strongsOnAir && strongsDoc ? (
-              <>
-                <style>{`.strongs-card .sref{color:var(--color-primary, #8ab4f8)}.strongs-card b{font-weight:700}`}</style>
-                <div className="flex items-center gap-[var(--c-card-gap,10px)] px-[var(--c-card-px,12px)] py-[var(--c-card-py,8px)] rounded-lg border border-primary/30 row-selected">
-                  <span className="material-symbols-outlined !text-[16px] text-primary shrink-0" aria-hidden="true">menu_book</span>
-                  <div className="min-w-0 flex-1">
-                    <p className="font-body-ui text-[length:var(--c-card-title,12px)] font-bold text-primary truncate">Strong's {strongsDoc.number} is on the output</p>
-                    <p className="font-body-ui text-[11px] text-on-surface-variant truncate">{slideLabel(currentRef, liveSplit ? versePart : null, primaryModule)} returns when you clear it</p>
-                  </div>
-                  <button
-                    onClick={() => useAppStore.getState().setStrongsLive(false)}
-                    className="ctl rounded-md px-2 py-0.5 font-body-ui text-[11.5px] font-bold text-on-surface shrink-0"
-                    title="Take the lookup off the output and go back to the live verse"
-                  >
-                    Clear
-                  </button>
-                </div>
-                {strongsDoc.pages.map((html, i) => {
-                  const active = i === Math.min(strongsPage, strongsDoc.pages.length - 1);
-                  return (
-                    <div
-                      key={i}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => useAppStore.getState().setStrongsPage(i)}
-                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); useAppStore.getState().setStrongsPage(i); } }}
-                      className={`flex items-start gap-[var(--c-card-gap,10px)] px-[var(--c-card-px,12px)] py-[var(--c-card-py,8px)] rounded-lg border transition-colors cursor-pointer select-none ${
-                        active ? "row-selected border-primary/30" : "border-outline-variant/60 hover:bg-surface-container-low"
-                      } ${overridden ? "opacity-50" : ""}`}
-                    >
-                      <span className={`font-metadata-mono text-[11px] shrink-0 mt-0.5 ${active ? "text-primary font-bold" : "text-on-surface-variant"}`}>{i + 1}</span>
-                      <div className="min-w-0 flex-1">
-                        <p className={`font-body-ui text-[length:var(--c-card-title,12px)] font-bold ${active ? "text-primary" : "text-on-surface"}`}>
-                          Strong's {strongsDoc.number} · {i + 1}/{strongsDoc.pages.length}
-                        </p>
-                        <div className="strongs-card font-body-reading text-[length:var(--c-card-text,13px)] leading-snug text-on-surface mt-0.5" dangerouslySetInnerHTML={{ __html: html }} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </>
-            ) : (
-              liveParts.map((part, i) => {
-              const active = i === versePart || liveParts.length === 1;
-              return (
-                <div
-                  key={i}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setVersePart(i)}
-                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setVersePart(i); } }}
-                  className={`flex items-start gap-[var(--c-card-gap,10px)] px-[var(--c-card-px,12px)] py-[var(--c-card-py,8px)] rounded-lg border transition-colors cursor-pointer select-none ${
-                    active ? "row-selected border-primary/30" : "border-outline-variant/60 hover:bg-surface-container-low"
-                  } ${overridden ? "opacity-50" : ""}`}
-                >
-                  <span className={`font-metadata-mono text-[11px] shrink-0 mt-0.5 ${active ? "text-primary font-bold" : "text-on-surface-variant"}`}>{i + 1}</span>
-                  <div className="min-w-0">
-                    <p className={`font-body-ui text-[length:var(--c-card-title,12px)] font-bold ${active ? "text-primary" : "text-on-surface"}`}>
-                      {slideLabel(currentRef, liveSplit ? i : null, primaryModule)}
-                    </p>
-                    <p className="font-body-reading text-[length:var(--c-card-text,13px)] leading-snug text-on-surface mt-0.5">{part || "—"}</p>
-                  </div>
-                </div>
-              );
-              })
-            )}
-          </div>
-
-          <OutputStrip
-            title="Live Output"
-            label={strongsOnAir && strongsDoc ? `Strong's ${strongsDoc.number} — ${strongsDoc.lemma}` : slideLabel(currentRef, liveSplit ? versePart : null, primaryModule)}
-            slide={strongsOnAir && strongsDoc ? Math.min(strongsPage, strongsDoc.pages.length - 1) : Math.min(versePart, liveParts.length - 1)}
-            slides={strongsOnAir && strongsDoc ? strongsDoc.pages.length : liveParts.length}
-            onSlide={(n) => (strongsOnAir ? useAppStore.getState().setStrongsPage(n) : setVersePart(n))}
-            stage={stage}
-          >
-            <OutputPreview state={outputState} chapter={liveChapter} parallelChapter={liveParallelChapter} stage={stage} outputOpen={presentationActive} showCountdown />
-          </OutputStrip>
-        </section>
-      </div>
-
-      <ResizeHandle axis="y" label="library" dragging={bottomH.dragging} handleProps={bottomH.handleProps} />
-
-      {/* ── Library + Ask Scripture / Listen Dock ── */}
-      <div style={{ height: bottomH.size, maxHeight: "52%" }} className="relative shrink-0 flex min-h-0 overflow-hidden">
-        {/* Left column: reference bar + verses list */}
-        <div className="flex-1 min-w-0 h-full panel rounded-[var(--c-radius,16px)] flex flex-col overflow-hidden">
-          <div className="shrink-0 min-h-[var(--c-toolbar-h,45px)] flex flex-wrap items-center gap-x-2 gap-y-1 px-[var(--c-toolbar-px,12px)] py-[var(--c-toolbar-py,6px)] border-b border-outline-variant/40">
-            <TranslationBar />
-            <span className="hidden min-[960px]:inline font-body-ui text-[12.5px] font-semibold text-on-surface shrink-0">{rangeCitation}</span>
-            <div className="flex items-center gap-1 shrink-0">
-              <button onClick={() => stepChapter(-1)} className="p-0.5 rounded-md ctl text-on-surface-variant" title={forPlatform("Previous chapter (Ctrl+P)")}>
-                <span className="material-symbols-outlined text-[16px]">chevron_left</span>
-              </button>
-              <button onClick={() => stepChapter(1)} className="p-0.5 rounded-md ctl text-on-surface-variant" title={forPlatform("Next chapter (Ctrl+N)")}>
-                <span className="material-symbols-outlined text-[16px]">chevron_right</span>
-              </button>
-            </div>
-            <div className="hidden sm:block w-px h-4 bg-outline-variant shrink-0" />
-            <div data-tour="live-search" className="flex-1 min-w-[100px] max-w-3xl">
-              <PresentationSearchBar
-                ref={searchBarRef}
-                baseRef={previewRef}
-                onNavigate={navigatePreview}
-              />
-            </div>
-          </div>
-
-          <div ref={verseListRef} data-tour="live-verses" className="flex-1 min-w-0 overflow-y-auto px-[var(--c-verse-list-px,8px)] py-[var(--c-verse-list-py,8px)]">
-            {(previewChapter?.verses ?? []).map((v) => {
-              const text = v.spans.map((s) => s.text).join("");
-              const parts = previewPartsMap.get(v.verse) ?? [text];
-              const split = parts.length > 1;
-              const isPreviewVerse = v.verse === previewRef.verse;
-              const isSelected = selectedRange
-                ? v.verse >= Math.min(selectedRange.start, selectedRange.end) &&
-                  v.verse <= Math.max(selectedRange.start, selectedRange.end)
-                : isPreviewVerse;
-              // A split verse's parts stay folded away until it's clicked, and
-              // fold again as soon as another verse becomes the preview —
-              // however that happens (click, arrow keys, jump).
-              const open = split && isPreviewVerse && expandedKey === `${previewRef.book}|${previewRef.chapter}|${v.verse}`;
-              const select = (part: number) => {
-                setActiveQueueItemId(null);
-                setSelectionAnchor(v.verse);
-                setSelectedRange({ start: v.verse, end: v.verse });
-                setPreviewRef({ ...previewRef, verse: v.verse });
-                setPreviewPart(part);
-                setActiveSlideIndex(part);
-              };
-              const headActive = isSelected;
-              const shownPart = isPreviewVerse ? previewPart : 0;
-              return (
-                <div key={v.verse} data-verse={v.verse} className="mb-[var(--c-verse-mb,4px)]">
-                  {/* A plain div, not a button — the unsplit case nests clickable
-                      Strong's-number buttons inside, which a <button> can't legally contain. */}
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    aria-expanded={split ? open : undefined}
-                    onClick={(e) => {
-                      // The second click of a double-click (which sends the verse
-                      // live) must not also toggle the dropdown back shut.
-                      if (e.detail > 1) return;
-                      handleVerseClick(v.verse, e.shiftKey, true);
                     }}
                     onDoubleClick={() => {
-                      cancelPendingClickSettle();
-                      const ref = { ...previewRef, verse: v.verse };
-                      skipNextCenterRef.current = false;
-                      setActiveQueueItemId(null);
-                      setSelectionAnchor(v.verse);
-                      setSelectedRange({ start: v.verse, end: v.verse });
-                      setPreviewRef(ref);
-                      setPreviewPart(0);
-                      setActiveSlideIndex(0);
-                      setExpandedKey(split ? `${ref.book}|${ref.chapter}|${v.verse}` : null);
-                      sendLive(ref, 0);
-                      setCenterTick((t) => t + 1);
+                      setActiveSlideIndex(i);
+                      setPreviewRef(slide.ref);
+                      setPreviewPart(slide.part);
+                      sendLive(slide.ref, slide.part);
                     }}
-                    title="Double-click to send live"
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
-                        handleVerseClick(v.verse, e.shiftKey, false);
+                        setActiveSlideIndex(i);
+                        setPreviewRef(slide.ref);
+                        setPreviewPart(slide.part);
                       }
                     }}
-                    className={`w-full text-left flex items-start gap-[var(--c-verse-gap,10px)] px-[var(--c-verse-px,12px)] py-[var(--c-verse-py,8px)] rounded-md border border-transparent transition-colors cursor-pointer select-none ${
-                      headActive ? "row-selected" : "border-transparent hover:bg-surface-container-low"
+                    title="Click to preview • Double-click to send live"
+                    className={`flex items-start gap-[var(--c-card-gap,10px)] px-[var(--c-card-px,12px)] py-[var(--c-card-py,8px)] rounded-lg border transition-colors cursor-pointer select-none ${
+                      active ? "row-selected border-primary/40" : "border-outline-variant/50 hover:bg-surface-container-low"
                     }`}
                   >
-                    <span className={`font-metadata-mono text-[length:var(--c-verse-num,12px)] w-5 text-right tabular-nums shrink-0 mt-0.5 ${headActive ? "text-primary font-bold" : "text-on-surface-variant"}`}>
-                      {v.verse}
+                    <span className={`font-metadata-mono text-[11px] shrink-0 mt-0.5 ${active ? "text-primary font-bold" : "text-on-surface-variant"}`}>
+                      {i + 1}
                     </span>
-                    {split && (
-                      <span className={`shrink-0 mt-0.5 px-1.5 rounded-full border font-metadata-mono text-[11px] ${isPreviewVerse ? "border-primary text-primary" : "border-outline-variant text-on-surface-variant"}`}>
-                        {shownPart + 1}/{parts.length}
-                      </span>
-                    )}
-                    <span
-                      className="font-body-reading text-[length:var(--c-verse-text,14px)] text-on-surface flex-1 min-w-0"
-                      style={{ lineHeight: showStrongs ? "var(--c-verse-strongs-lh, 1.9)" : "var(--c-verse-lh, 1.375)" }}
-                    >
-                      <VerseSpans
-                        spans={split ? sliceSpansForPart(v.spans, parts, 0) : v.spans}
-                        showStrongs={showStrongs}
-                        showRedLetter={showRedLetter}
-                        onStrongsClick={handleStrongsClick}
-                      />
-                    </span>
-                    {split && (
-                      <span
-                        className={`material-symbols-outlined text-[18px] shrink-0 text-on-surface-variant transition-transform duration-200 ${open ? "rotate-180" : ""}`}
-                        aria-hidden
+                    <div className="min-w-0 flex-1">
+                      <p className={`font-body-ui text-[length:var(--c-card-title,12px)] font-bold ${active ? "text-primary" : "text-on-surface"}`}>
+                        {slide.label}
+                      </p>
+                      <p
+                        className="font-body-reading text-[length:var(--c-card-text,13px)] text-on-surface mt-0.5"
+                        style={{ lineHeight: showStrongs ? "var(--c-card-strongs-lh, 1.8)" : "1.375" }}
                       >
-                        expand_more
+                        {slide.spans && slide.spans.length > 0 ? (
+                          <VerseSpans
+                            spans={slide.spans}
+                            showStrongs={showStrongs}
+                            showRedLetter={showRedLetter}
+                            onStrongsClick={handleStrongsClick}
+                          />
+                        ) : (
+                          slide.text || "—"
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            )}
+
+            <OutputStrip
+              title="Preview Output"
+              label={currentPreviewSlide?.label ?? slideLabel(previewRef, previewSplit ? previewPart : null, primaryModule)}
+              slide={activeSlideIndex}
+              slides={previewSlides.length}
+              onSlide={(n) => {
+                setActiveSlideIndex(n);
+                const s = previewSlides[n];
+                if (s) {
+                  setPreviewRef(s.ref);
+                  setPreviewPart(s.part);
+                }
+              }}
+              stage={stage}
+            >
+              <OutputPreview state={previewOutputState} chapter={previewChapter} parallelChapter={previewParallelChapter} stage={stage} outputOpen />
+            </OutputStrip>
+          </section>
+        );
+
+      case "live":
+        return (
+          <section
+            key={`slot-${slotIndex}-live`}
+            data-console-slot={slotIndex}
+            data-tour="live-output"
+            style={style}
+            className={`${showClass} ${cardFrame}`}
+          >
+            <div
+              {...headerDragProps(slotIndex, "live")}
+              className={`shrink-0 flex items-center gap-2 px-[var(--c-hdr-px,14px)] py-[var(--c-hdr-py,8px)] border-b border-outline-variant ${consoleEditMode ? "cursor-grab" : ""}`}
+            >
+              {makeGrip("live", slotIndex)}
+              <h2 className="font-body-ui text-[length:var(--c-hdr-text,13px)] font-bold text-on-surface">Live</h2>
+              {presentationActive && (
+                <span className="flex items-center gap-1 font-body-ui font-medium text-[11.5px] text-error">
+                  <span className="w-1.5 h-1.5 rounded-full bg-error animate-pulse" />
+                  On air
+                </span>
+              )}
+              {consoleEditMode && <div className="ml-auto">{makeRemove("live")}</div>}
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-[var(--c-list-pad,10px)] flex flex-col gap-[var(--c-list-gap,6px)]">
+              {overridden && (
+                <div className="px-2.5 py-1.5 text-center ctl rounded-lg">
+                  <p className="font-body-ui text-[11.5px] text-on-surface-variant">
+                    {liveEmergency ? "Standby screen is showing on the output." : "Output is cut to black."}
+                  </p>
+                </div>
+              )}
+              {strongsOnAir && strongsDoc ? (
+                <>
+                  <style>{`.strongs-card .sref{color:var(--color-primary, #8ab4f8)}.strongs-card b{font-weight:700}`}</style>
+                  <div className="flex items-center gap-[var(--c-card-gap,10px)] px-[var(--c-card-px,12px)] py-[var(--c-card-py,8px)] rounded-lg border border-primary/30 row-selected">
+                    <span className="material-symbols-outlined !text-[16px] text-primary shrink-0" aria-hidden="true">menu_book</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-body-ui text-[length:var(--c-card-title,12px)] font-bold text-primary truncate">Strong's {strongsDoc.number} is on the output</p>
+                      <p className="font-body-ui text-[11px] text-on-surface-variant truncate">{slideLabel(currentRef, liveSplit ? versePart : null, primaryModule)} returns when you clear it</p>
+                    </div>
+                    <button
+                      onClick={() => useAppStore.getState().setStrongsLive(false)}
+                      className="ctl rounded-md px-2 py-0.5 font-body-ui text-[11.5px] font-bold text-on-surface shrink-0"
+                      title="Take the lookup off the output and go back to the live verse"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  {strongsDoc.pages.map((html, i) => {
+                    const active = i === Math.min(strongsPage, strongsDoc.pages.length - 1);
+                    return (
+                      <div
+                        key={i}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => useAppStore.getState().setStrongsPage(i)}
+                        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); useAppStore.getState().setStrongsPage(i); } }}
+                        className={`flex items-start gap-[var(--c-card-gap,10px)] px-[var(--c-card-px,12px)] py-[var(--c-card-py,8px)] rounded-lg border transition-colors cursor-pointer select-none ${
+                          active ? "row-selected border-primary/30" : "border-outline-variant/60 hover:bg-surface-container-low"
+                        } ${overridden ? "opacity-50" : ""}`}
+                      >
+                        <span className={`font-metadata-mono text-[11px] shrink-0 mt-0.5 ${active ? "text-primary font-bold" : "text-on-surface-variant"}`}>{i + 1}</span>
+                        <div className="min-w-0 flex-1">
+                          <p className={`font-body-ui text-[length:var(--c-card-title,12px)] font-bold ${active ? "text-primary" : "text-on-surface"}`}>
+                            Strong's {strongsDoc.number} · {i + 1}/{strongsDoc.pages.length}
+                          </p>
+                          <div className="strongs-card font-body-reading text-[length:var(--c-card-text,13px)] leading-snug text-on-surface mt-0.5" dangerouslySetInnerHTML={{ __html: html }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
+              ) : (
+                liveParts.map((part, i) => {
+                const active = i === versePart || liveParts.length === 1;
+                return (
+                  <div
+                    key={i}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setVersePart(i)}
+                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setVersePart(i); } }}
+                    className={`flex items-start gap-[var(--c-card-gap,10px)] px-[var(--c-card-px,12px)] py-[var(--c-card-py,8px)] rounded-lg border transition-colors cursor-pointer select-none ${
+                      active ? "row-selected border-primary/30" : "border-outline-variant/60 hover:bg-surface-container-low"
+                    } ${overridden ? "opacity-50" : ""}`}
+                  >
+                    <span className={`font-metadata-mono text-[11px] shrink-0 mt-0.5 ${active ? "text-primary font-bold" : "text-on-surface-variant"}`}>{i + 1}</span>
+                    <div className="min-w-0">
+                      <p className={`font-body-ui text-[length:var(--c-card-title,12px)] font-bold ${active ? "text-primary" : "text-on-surface"}`}>
+                        {slideLabel(currentRef, liveSplit ? i : null, primaryModule)}
+                      </p>
+                      <p className="font-body-reading text-[length:var(--c-card-text,13px)] leading-snug text-on-surface mt-0.5">{part || "—"}</p>
+                    </div>
+                  </div>
+                );
+                })
+              )}
+            </div>
+
+            <OutputStrip
+              title="Live Output"
+              label={strongsOnAir && strongsDoc ? `Strong's ${strongsDoc.number} — ${strongsDoc.lemma}` : slideLabel(currentRef, liveSplit ? versePart : null, primaryModule)}
+              slide={strongsOnAir && strongsDoc ? Math.min(strongsPage, strongsDoc.pages.length - 1) : Math.min(versePart, liveParts.length - 1)}
+              slides={strongsOnAir && strongsDoc ? strongsDoc.pages.length : liveParts.length}
+              onSlide={(n) => (strongsOnAir ? useAppStore.getState().setStrongsPage(n) : setVersePart(n))}
+              stage={stage}
+            >
+              <OutputPreview state={outputState} chapter={liveChapter} parallelChapter={liveParallelChapter} stage={stage} outputOpen={presentationActive} showCountdown />
+            </OutputStrip>
+          </section>
+        );
+
+      case "library":
+        return (
+          <section
+            key={`slot-${slotIndex}-library`}
+            data-console-slot={slotIndex}
+            style={style}
+            className={`${showClass} ${cardFrame}`}
+          >
+            <div
+              {...headerDragProps(slotIndex, "library")}
+              className={`shrink-0 min-h-[var(--c-toolbar-h,45px)] flex flex-wrap items-center gap-x-2 gap-y-1 px-[var(--c-toolbar-px,12px)] py-[var(--c-toolbar-py,6px)] border-b border-outline-variant/40 ${consoleEditMode ? "cursor-grab" : ""}`}
+            >
+              {makeGrip("library", slotIndex)}
+              <TranslationBar />
+              <span className="hidden min-[960px]:inline font-body-ui text-[12.5px] font-semibold text-on-surface shrink-0">{rangeCitation}</span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button onClick={() => stepChapter(-1)} className="p-0.5 rounded-md ctl text-on-surface-variant" title={forPlatform("Previous chapter (Ctrl+P)")}>
+                  <span className="material-symbols-outlined text-[16px]">chevron_left</span>
+                </button>
+                <button onClick={() => stepChapter(1)} className="p-0.5 rounded-md ctl text-on-surface-variant" title={forPlatform("Next chapter (Ctrl+N)")}>
+                  <span className="material-symbols-outlined text-[16px]">chevron_right</span>
+                </button>
+              </div>
+              <div className="hidden sm:block w-px h-4 bg-outline-variant shrink-0" />
+              <div data-tour="live-search" className="flex-1 min-w-[100px] max-w-3xl">
+                <PresentationSearchBar
+                  ref={searchBarRef}
+                  baseRef={previewRef}
+                  onNavigate={navigatePreview}
+                />
+              </div>
+              {makeRemove("library")}
+            </div>
+
+            <div ref={verseListRef} data-tour="live-verses" className="flex-1 min-w-0 overflow-y-auto px-[var(--c-verse-list-px,8px)] py-[var(--c-verse-list-py,6px)]">
+              {(previewChapter?.verses.length ?? 0) > 0 && (
+                <p className="px-1 pb-1.5 font-body-ui text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant/80">
+                  {previewRef.book} {previewRef.chapter}
+                </p>
+              )}
+              {(previewChapter?.verses ?? []).map((v) => {
+                const text = v.spans.map((s) => s.text).join("");
+                const parts = previewPartsMap.get(v.verse) ?? [text];
+                const split = parts.length > 1;
+                const isPreviewVerse = v.verse === previewRef.verse;
+                const isSelected = selectedRange
+                  ? v.verse >= Math.min(selectedRange.start, selectedRange.end) &&
+                    v.verse <= Math.max(selectedRange.start, selectedRange.end)
+                  : isPreviewVerse;
+                const open = split && isPreviewVerse && expandedKey === `${previewRef.book}|${previewRef.chapter}|${v.verse}`;
+                const select = (part: number) => {
+                  setActiveQueueItemId(null);
+                  setSelectionAnchor(v.verse);
+                  setSelectedRange({ start: v.verse, end: v.verse });
+                  setPreviewRef({ ...previewRef, verse: v.verse });
+                  setPreviewPart(part);
+                  setActiveSlideIndex(part);
+                };
+                const shownPart = isPreviewVerse ? previewPart : 0;
+                const hasMultiSelect = Boolean(selectedRange && selectedRange.start !== selectedRange.end);
+                const headActive = isSelected && (hasMultiSelect || !open || shownPart === 0);
+                return (
+                  <div key={v.verse} data-verse={v.verse} className="mb-[var(--c-verse-mb,3px)]">
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      data-verse-head={v.verse}
+                      aria-expanded={split ? open : undefined}
+                      onClick={(e) => {
+                        if (e.detail > 1) return;
+                        handleVerseClick(v.verse, e.shiftKey, true);
+                      }}
+                      onDoubleClick={() => {
+                        cancelPendingClickSettle();
+                        const ref = { ...previewRef, verse: v.verse };
+                        skipNextCenterRef.current = false;
+                        setActiveQueueItemId(null);
+                        setSelectionAnchor(v.verse);
+                        setSelectedRange({ start: v.verse, end: v.verse });
+                        setPreviewRef(ref);
+                        setPreviewPart(0);
+                        setActiveSlideIndex(0);
+                        setExpandedKey(split ? `${ref.book}|${ref.chapter}|${v.verse}` : null);
+                        sendLive(ref, 0);
+                        setCenterTick((t) => t + 1);
+                      }}
+                      title={text}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          handleVerseClick(v.verse, e.shiftKey, false);
+                        }
+                      }}
+                      className={`w-full text-left flex items-baseline gap-[var(--c-verse-gap,8px)] px-[var(--c-verse-px,10px)] py-[var(--c-verse-py,5.5px)] rounded-md transition-colors cursor-pointer select-none ${
+                        headActive ? "row-selected" : "hover:bg-surface-container-low/60"
+                      }`}
+                    >
+                      <span className={`font-metadata-mono text-[length:var(--c-verse-num,12px)] w-5 text-right tabular-nums shrink-0 ${headActive ? "text-primary font-bold" : "text-primary/80 font-medium"}`}>
+                        {v.verse}
                       </span>
+                      <span
+                        className="font-body-reading text-[length:var(--c-verse-text,14px)] text-on-surface flex-1 min-w-0 whitespace-normal break-words"
+                        style={{ lineHeight: "var(--c-verse-lh, 1.35)" }}
+                      >
+                        <VerseSpans
+                          spans={split && open ? sliceSpansForPart(v.spans, parts, 0) : v.spans}
+                          showStrongs={showStrongs}
+                          showRedLetter={showRedLetter}
+                          onStrongsClick={handleStrongsClick}
+                          compact
+                        />
+                      </span>
+                      {split && (
+                        <span className="shrink-0 flex items-center gap-1">
+                          <span className={`font-metadata-mono text-[11px] tabular-nums ${isPreviewVerse ? "text-primary font-semibold" : "text-on-surface-variant/70"}`}>
+                            {shownPart + 1}/{parts.length}
+                          </span>
+                          <ChevronDownIcon
+                            size={14}
+                            className={`text-on-surface-variant/80 transition-transform duration-200 ${open ? "rotate-180" : ""}`}
+                          />
+                        </span>
+                      )}
+                    </div>
+
+                    {split && (
+                      <div
+                        className="motion-collapse"
+                        data-open={open}
+                        aria-hidden={!open}
+                      >
+                        <div className="motion-collapse-body">
+                          {parts.slice(1).map((partText, j) => {
+                            const i = j + 1;
+                            const active = isPreviewVerse && previewPart === i;
+                            return (
+                              <div key={i} className="mt-0.5">
+                                <div
+                                  role="button"
+                                  tabIndex={open ? 0 : -1}
+                                  onClick={(e) => { if (e.detail > 1) return; select(i); }}
+                                  onDoubleClick={() => { cancelPendingClickSettle(); select(i); sendLive({ ...previewRef, verse: v.verse }, i); }}
+                                  title={partText}
+                                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(i); } }}
+                                  className={`w-full text-left flex items-baseline gap-[var(--c-verse-gap,8px)] px-[var(--c-verse-px,10px)] py-[var(--c-verse-py,5.5px)] rounded-md transition-colors cursor-pointer select-none ${
+                                    active ? "row-selected" : "hover:bg-surface-container-low/60"
+                                  }`}
+                                >
+                                  <span className="w-5 flex justify-end shrink-0 self-start mt-[3px]">
+                                    <SubPartBranchIcon
+                                      size={14}
+                                      className={active ? "text-primary/80" : "text-on-surface-variant/65"}
+                                    />
+                                  </span>
+                                  <span className={`font-metadata-mono text-[11px] shrink-0 ${active ? "text-primary font-bold" : "text-primary/80 font-medium"}`}>
+                                    p{i + 1}
+                                  </span>
+                                  <span
+                                    className="font-body-reading text-[length:var(--c-verse-text,14px)] text-on-surface flex-1 min-w-0 whitespace-normal break-words"
+                                    style={{ lineHeight: "var(--c-verse-lh, 1.35)" }}
+                                  >
+                                    <VerseSpans spans={sliceSpansForPart(v.spans, parts, i)} showStrongs={showStrongs} showRedLetter={showRedLetter} onStrongsClick={handleStrongsClick} compact />
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
                     )}
                   </div>
+                );
+              })}
+            </div>
+          </section>
+        );
 
-                  {split && (
-                    <div
-                      className="grid transition-[grid-template-rows] duration-200 ease-out"
-                      style={{ gridTemplateRows: open ? "1fr" : "0fr" }}
-                      aria-hidden={!open}
-                    >
-                      <div className="overflow-hidden min-h-0">
-                        {parts.slice(1).map((_, j) => {
-                          const i = j + 1;
-                          const active = isPreviewVerse && previewPart === i;
-                          return (
-                            <div key={i} className="pl-6 relative mt-0.5">
-                              <span
-                                className="material-symbols-outlined absolute left-1 top-1 text-[14px] text-on-surface-variant pointer-events-none"
-                                aria-hidden
-                              >
-                                subdirectory_arrow_right
-                              </span>
-                              <div
-                                role="button"
-                                tabIndex={open ? 0 : -1}
-                                onClick={(e) => { if (e.detail > 1) return; select(i); }}
-                                onDoubleClick={() => { cancelPendingClickSettle(); select(i); sendLive({ ...previewRef, verse: v.verse }, i); }}
-                                title="Double-click to send live"
-                                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(i); } }}
-                                className={`w-full text-left flex items-start gap-[var(--c-verse-gap,10px)] px-[var(--c-verse-px,12px)] py-[var(--c-verse-py,8px)] rounded-md border transition-colors cursor-pointer select-none ${
-                                  active ? "row-selected border-transparent" : "border-outline-variant/50 hover:bg-surface-container-low"
-                                }`}
-                              >
-                                <span className={`font-metadata-mono text-[11px] shrink-0 mt-0.5 ${active ? "text-primary font-bold" : "text-on-surface-variant"}`}>
-                                  p{i + 1}
-                                </span>
-                                <span
-                                  className="font-body-reading text-[length:var(--c-verse-text,14px)] text-on-surface"
-                                  style={{ lineHeight: showStrongs ? "var(--c-verse-strongs-lh, 1.9)" : "var(--c-verse-lh, 1.375)" }}
-                                >
-                                  <VerseSpans spans={sliceSpansForPart(v.spans, parts, i)} showStrongs={showStrongs} showRedLetter={showRedLetter} onStrongsClick={handleStrongsClick} />
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
+      case "ask":
+        return (
+          <section
+            key={`slot-${slotIndex}-ask`}
+            data-console-slot={slotIndex}
+            data-tour="live-ask"
+            style={style}
+            className={`${showClass} ${cardFrame}`}
+          >
+            <ErrorBoundary compact label="Ask Scripture">
+              <AiSearchPanel
+                headerStart={makeGrip("ask", slotIndex)}
+                showClose={consoleEditMode}
+                onHeaderPointerDown={headerDragProps(slotIndex, "ask").onPointerDown}
+                onNavigate={navigatePreview}
+                activeRef={previewRef}
+                onClose={() => {
+                  removeConsoleModule("ask");
+                  useAiSearchStore.getState().setOpen(false);
+                }}
+              />
+            </ErrorBoundary>
+          </section>
+        );
+
+      case "listen":
+        return (
+          <section
+            key={`slot-${slotIndex}-listen`}
+            data-console-slot={slotIndex}
+            data-tour="live-listen-tab"
+            style={style}
+            className={`${showClass} ${cardFrame}`}
+          >
+            <div
+              {...headerDragProps(slotIndex, "listen")}
+              className={`shrink-0 flex items-center gap-2 px-[var(--c-hdr-px,14px)] py-[var(--c-hdr-py,8px)] border-b border-outline-variant ${consoleEditMode ? "cursor-grab" : ""}`}
+            >
+              {makeGrip("listen", slotIndex)}
+              <span className="material-symbols-outlined text-[16px] text-primary shrink-0" aria-hidden="true">mic</span>
+              <h2 className="flex-1 min-w-0 truncate font-body-ui text-[length:var(--c-hdr-text,13px)] font-bold text-on-surface">
+                Live Listen
+              </h2>
+              {(listenActive || listenStandby) && (
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    listenActive && !listenPaused
+                      ? "bg-red-500 animate-pulse"
+                      : listenActive && listenPaused
+                        ? "bg-amber-500"
+                        : "bg-emerald-500"
+                  }`}
+                  title={listenActive ? (listenPaused ? "Muted" : "Listening") : "Smart Listen armed"}
+                />
+              )}
+              {makeRemove("listen")}
+            </div>
+            <ErrorBoundary compact label="Live Listen">
+              <LiveListenPanel
+                embedded
+                onPreview={(item) => {
+                  navigatePreview({
+                    book: item.book,
+                    chapter: item.chapter,
+                    verse: item.verse,
+                    endVerse: item.endVerse,
+                  });
+                }}
+                onGoLive={(item) => sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0)}
+                onUndoLive={goBack}
+                canUndoLive={liveHistory.length > 0}
+                onOpenStrongsNumber={(num) => {
+                  setStrongsGroup([num]);
+                  setSelectedStrongs(num);
+                }}
+                onAskStrongsTerm={(question) => {
+                  void useAiSearchStore.getState().ask(question);
+                }}
+              />
+            </ErrorBoundary>
+          </section>
+        );
+
+      case "assistant":
+        return (
+          <section
+            key={`slot-${slotIndex}-assistant`}
+            data-console-slot={slotIndex}
+            style={style}
+            className={`${showClass} ${cardFrame}`}
+          >
+            <AssistantDock
+              slotMode
+              headerStart={makeGrip("assistant", slotIndex)}
+              headerEnd={makeRemove("assistant")}
+              onHeaderPointerDown={headerDragProps(slotIndex, "assistant").onPointerDown}
+              onNavigate={navigatePreview}
+              activeRef={previewRef}
+              onPreviewListen={(item) => {
+                navigatePreview({
+                  book: item.book,
+                  chapter: item.chapter,
+                  verse: item.verse,
+                  endVerse: item.endVerse,
+                });
+              }}
+              onGoLiveListen={(item) => sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0)}
+              onUndoLive={goBack}
+              canUndoLive={liveHistory.length > 0}
+              onOpenStrongsNumber={(num) => {
+                setStrongsGroup([num]);
+                setSelectedStrongs(num);
+              }}
+            />
+          </section>
+        );
+    }
+  }
+
+  function renderNormalRow(
+    entries: { slotIndex: number; moduleId: ConsoleModuleId }[],
+    rowRef: React.RefObject<HTMLDivElement>,
+    rowName: string,
+    rowClassName: string,
+    rowStyle?: React.CSSProperties,
+  ) {
+    const rowModuleIds = entries.map((e) => e.moduleId);
+    const layouts = computeRowModuleLayouts(rowModuleIds, consoleModuleWeights, consoleModuleFill);
+    const justify = rowJustifyClass(consoleModuleAlign, consoleModuleFill);
+
+    return (
+      <div
+        ref={rowRef}
+        style={rowStyle}
+        className={`${rowClassName} flex min-h-0 overflow-hidden ${justify}`}
+      >
+        {entries.map((entry, idx) => {
+          const lay = layouts[idx];
+          const nextEntry = entries[idx + 1];
+          const panelStyle: React.CSSProperties = {
+            flexGrow: lay.flexGrow,
+            flexShrink: lay.flexShrink,
+            flexBasis: lay.flexBasis,
+          };
+          return (
+            <div key={entry.slotIndex} className="contents">
+              {renderModuleCard(entry.moduleId, entry.slotIndex, narrowShowFor(entry.moduleId), panelStyle)}
+              {nextEntry && (
+                <div className={narrowDividerClass}>
+                  <RowResizeHandle
+                    rowRef={rowRef}
+                    rowName={rowName}
+                    leftId={entry.moduleId}
+                    rightId={nextEntry.moduleId}
+                    rowModuleIds={rowModuleIds}
+                    fillMode={consoleModuleFill}
+                    weights={consoleModuleWeights}
+                    onResize={setConsoleModuleWeights}
+                    onReset={() => setConsoleModuleWeights(resetRowWeights(consoleModuleWeights, rowModuleIds))}
+                  />
                 </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* ── Merged & Resizable Ask Scripture | Listen Dock ── */}
-        <AssistantDock
-          onNavigate={navigatePreview}
-          activeRef={previewRef}
-          onPreviewListen={(item) => {
-            navigatePreview({ book: item.book, chapter: item.chapter, verse: item.verse });
-            if (item.endVerse && item.endVerse > item.verse) {
-              setSelectionAnchor(item.verse);
-              setSelectedRange({ start: item.verse, end: item.endVerse });
-            }
-          }}
-          onGoLiveListen={(item) => sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0)}
-          onUndoLive={goBack}
-          canUndoLive={liveHistory.length > 0}
-          onOpenStrongsNumber={(num) => {
-            setStrongsGroup([num]);
-            setSelectedStrongs(num);
-          }}
-        />
+              )}
+            </div>
+          );
+        })}
       </div>
+    );
+  }
 
+  function renderEditSlotRow(indices: readonly number[], isBottom = false) {
+    return (
+      <div
+        style={isBottom ? { height: bottomH.size, maxHeight: "58%" } : undefined}
+        className={`${isBottom ? "shrink-0" : "flex-1"} min-h-0 grid grid-cols-1 min-[660px]:grid-cols-3 gap-[var(--c-shell-gap,10px)] overflow-hidden`}
+      >
+        {indices.map((slotIndex) => {
+          const modId = consoleSlots[slotIndex];
+          if (modId) {
+            return renderModuleCard(modId, slotIndex, "flex h-full", undefined);
+          }
+          return (
+            <ConsoleEmptySlotCard
+              key={`empty-${slotIndex}`}
+              slotIndex={slotIndex}
+              missing={missing}
+              mergeAskListen={consoleMergeAskListen}
+              isDropTarget={pointerDrag !== null && pointerDrag.hoverSlot === slotIndex && pointerDrag.fromSlot !== slotIndex}
+              onAssign={(id) => assignConsoleSlot(slotIndex, id)}
+            />
+          );
+        })}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-[var(--c-shell-pad,10px)] gap-[var(--c-shell-gap,10px)]">
+      <ConsoleLayoutBar
+        slots={consoleSlots}
+        fillMode={consoleModuleFill}
+        align={consoleModuleAlign}
+        mergeAskListen={consoleMergeAskListen}
+        editLayout={consoleEditMode}
+        onToggleEditLayout={() => setConsoleEditMode(!consoleEditMode)}
+        onAddModule={(id, slot) => addConsoleModule(id, slot)}
+        onRemoveSlot={(slot) => {
+          const removedId = consoleSlots[slot];
+          removeSlotLayoutAware(slot, removedId);
+        }}
+        onSwapSlots={swapConsoleSlots}
+        onAssignSlot={assignConsoleSlot}
+        onSetFillMode={setConsoleModuleFill}
+        onSetAlign={setConsoleModuleAlign}
+        onSetMergeAskListen={setConsoleMergeAskListen}
+        onResetLayout={resetConsoleLayout}
+        narrowModules={allActive}
+        narrowActiveModule={effectiveNarrowModule}
+        onSelectNarrowModule={setNarrowModule}
+        narrowTabsHideClass={narrowHideClass}
+      />
+
+      {consoleEditMode ? (
+        <div className="flex-1 min-h-0 flex flex-col gap-[var(--c-shell-gap,10px)] overflow-hidden">
+          {renderEditSlotRow(TOP_SLOT_INDICES)}
+          <div className={`${narrowDividerClass} flex-col w-full`}>
+            <ResizeHandle axis="y" label="console rows" dragging={bottomH.dragging} handleProps={bottomH.handleProps} />
+          </div>
+          {renderEditSlotRow(BOTTOM_SLOT_INDICES, true)}
+        </div>
+      ) : allActive.length === 0 ? (
+        <div className="flex-1 min-h-0 panel rounded-[var(--c-radius,16px)] flex flex-col items-center justify-center p-6 text-center gap-4">
+          <span className="material-symbols-outlined !text-[36px] text-on-surface-variant/60">dashboard_customize</span>
+          <div className="space-y-1 max-w-md">
+            <h2 className="font-body-ui text-[15px] font-bold text-on-surface">All console modules are hidden</h2>
+            <p className="font-body-ui text-[12.5px] text-on-surface-variant">
+              Add individual modules back into the 6-slot layout (3 up, 3 down) or restore the default console.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 max-w-lg">
+            {availableIds.map((id) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => addConsoleModule(id)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg ctl text-[12px] font-body-ui font-semibold text-on-surface hover:text-primary"
+              >
+                <span className="material-symbols-outlined !text-[15px] text-primary">add</span>
+                <span>{CONSOLE_MODULES[id].label}</span>
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={resetConsoleLayout}
+            className="px-4 py-2 rounded-lg btn-primary text-[12.5px] font-body-ui font-bold"
+          >
+            Restore Default Layout
+          </button>
+        </div>
+      ) : (
+        <div className="flex-1 min-h-0 flex flex-col gap-[var(--c-shell-gap,10px)] overflow-hidden">
+          {topEntries.length > 0 && renderNormalRow(
+            topEntries,
+            topRowRef,
+            "top row",
+            topEntries.length > 0 && bottomEntries.length > 0
+              ? (allActive.some((m) => m.row === "top" && m.moduleId === effectiveNarrowModule) ? "flex-1" : `hidden ${narrowBreakpoint}:flex flex-1`)
+              : "flex-1",
+          )}
+
+          {topEntries.length > 0 && bottomEntries.length > 0 && (
+            <div className={`${narrowDividerClass} flex-col w-full`}>
+              <ResizeHandle axis="y" label="console rows" dragging={bottomH.dragging} handleProps={bottomH.handleProps} />
+            </div>
+          )}
+
+          {bottomEntries.length > 0 && renderNormalRow(
+            bottomEntries,
+            bottomRowRef,
+            "bottom row",
+            topEntries.length > 0
+              ? (allActive.some((m) => m.row === "bottom" && m.moduleId === effectiveNarrowModule) ? "flex-1 shrink-0" : `hidden ${narrowBreakpoint}:flex shrink-0`)
+              : "flex-1",
+            topEntries.length > 0 ? { height: bottomH.size, maxHeight: "58%" } : undefined,
+          )}
+        </div>
+      )}
+
+      {pointerDrag && (
+        <div
+          style={{ left: pointerDrag.x + 14, top: pointerDrag.y + 14 }}
+          className="fixed z-[80] pointer-events-none glass glass-strong rounded-xl border border-primary/60 shadow-2xl px-3 py-1.5 flex items-center gap-2 font-body-ui text-[12px] text-on-surface"
+        >
+          <span className="material-symbols-outlined !text-[16px] text-primary" aria-hidden="true">
+            {CONSOLE_MODULES[pointerDrag.moduleId].icon}
+          </span>
+          <span className="font-bold">{CONSOLE_MODULES[pointerDrag.moduleId].label}</span>
+          <span className="text-on-surface-variant">
+            {pointerDrag.hoverSlot !== null
+              ? (() => {
+                  const targetMod = consoleSlots[pointerDrag.hoverSlot];
+                  return targetMod
+                    ? `⇄ Swap with ${CONSOLE_MODULES[targetMod].label}`
+                    : `→ Move to ${slotPositionLabel(pointerDrag.hoverSlot)}`;
+                })()
+              : "· Drop on another slot to swap"}
+          </span>
+        </div>
+      )}
     </div>
   );
+
+  function removeSlotLayoutAware(slot: number, removedId: ConsoleModuleId | null) {
+    removeConsoleSlot(slot);
+    if (removedId === "ask" || removedId === "assistant") useAiSearchStore.getState().setOpen(false);
+    if (removedId === "listen" || removedId === "assistant") useLiveListenStore.getState().setPanelOpen(false);
+  }
 }
 
 /** "Genesis 1:3 (KJV)" — with a part letter ("Genesis 1:3a") when the verse is split. */
@@ -1452,11 +2015,12 @@ function slideLabel(ref: VerseRef, part: number | null, module: string | null) {
  * selectedStrongs/strongsGroup state. Only used for unsplit verses (see
  * split-verse handling above) since split parts are plain measured
  * substrings with no span boundaries to render markup against. */
-function VerseSpans({ spans, showStrongs, showRedLetter, onStrongsClick }: {
+function VerseSpans({ spans, showStrongs, showRedLetter, onStrongsClick, compact = false }: {
   spans: TextSpan[];
   showStrongs: boolean;
   showRedLetter: boolean;
   onStrongsClick: (numbers: string[]) => void;
+  compact?: boolean;
 }) {
   const markerStrongs = useAppStore((s) => s.markerStrongs);
   return (
@@ -1465,6 +2029,17 @@ function VerseSpans({ spans, showStrongs, showRedLetter, onStrongsClick }: {
         const red = showRedLetter && span.is_red_letter;
         const strongsNumbers = contentStrongs(span.strongs ?? [], markerStrongs);
         if (strongsNumbers.length > 0 && showStrongs) {
+          if (compact) {
+            return (
+              <span
+                key={i}
+                className={`${span.is_title ? "font-bold" : ""} ${red ? "text-red-600 dark:text-red-400" : ""}`}
+                onClick={(e) => { if (e.altKey) { e.stopPropagation(); onStrongsClick(strongsNumbers); } }}
+              >
+                {span.text}
+              </span>
+            );
+          }
           return (
             <span
               key={i}
@@ -1499,5 +2074,73 @@ function VerseSpans({ spans, showStrongs, showRedLetter, onStrongsClick }: {
         return <span key={i} className={red ? "text-red-600 dark:text-red-400" : undefined}>{span.text}</span>;
       })}
     </>
+  );
+}
+
+interface RowResizeHandleProps {
+  rowRef: React.RefObject<HTMLDivElement>;
+  rowName: string;
+  leftId: ConsoleModuleId;
+  rightId: ConsoleModuleId;
+  rowModuleIds: readonly ConsoleModuleId[];
+  fillMode: "fill" | "fixed";
+  weights: Record<ConsoleModuleId, number>;
+  onResize: (next: Record<ConsoleModuleId, number>) => void;
+  onReset: () => void;
+}
+
+function RowResizeHandle({
+  rowRef,
+  rowName,
+  leftId,
+  rightId,
+  rowModuleIds,
+  fillMode,
+  weights,
+  onResize,
+  onReset,
+}: RowResizeHandleProps) {
+  const [dragging, setDragging] = useState(false);
+  const dragRef = useRef<{ startX: number; baseWeights: Record<ConsoleModuleId, number>; totalScale: number; rowWidth: number } | null>(null);
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={`Resize ${CONSOLE_MODULES[leftId].label} and ${CONSOLE_MODULES[rightId].label} in ${rowName} (double-click to reset)`}
+      title="Drag to resize · double-click to reset row widths"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        const dividerCount = Math.max(0, rowModuleIds.length - 1);
+        const rowWidth = Math.max(120, (rowRef.current?.clientWidth ?? 800) - dividerCount * 8);
+        const sumWeight = rowModuleIds.reduce((sum, id) => sum + weights[id], 0);
+        const totalScale = fillMode === "fixed" && sumWeight <= 100 ? 100 : Math.max(1, sumWeight);
+        dragRef.current = { startX: e.clientX, baseWeights: { ...weights }, totalScale, rowWidth };
+        setDragging(true);
+      }}
+      onPointerMove={(e) => {
+        if (!dragRef.current) return;
+        const { startX, baseWeights, totalScale, rowWidth } = dragRef.current;
+        const deltaWeight = ((e.clientX - startX) / rowWidth) * totalScale;
+        onResize(resizeAdjacentModules(baseWeights, leftId, rightId, deltaWeight));
+      }}
+      onPointerUp={() => {
+        dragRef.current = null;
+        setDragging(false);
+      }}
+      onPointerCancel={() => {
+        dragRef.current = null;
+        setDragging(false);
+      }}
+      onDoubleClick={onReset}
+      className="group shrink-0 flex items-center justify-center touch-none select-none w-2 cursor-col-resize h-full"
+    >
+      <span
+        className={`rounded-full transition-colors w-[3px] h-10 ${
+          dragging ? "bg-primary" : "bg-outline-variant group-hover:bg-primary/60"
+        }`}
+      />
+    </div>
   );
 }

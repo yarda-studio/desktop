@@ -8,6 +8,7 @@ export interface OrgDetails {
   seat_limit: number;
   status: "active" | "grace" | "suspended";
   quota_mode: "per_seat" | "pooled";
+  auto_share_songs: boolean;
   grace_until: string | null;
   created_at: string;
 }
@@ -68,6 +69,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   cannot_remove_owner: "The organization owner cannot be removed. Transfer ownership first.",
   invalid_target: "The new owner must be an existing member of the organization.",
   not_found: "The requested organization or resource was not found.",
+  active_subscription: "Cancel your team subscription in Manage billing before deleting this team.",
 };
 
 export function formatOrgError(err: unknown): string {
@@ -91,19 +93,40 @@ export async function createOrganization(name: string): Promise<string> {
   return String(data);
 }
 
+export async function deleteOrganization(orgId: string): Promise<void> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error("Database not connected.");
+
+  const { error } = await supabase.rpc("delete_organization", {
+    p_org: orgId,
+  });
+
+  if (error) throw new Error(formatOrgError(error));
+}
+
 export async function updateOrganization(
   orgId: string,
   name?: string,
-  quotaMode?: "per_seat" | "pooled"
+  quotaMode?: "per_seat" | "pooled",
+  autoShareSongs?: boolean
 ): Promise<void> {
   const supabase = getSupabase();
   if (!supabase) throw new Error("Database not connected.");
 
-  const { error } = await supabase.rpc("update_organization", {
+  let { error } = await supabase.rpc("update_organization", {
     p_org: orgId,
     p_name: name ?? null,
     p_quota_mode: quotaMode ?? null,
+    p_auto_share_songs: autoShareSongs ?? null,
   });
+
+  if (error && /update_organization|p_auto_share_songs|function/i.test(error.message ?? "")) {
+    ({ error } = await supabase.rpc("update_organization", {
+      p_org: orgId,
+      p_name: name ?? null,
+      p_quota_mode: quotaMode ?? null,
+    }));
+  }
 
   if (error) throw new Error(formatOrgError(error));
 }
@@ -201,14 +224,25 @@ export async function fetchOrgDetails(orgId: string): Promise<OrgDetails | null>
   const supabase = getSupabase();
   if (!supabase) return null;
 
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from("organizations")
-    .select("id, name, owner_id, plan, seat_limit, status, quota_mode, grace_until, created_at")
+    .select("id, name, owner_id, plan, seat_limit, status, quota_mode, auto_share_songs, grace_until, created_at")
     .eq("id", orgId)
     .maybeSingle();
 
+  if (error && error.message?.toLowerCase().includes("auto_share_songs")) {
+    ({ data, error } = await supabase
+      .from("organizations")
+      .select("id, name, owner_id, plan, seat_limit, status, quota_mode, grace_until, created_at")
+      .eq("id", orgId)
+      .maybeSingle());
+  }
+
   if (error || !data) return null;
-  return data as OrgDetails;
+  return {
+    ...(data as OrgDetails),
+    auto_share_songs: Boolean((data as { auto_share_songs?: boolean }).auto_share_songs),
+  };
 }
 
 export async function fetchOrgMembers(orgId: string): Promise<OrgMember[]> {

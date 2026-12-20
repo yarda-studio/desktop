@@ -4,6 +4,16 @@ All notable changes to Scriptura are listed here, newest first.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-20
+
+### Added
+- **Global hymns catalog.** Public-domain hymns browsed from a shared catalog, with team songs, song sync, and a paste parser for adding songs.
+- **Foreign song import** from PowerPoint decks, plus OMT and Nemotron speech engine commands.
+- **Console layout controls**, a pricing modal, and Bible versification mapping.
+
+### Changed
+- Live listen, audio playback errors, entitlements and organization screens refreshed.
+
 ## [0.7.7] - 2026-12-06
 
 ### Added

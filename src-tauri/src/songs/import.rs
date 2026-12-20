@@ -52,6 +52,11 @@ const KINDS: &[(&str, &str, &[&str])] = &[
         "Pre-Chorus",
         &["pre-chorus", "pre chorus", "prechorus", "pre", "pc", "p"],
     ),
+    (
+        "po",
+        "Post-Chorus",
+        &["post-chorus", "post chorus", "postchorus"],
+    ),
     ("b", "Bridge", &["bridge", "b"]),
     ("t", "Tag", &["tag", "t"]),
     ("i", "Intro", &["intro", "i"]),
@@ -63,10 +68,11 @@ static LABEL_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)^\s*[\[\(]?\s*([a-z][a-z \-]*?)\s*(\d+)?\s*[\]\)]?\s*:?\s*$").unwrap()
 });
 
-/// Recognise a section header line such as "Verse 1", "[Chorus]", "Bridge:" or "C2".
-/// Returns (key, display label).
-pub(crate) fn parse_label(line: &str) -> Option<(String, String)> {
-    let caps = LABEL_RE.captures(line.trim())?;
+static MARKDOWN_LINK_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\[([^\[\]]+)\]\(https?://[^\s)]+\)").unwrap());
+
+fn parse_bare_label(text: &str, bracketed: bool) -> Option<(String, String)> {
+    let caps = LABEL_RE.captures(text.trim())?;
     let word = caps.get(1)?.as_str().to_lowercase();
     let num = caps.get(2).map(|m| m.as_str());
     let (prefix, name, _) = KINDS
@@ -74,8 +80,8 @@ pub(crate) fn parse_label(line: &str) -> Option<(String, String)> {
         .find(|(_, _, alts)| alts.contains(&word.as_str()))?;
     // Single letters are only labels when numbered or bracketed ("V1", "[C]"),
     // so ordinary one-word lyric lines like "I" or "O" aren't swallowed.
-    let t = line.trim();
-    if word.len() == 1 && num.is_none() && !(t.starts_with('[') || t.starts_with('(')) {
+    let t = text.trim();
+    if word.len() == 1 && num.is_none() && !bracketed && !(t.starts_with('[') || t.starts_with('(')) {
         return None;
     }
     let key = format!("{prefix}{}", num.unwrap_or(""));
@@ -84,6 +90,50 @@ pub(crate) fn parse_label(line: &str) -> Option<(String, String)> {
         None => (*name).to_string(),
     };
     Some((key, label))
+}
+
+/// Parse a bracketed section header such as `[Verse 1: Mark Hall]` or `[Chorus]Text`.
+/// Credits/performers inside brackets after `:`, `-`, `/`, `|`, or `(` are stripped.
+fn parse_bracketed_header(line: &str) -> Option<(String, String, String)> {
+    let t = line.trim();
+    let close = match t.chars().next()? {
+        '[' => ']',
+        '(' => ')',
+        _ => return None,
+    };
+    let close_pos = t[1..].find(close)? + 1;
+    let inner = t[1..close_pos].trim();
+    let after = t[close_pos + 1..]
+        .trim()
+        .trim_start_matches(':')
+        .trim()
+        .to_string();
+
+    if let Some((k, l)) = parse_bare_label(inner, true) {
+        return Some((k, l, after));
+    }
+
+    let meta_split = inner
+        .find([':', '–', '—', '|', '/', '('])
+        .or_else(|| inner.find(" - "));
+    if let Some(pos) = meta_split {
+        let head = inner[..pos].trim();
+        if let Some((k, l)) = parse_bare_label(head, true) {
+            return Some((k, l, after));
+        }
+    }
+    None
+}
+
+/// Recognise a section header line such as "Verse 1", "[Chorus]", "[Verse 1: Mark Hall]",
+/// "Bridge:" or "C2". Returns (key, display label).
+pub(crate) fn parse_label(line: &str) -> Option<(String, String)> {
+    if let Some((k, l, after)) = parse_bracketed_header(line) {
+        if after.is_empty() {
+            return Some((k, l));
+        }
+    }
+    parse_bare_label(line, false)
 }
 
 /// Human label for an OpenLyrics-style key ("v1" -> "Verse 1").
@@ -200,6 +250,14 @@ fn kind_prefix(word: &str) -> Option<&'static str> {
 }
 
 fn classify(line: &str, numbered_mode: bool, last_num: u32) -> Line {
+    if let Some((key, label, rest)) = parse_bracketed_header(line) {
+        return Line::Header {
+            key,
+            label,
+            rest,
+            number: None,
+        };
+    }
     if let Some((key, label)) = parse_label(line) {
         return Line::Header {
             key,
@@ -208,10 +266,11 @@ fn classify(line: &str, numbered_mode: bool, last_num: u32) -> Line {
             number: None,
         };
     }
-    // "Refrain: I am bound…" — a label, a colon, then the first line of text.
+    // "Refrain: I am bound…" — an unbracketed label, a colon, then the first line of text.
     if let Some((head, tail)) = line.split_once(':') {
-        if !tail.trim().is_empty() {
-            if let Some((key, label)) = parse_label(&format!("{}:", head.trim())) {
+        let head = head.trim();
+        if !head.contains('[') && !head.contains('(') && !tail.trim().is_empty() {
+            if let Some((key, label)) = parse_label(&format!("{head}:")) {
                 return Line::Header {
                     key,
                     label,
@@ -315,8 +374,113 @@ impl Builder {
     }
 }
 
+/// Remove wrapping straight or curly double quotes around a pasted block,
+/// and handle a stray leading quote right before a section header (e.g. `"Verse 1`).
+pub(crate) fn strip_outer_quotes(input: &str) -> String {
+    let mut s = input.trim();
+    loop {
+        let first = s.chars().next();
+        let last = s.chars().last();
+        let is_open = matches!(first, Some('"' | '\u{201C}'));
+        let is_close = matches!(last, Some('"' | '\u{201D}'));
+        if is_open && is_close && s.len() >= 2 {
+            let start_len = first.unwrap().len_utf8();
+            let end_len = last.unwrap().len_utf8();
+            s = s[start_len..s.len() - end_len].trim();
+        } else {
+            break;
+        }
+    }
+    // If an unpaired leading quote sits right in front of a section header on the
+    // first line (e.g. `"Verse 1\n...`), strip that leading quote.
+    if let Some(first) = s.chars().next().filter(|c| matches!(c, '"' | '\u{201C}')) {
+        let rest = &s[first.len_utf8()..];
+        let first_line = rest.lines().next().unwrap_or("");
+        if parse_label(first_line).is_some() {
+            s = rest.trim_start();
+        }
+    }
+    // Likewise strip a solitary trailing closing quote left on its own at the end.
+    if let Some(last) = s.chars().last().filter(|c| matches!(c, '"' | '\u{201D}')) {
+        let before = &s[..s.len() - last.len_utf8()];
+        if before.ends_with('\n') || before.trim_end().len() + 1 <= before.len() {
+            let trimmed_tail = before.trim_end();
+            if !trimmed_tail.is_empty() && !trimmed_tail.contains('"') && !trimmed_tail.contains('\u{201C}') {
+                s = trimmed_tail;
+            }
+        }
+    }
+    s.to_string()
+}
+
+fn split_inline_headers_and_clean(text: &str) -> String {
+    let unlinked = MARKDOWN_LINK_RE.replace_all(text, "$1\n");
+    let mut out = Vec::new();
+    for raw_line in unlinked.lines() {
+        let line = raw_line.trim_end();
+        if line.trim().eq_ignore_ascii_case("you might also like") {
+            continue;
+        }
+        // Split inline bracketed section headers glued to surrounding text,
+        // e.g. "...over me[Pre-Chorus: Mark Hall]Always...", while keeping trailing repeats like "...away. [Refrain]".
+        let mut cursor = 0usize;
+        let bytes = line.as_bytes();
+        let mut segments: Vec<String> = Vec::new();
+        while let Some(rel_start) = line[cursor..].find('[') {
+            let start = cursor + rel_start;
+            let Some(rel_end) = line[start + 1..].find(']') else {
+                break;
+            };
+            let end = start + 1 + rel_end + 1;
+            let candidate = &line[start..end];
+            let has_before = !line[cursor..start].trim().is_empty() || !segments.is_empty();
+            let has_after = !line[end..].trim().is_empty();
+            if parse_bracketed_header(candidate).is_some() && !(has_before && !has_after) {
+                let prefix = line[cursor..start].trim();
+                if !prefix.is_empty() {
+                    segments.push(prefix.to_string());
+                }
+                segments.push(candidate.to_string());
+                cursor = end;
+            } else {
+                // Advance past '[' without splitting so normal brackets / trailing repeats stay intact.
+                let next_seg = &line[cursor..end];
+                if !segments.is_empty() {
+                    let tail = segments.last_mut().unwrap();
+                    tail.push_str(next_seg);
+                } else {
+                    segments.push(next_seg.to_string());
+                }
+                cursor = end;
+            }
+            if cursor >= bytes.len() {
+                break;
+            }
+        }
+        if segments.is_empty() {
+            out.push(line.to_string());
+        } else {
+            let rem = line[cursor..].trim();
+            if !rem.is_empty() {
+                if !segments.is_empty() && !segments.last().unwrap().starts_with('[') {
+                    segments.last_mut().unwrap().push_str(&line[cursor..]);
+                } else {
+                    segments.push(rem.to_string());
+                }
+            }
+            for seg in segments {
+                if !seg.trim().eq_ignore_ascii_case("you might also like") {
+                    out.push(seg);
+                }
+            }
+        }
+    }
+    out.join("\n")
+}
+
 pub fn parse_plain_text(content: &str, fallback_title: &str) -> Song {
-    let text = content.replace("\r\n", "\n").replace('\r', "\n");
+    let cleaned = strip_outer_quotes(content);
+    let text = split_inline_headers_and_clean(&cleaned.replace("\r\n", "\n").replace('\r', "\n"));
     let mut blocks: Vec<Vec<String>> = Vec::new();
     let mut cur: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -757,5 +921,111 @@ CCLI License # 12345
             parse_song_file("Holy Holy.txt", "Holy holy holy").unwrap()[0].title,
             "Holy Holy"
         );
+    }
+
+    #[test]
+    fn quoted_multi_verse_paste_strips_quotes_and_splits_verses() {
+        let pasted = r#""Verse 1
+Amazing grace how sweet the sound,
+That saved a wretch like me;
+I once was lost, but now am found
+Was blind, but now I see.
+
+Verse 2
+T'was grace that taught my heart to fear,
+And grace my fears relieved;
+
+Verse 3
+Through many dangers, toil and snares,
+I have already come;
+
+Verse 4
+When we've been there ten thousand years
+Bright shining as the sun,
+""#;
+        let s = parse_plain_text(pasted, "");
+        assert_eq!(s.title, "");
+        assert_eq!(s.sections.len(), 4);
+        assert_eq!(
+            s.sections
+                .iter()
+                .map(|sec| (sec.key.as_str(), sec.label.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("v1", "Verse 1"),
+                ("v2", "Verse 2"),
+                ("v3", "Verse 3"),
+                ("v4", "Verse 4"),
+            ]
+        );
+        assert!(s.sections[0].lyrics.starts_with("Amazing grace"));
+        assert!(!s.sections[0].lyrics.contains("Verse 1"));
+        assert!(!s.sections[0].lyrics.contains('"'));
+        assert!(!s.sections[3].lyrics.contains('"'));
+    }
+
+    #[test]
+    fn curly_quoted_lyrics_keep_internal_apostrophes() {
+        let pasted = "“Verse 1\n'Twas grace\n\nVerse 2\n'Tis grace\n”";
+        let s = parse_plain_text(pasted, "");
+        assert_eq!(s.sections.len(), 2);
+        assert_eq!(s.sections[0].lyrics, "'Twas grace");
+        assert_eq!(s.sections[1].lyrics, "'Tis grace");
+    }
+
+    #[test]
+    fn genius_headers_strip_singer_names_boilerplate_and_markdown_links() {
+        let plain_genius = "\
+[Verse 1: Mark Hall]
+Jesus, friend of sinners
+We have strayed so far away
+
+[Pre-Chorus: Mark Hall]
+Always looking around but never looking up
+
+[Chorus: Mark Hall & Megan Garrett]
+Oh, Jesus, friend of sinners
+Break our hearts for what breaks Yours
+You might also like
+[Post-Chorus: Mark Hall, Megan Garrett, Mark Hall & Megan Garrett]
+Yeah, yeah, yeah
+
+[Verse 2: Megan Garrett]
+Jesus, friend of sinners
+The one who's writing in the sand
+
+[Chorus: Mark Hall & Megan Garrett]
+Oh, Jesus, friend of sinners
+Break our hearts for what breaks Yours
+
+[Outro: Mark Hall, Mark Hall & Megan Garrett]
+You died for sinners just like me";
+
+        let s = parse_plain_text(plain_genius, "");
+        let labels: Vec<_> = s.sections.iter().map(|sec| sec.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Verse 1", "Pre-Chorus", "Chorus", "Post-Chorus", "Verse 2", "Outro"]
+        );
+        for sec in &s.sections {
+            assert!(!sec.lyrics.contains("Mark Hall"), "leaked singer into {}", sec.label);
+            assert!(!sec.lyrics.contains("Megan Garrett"), "leaked singer into {}", sec.label);
+            assert!(!sec.lyrics.contains(']'), "leaked bracket into {}", sec.label);
+            assert!(!sec.lyrics.to_lowercase().contains("you might also like"));
+        }
+        assert!(s.sections[0].lyrics.starts_with("Jesus, friend of sinners"));
+        assert_eq!(s.sections[3].lyrics, "Yeah, yeah, yeah");
+
+        // Collapsed Genius markdown link format should also unwrap cleanly without leaking URLs or singers.
+        let md_genius = "[Verse 1: Mark Hall][Jesus, friend of sinners](https://genius.com/123)[Chorus: Mark Hall & Megan Garrett]Oh, Jesus, friend of sinners[Outro: Mark Hall]You died for sinners";
+        let md = parse_plain_text(md_genius, "");
+        assert_eq!(
+            md.sections.iter().map(|x| x.label.as_str()).collect::<Vec<_>>(),
+            ["Verse 1", "Chorus", "Outro"]
+        );
+        assert_eq!(md.sections[0].lyrics, "Jesus, friend of sinners");
+        assert!(!md.sections[0].lyrics.contains("genius.com"));
+        assert_eq!(md.sections[1].lyrics, "Oh, Jesus, friend of sinners");
+        assert_eq!(md.sections[2].lyrics, "You died for sinners");
     }
 }

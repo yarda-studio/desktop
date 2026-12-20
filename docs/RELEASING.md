@@ -34,13 +34,11 @@ With the Apple secrets set, a step after the build checks the Mac app and fails 
 - `stapler validate` finds no notarization ticket,
 - the app is missing the Apple Silicon or the Intel code.
 
-The release is already published when that step runs, so a red job there means: take the release down and fix it.
+The release stays a draft until both Mac and Windows jobs pass, so a red job here blocks publication automatically.
 
 ## First signed release
 
-Do not go straight to a real version. Run the Build workflow by hand (Actions → Build → Run workflow). A manual run makes a **draft** release, which the updater cannot see, whereas a pushed `v*` tag publishes at once. Check the job is green, download the `.dmg` from the draft on a Mac that has never run the app, and open it: there should be no "unidentified developer" warning. Then delete the draft on `yarda-studio/desktop`. Details are in [APPLE_SIGNING_SETUP.md](APPLE_SIGNING_SETUP.md#7-test-with-a-draft-build).
-
-This draft behaviour is in `build.yml` but has not run yet either.
+Do not go straight to a real version. Run the Build workflow by hand (Actions → Build → Run workflow). A manual run stays a **draft** release (which the updater cannot see), whereas a pushed `v*` tag is published by the `publish` job once both platforms finish. Check the job is green, download the `.dmg` from the draft on a Mac that has never run the app, and open it: there should be no "unidentified developer" warning. Then delete the draft on `yarda-studio/desktop`. Details are in [APPLE_SIGNING_SETUP.md](APPLE_SIGNING_SETUP.md#7-test-with-a-draft-build).
 
 Also test the update path once: install the previous signed build, publish the new one, and check the app offers and installs it.
 

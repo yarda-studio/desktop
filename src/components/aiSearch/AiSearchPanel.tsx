@@ -15,17 +15,23 @@ const EXAMPLES = [
 ];
 
 interface Props {
-  /** Loads the clicked verse into the Live Show preview and selects it. */
-  onNavigate: (ref: VerseRef) => void;
+  /** Loads the clicked verse (or verse range) into the Live Show preview and selects it. */
+  onNavigate: (ref: VerseRef & { endVerse?: number }) => void;
   /** The verse currently in the preview, so its result stays highlighted. */
   activeRef: VerseRef;
   onClose: () => void;
   /** True when rendered inside the merged Ask Scripture | Listen dock header. */
   embedded?: boolean;
+  /** Optional leading control (e.g. drag handle) in the standalone header. */
+  headerStart?: React.ReactNode;
+  /** Whether to show the close button in the standalone header. */
+  showClose?: boolean;
+  /** Optional pointer-down handler on the standalone header for drag-to-swap. */
+  onHeaderPointerDown?: (e: React.PointerEvent) => void;
 }
 
 /** Natural-language scripture search: describe a passage, click a result to preview it. */
-export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded = false }: Props) {
+export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded = false, headerStart, showClose = true, onHeaderPointerDown }: Props) {
   const { phase, query, hits, error, quota, ask, ensureReady } = useAiSearchStore();
   const accountStatus = useAccountStore((s) => s.status);
   const email = useAccountStore((s) => s.email);
@@ -61,9 +67,13 @@ export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {!embedded && (
-        <div className="shrink-0 h-[49px] flex items-center gap-2 px-3.5 py-2 border-b border-outline-variant">
-          <span className="material-symbols-outlined text-[18px] text-primary">auto_awesome</span>
-          <h2 className="flex-1 font-body-ui text-[13px] font-bold text-on-surface ">
+        <div
+          onPointerDown={onHeaderPointerDown}
+          className={`shrink-0 flex items-center gap-2 px-[var(--c-hdr-px,14px)] py-[var(--c-hdr-py,8px)] border-b border-outline-variant ${onHeaderPointerDown ? "cursor-grab" : ""}`}
+        >
+          {headerStart}
+          <span className="material-symbols-outlined text-[16px] text-primary shrink-0">auto_awesome</span>
+          <h2 className="flex-1 min-w-0 truncate font-body-ui text-[length:var(--c-hdr-text,13px)] font-bold text-on-surface">
             Ask Scripture
           </h2>
           {isSignedIn && (
@@ -76,14 +86,16 @@ export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded
               <span className="truncate">{email?.split("@")[0]}</span>
             </button>
           )}
-          <button
-            onClick={onClose}
-            className="p-1 rounded-md ghost text-on-surface-variant"
-            title="Close"
-            aria-label="Close Ask Scripture"
-          >
-            <span className="material-symbols-outlined text-[16px]">close</span>
-          </button>
+          {showClose && (
+            <button
+              onClick={onClose}
+              className="p-1 rounded-md ghost text-on-surface-variant hover:text-error hover:bg-error/10 transition-colors"
+              title="Remove Ask Scripture module"
+              aria-label="Remove Ask Scripture module"
+            >
+              <span className="material-symbols-outlined text-[15px]">close</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -115,7 +127,7 @@ export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded
                     e.preventDefault();
                     submit();
                   } else if (e.key === "Escape") {
-                    onClose();
+                    e.currentTarget.blur();
                   }
                 }}
                 placeholder="Describe what you're looking for…"
@@ -132,21 +144,28 @@ export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded
                 <span className="material-symbols-outlined text-[16px]">arrow_upward</span>
               </button>
             </div>
-            {quota ? (
-              <p
-                className={`mt-1.5 px-1 font-body-ui text-[12px] ${
-                  quota.remaining === 0 ? "text-error" : "text-on-surface-variant"
-                }`}
-              >
-                {quota.remaining} of {quota.limit} {isPooled ? "team searches" : "searches"} left{" "}
-                {quotaPeriod === "monthly" ? "this month" : "today"}
-              </p>
-            ) : (
-              <p className="mt-1.5 px-1 font-body-ui text-[12px] text-on-surface-variant flex items-center gap-1">
-                <span className="material-symbols-outlined text-[12px] text-primary">auto_awesome</span>
-                Ask Scripture · KJV
-              </p>
-            )}
+            <div className="mt-1.5 px-1 font-body-ui text-[12px] flex items-center justify-between gap-2">
+              {quota ? (
+                <p
+                  className={`min-w-0 truncate ${
+                    quota.remaining === 0 ? "text-error" : "text-on-surface-variant"
+                  }`}
+                >
+                  {quota.remaining} of {quota.limit} {isPooled ? "team searches" : "searches"} left{" "}
+                  {quotaPeriod === "monthly" ? "this month" : "today"}
+                </p>
+              ) : (
+                <p className="min-w-0 truncate text-on-surface-variant flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[12px] text-primary shrink-0">auto_awesome</span>
+                  <span className="truncate">
+                    Ask Scripture{primaryModule ? ` · ${primaryModule}` : ""}
+                  </span>
+                </p>
+              )}
+              {quota && primaryModule && (
+                <span className="text-on-surface-variant shrink-0">{primaryModule}</span>
+              )}
+            </div>
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto p-1.5">
@@ -175,8 +194,21 @@ export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded
                     key={keyOf(h)}
                     hit={h}
                     text={texts.get(keyOf(h))}
-                    selected={h.book === activeRef.book && h.chapter === activeRef.chapter && h.verse === activeRef.verse}
-                    onPick={() => onNavigate({ book: h.book, chapter: h.chapter, verse: h.verse })}
+                    selected={
+                      h.book === activeRef.book &&
+                      h.chapter === activeRef.chapter &&
+                      (h.endVerse && h.endVerse > h.verse
+                        ? activeRef.verse >= h.verse && activeRef.verse <= h.endVerse
+                        : h.verse === activeRef.verse)
+                    }
+                    onPick={() =>
+                      onNavigate({
+                        book: h.book,
+                        chapter: h.chapter,
+                        verse: h.verse,
+                        ...(h.endVerse && h.endVerse > h.verse ? { endVerse: h.endVerse } : {}),
+                      })
+                    }
                   />
                 ))}
               </ul>

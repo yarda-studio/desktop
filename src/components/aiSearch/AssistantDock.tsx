@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import type { VerseRef } from "../../store/app";
 import { useAiSearchStore } from "../../store/aiSearchStore";
-import { useAccountStore } from "../../store/accountStore";
 import { ResizeHandle, useResizable } from "../../hooks/useResizable";
 import { LiveListenPanel, useLiveListenStore, type DetectedPassage } from "../../features/liveListen";
 import ErrorBoundary from "../ErrorBoundary";
@@ -9,18 +8,22 @@ import AiSearchPanel from "./AiSearchPanel";
 import { useAssistantDock, type AssistantMode } from "./assistantDockStore";
 
 interface Props {
-  onNavigate: (ref: VerseRef) => void;
+  onNavigate: (ref: VerseRef & { endVerse?: number }) => void;
   activeRef: VerseRef;
   onPreviewListen: (item: DetectedPassage) => void;
   onGoLiveListen: (item: DetectedPassage) => void;
   onUndoLive?: () => void;
   canUndoLive?: boolean;
   onOpenStrongsNumber?: (strongsNum: string) => void;
+  /** When true, renders directly inside a 6-slot console module card without its own ResizeHandle or outer panel. */
+  slotMode?: boolean;
+  headerStart?: React.ReactNode;
+  headerEnd?: React.ReactNode;
+  onHeaderPointerDown?: (e: React.PointerEvent) => void;
 }
 
 /**
- * Permanent, resizable side module merging "Ask Scripture" and "Listen" beside
- * the verse pane (styled identically to the Plan | Schedule switcher).
+ * Merged module combining "Ask Scripture" and "Listen" with a segmented switcher.
  */
 export default function AssistantDock({
   onNavigate,
@@ -30,13 +33,13 @@ export default function AssistantDock({
   onUndoLive,
   canUndoLive,
   onOpenStrongsNumber,
+  slotMode = false,
+  headerStart,
+  headerEnd,
+  onHeaderPointerDown,
 }: Props) {
   const mode = useAssistantDock((s) => s.mode);
   const setMode = useAssistantDock((s) => s.setMode);
-
-  const accountStatus = useAccountStore((s) => s.status);
-  const email = useAccountStore((s) => s.email);
-  const openAccountModal = useAccountStore((s) => s.openModal);
 
   const listening = useLiveListenStore((s) => s.listening);
   const paused = useLiveListenStore((s) => s.paused);
@@ -51,8 +54,9 @@ export default function AssistantDock({
     max: () => Math.max(260, Math.round(window.innerWidth * 0.52)),
   });
 
-  // Ctrl/Cmd+Shift+K switches between Ask Scripture and Listen.
+  // Ctrl/Cmd+Shift+K switches between Ask Scripture and Listen (handled by LiveShowRunner when slotMode is active).
   useEffect(() => {
+    if (slotMode) return;
     function onKeyDown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === "KeyK") {
         e.preventDefault();
@@ -61,7 +65,7 @@ export default function AssistantDock({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [slotMode]);
 
   const tab = (id: AssistantMode, label: string, icon: string) => {
     const on = mode === id;
@@ -96,6 +100,68 @@ export default function AssistantDock({
     );
   };
 
+  const body = (
+    <>
+      <div
+        onPointerDown={onHeaderPointerDown}
+        className={`shrink-0 flex items-center gap-1.5 px-[var(--c-plan-px,12px)] pt-[var(--c-plan-pt,10px)] pb-2 border-b border-outline-variant/60 font-body-ui text-[12px] ${onHeaderPointerDown ? "cursor-grab" : ""}`}
+      >
+        {headerStart}
+        <div className="seg min-w-0 flex-1">
+          <div
+            role="tablist"
+            aria-label="Ask Scripture or Listen"
+            className="seg-tabs relative w-full items-center gap-0.5 rounded-lg bg-surface-container p-0.5"
+          >
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-0.5 left-0.5 top-0.5 w-[calc(50%-3px)] rounded-md bg-surface shadow-sm transition-transform duration-[340ms] ease-[cubic-bezier(0.4,0.05,0.15,1)] motion-reduce:transition-none"
+              style={{ transform: mode === "ask" ? "translateX(0)" : "translateX(calc(100% + 2px))" }}
+            />
+            {tab("ask", "Ask Scripture", "auto_awesome")}
+            {tab("listen", "Listen", "mic")}
+          </div>
+        </div>
+        {headerEnd}
+      </div>
+
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {mode === "ask" ? (
+          <ErrorBoundary compact label="Ask Scripture">
+            <AiSearchPanel
+              embedded
+              onNavigate={onNavigate}
+              activeRef={activeRef}
+              onClose={() => {}}
+            />
+          </ErrorBoundary>
+        ) : (
+          <ErrorBoundary compact label="Live Listen">
+            <LiveListenPanel
+              embedded
+              onPreview={onPreviewListen}
+              onGoLive={onGoLiveListen}
+              onUndoLive={onUndoLive}
+              canUndoLive={canUndoLive}
+              onOpenStrongsNumber={onOpenStrongsNumber}
+              onAskStrongsTerm={(question) => {
+                void useAiSearchStore.getState().ask(question);
+              }}
+            />
+          </ErrorBoundary>
+        )}
+      </div>
+    </>
+  );
+
+  if (slotMode) {
+    return (
+      <div data-tour="ai-panel" className="flex flex-1 min-h-0 flex-col overflow-hidden">
+        {body}
+      </div>
+    );
+  }
+
   return (
     <>
       <div className="flex shrink-0">
@@ -113,63 +179,7 @@ export default function AssistantDock({
         style={{ "--assistant-w": `${width.size}px` } as React.CSSProperties}
         className="flex w-[clamp(210px,var(--assistant-w),55%)] shrink-0 h-full min-h-0 flex-col overflow-hidden panel rounded-[var(--c-radius,16px)]"
       >
-        {/* Segmented header matching Plan | Schedule (permanent, non-closeable) */}
-        <div className="shrink-0 flex items-center gap-1.5 px-[var(--c-plan-px,12px)] pt-[var(--c-plan-pt,10px)] pb-2 border-b border-outline-variant/60 font-body-ui text-[12px]">
-          <div className="seg min-w-0 flex-1">
-            <div
-              role="tablist"
-              aria-label="Ask Scripture or Listen"
-              className="seg-tabs relative w-full items-center gap-0.5 rounded-lg bg-surface-container p-0.5"
-            >
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute bottom-0.5 left-0.5 top-0.5 w-[calc(50%-3px)] rounded-md bg-surface shadow-sm transition-transform duration-[340ms] ease-[cubic-bezier(0.4,0.05,0.15,1)] motion-reduce:transition-none"
-                style={{ transform: mode === "ask" ? "translateX(0)" : "translateX(calc(100% + 2px))" }}
-              />
-              {tab("ask", "Ask Scripture", "auto_awesome")}
-              {tab("listen", "Listen", "mic")}
-            </div>
-          </div>
-
-          {mode === "ask" && accountStatus === "signedIn" && (
-            <button
-              type="button"
-              onClick={openAccountModal}
-              className="hidden sm:flex items-center gap-1 px-2 py-0.5 min-h-6 rounded-full text-[11.5px] font-body-ui ctl text-on-surface-variant max-w-[110px] truncate shrink-0"
-              title={`Signed in as ${email}. Click to view account.`}
-            >
-              <span className="material-symbols-outlined text-[13px] shrink-0">account_circle</span>
-              <span className="truncate">{email?.split("@")[0]}</span>
-            </button>
-          )}
-        </div>
-
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {mode === "ask" ? (
-            <ErrorBoundary compact label="Ask Scripture">
-              <AiSearchPanel
-                embedded
-                onNavigate={onNavigate}
-                activeRef={activeRef}
-                onClose={() => {}}
-              />
-            </ErrorBoundary>
-          ) : (
-            <ErrorBoundary compact label="Live Listen">
-              <LiveListenPanel
-                embedded
-                onPreview={onPreviewListen}
-                onGoLive={onGoLiveListen}
-                onUndoLive={onUndoLive}
-                canUndoLive={canUndoLive}
-                onOpenStrongsNumber={onOpenStrongsNumber}
-                onAskStrongsTerm={(question) => {
-                  void useAiSearchStore.getState().ask(question);
-                }}
-              />
-            </ErrorBoundary>
-          )}
-        </div>
+        {body}
       </aside>
     </>
   );

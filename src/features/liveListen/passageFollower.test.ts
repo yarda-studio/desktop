@@ -40,3 +40,16 @@ test("steps forward through split-verse parts", () => {
   );
   assert.equal(nextPart, 1);
 });
+
+test("resumes follow-along after commentary pauses and jumps back to earlier verses", () => {
+  const withComment =
+    "Church, think about what peace that brings into your week when everything is shaking. He restoreth my soul he leadeth me in the paths of righteousness";
+  const resumed = matchFollowAlongVerse(withComment, PSALM_23, 2);
+  assert.ok(resumed);
+  assert.equal(resumed.verse, 3);
+
+  // Jump from verse 4 back to verse 1 outside the tight -2..+6 window
+  const backToOne = matchFollowAlongVerse("The Lord is my shepherd I shall not want.", PSALM_23, 4);
+  assert.ok(backToOne);
+  assert.equal(backToOne.verse, 1);
+});

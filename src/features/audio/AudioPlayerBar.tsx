@@ -1,3 +1,4 @@
+import ErrorBoundary from "../../components/ErrorBoundary";
 import SegmentedControl from "../../components/SegmentedControl";
 import { useAppStore } from "../../store/app";
 import { useAudioStore, type AudioDeliveryMode, type AudioStyle } from "./audioStore";
@@ -33,10 +34,9 @@ const DELIVERY_MODE_OPTIONS = [
   },
 ];
 
-export default function AudioPlayerBar() {
+function AudioPlayerBarInner() {
   const { currentRef, setCurrentRef, primaryModule } = useAppStore();
   const {
-    playerOpen,
     style,
     deliveryMode,
     playbackRate,
@@ -62,10 +62,10 @@ export default function AudioPlayerBar() {
     cyclePlaybackRate,
     setAutoAdvance,
     setFollowVerse,
+    clearError,
+    retryError,
     closePlayer,
   } = useAudioStore();
-
-  if (!playerOpen) return null;
 
   const targetBook = activeRef?.book ?? currentRef.book;
   const targetChapter = activeRef?.chapter ?? currentRef.chapter;
@@ -292,17 +292,76 @@ export default function AudioPlayerBar() {
       </div>
 
       {error && (
-        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-error-container text-on-error-container text-[12px] font-body-ui">
-          <span className="truncate">{error}</span>
-          <button
-            type="button"
-            onClick={() => playChapter(targetBook, targetChapter, playingVerse ?? 1)}
-            className="font-semibold underline shrink-0"
-          >
-            Retry
-          </button>
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-error-container text-on-error-container text-[12px] font-body-ui"
+        >
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <span className="material-symbols-outlined text-[15px] shrink-0">error_outline</span>
+            <span className="leading-snug">{error}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => retryError(targetBook, targetChapter)}
+              className="font-semibold underline hover:opacity-80"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={clearError}
+              aria-label="Dismiss audio error"
+              title="Dismiss"
+              className="w-5 h-5 rounded hover:bg-on-error-container/10 flex items-center justify-center"
+            >
+              <span className="material-symbols-outlined text-[14px]">close</span>
+            </button>
+          </div>
         </div>
       )}
     </div>
+  );
+}
+
+export default function AudioPlayerBar() {
+  const playerOpen = useAudioStore((s) => s.playerOpen);
+  const closePlayer = useAudioStore((s) => s.closePlayer);
+
+  if (!playerOpen) return null;
+
+  return (
+    <ErrorBoundary
+      fallback={(reset) => (
+        <div
+          role="alert"
+          className="mx-3 md:mx-content-margin mb-3 px-3 py-2.5 rounded-2xl glass border border-outline-variant/60 shadow-lg flex items-center justify-between gap-3 shrink-0 z-20"
+        >
+          <div className="flex items-center gap-2 min-w-0 text-[12px] font-body-ui text-on-error-container">
+            <span className="material-symbols-outlined text-[16px] text-error shrink-0">error_outline</span>
+            <span className="leading-snug">Audio player couldn&apos;t be displayed right now.</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 text-[12px] font-body-ui">
+            <button
+              type="button"
+              onClick={reset}
+              className="px-2.5 py-1 rounded-lg ctl font-semibold text-primary hover:opacity-80"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={closePlayer}
+              aria-label="Close audio player"
+              className="w-7 h-7 rounded-lg ghost text-secondary hover:text-on-surface flex items-center justify-center"
+            >
+              <span className="material-symbols-outlined text-[17px]">close</span>
+            </button>
+          </div>
+        </div>
+      )}
+    >
+      <AudioPlayerBarInner />
+    </ErrorBoundary>
   );
 }

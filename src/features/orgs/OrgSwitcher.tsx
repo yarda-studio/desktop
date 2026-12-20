@@ -4,11 +4,14 @@ import { useOrgStore } from "./orgStore.ts";
 
 export default function OrgSwitcher() {
   const orgs = useEntitlementStore((s) => s.entitlements.orgs);
+  const plan = useEntitlementStore((s) => s.plan);
+  const openPricing = useEntitlementStore((s) => s.openPricing);
   const currentOrgId = useOrgStore((s) => s.currentOrgId);
   const setCurrentOrgId = useOrgStore((s) => s.setCurrentOrgId);
   const setSettingsOpen = useOrgStore((s) => s.setSettingsOpen);
   const setAcceptInviteOpen = useOrgStore((s) => s.setAcceptInviteOpen);
   const createOrg = useOrgStore((s) => s.createOrg);
+  const canCreateTeam = plan === "team";
 
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -125,44 +128,57 @@ export default function OrgSwitcher() {
             Join team with code
           </button>
 
-          {creating ? (
-            <form onSubmit={handleCreateOrg} className="p-2 space-y-2 border-t border-outline-variant">
-              <input
-                autoFocus
-                type="text"
-                placeholder="Team name"
-                value={newOrgName}
-                onChange={(e) => setNewOrgName(e.target.value)}
-                className="w-full field px-2 py-1 text-[12px] rounded-md"
-              />
-              {createErr && <p className="text-[11px] text-error font-body-ui">{createErr}</p>}
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="submit"
-                  disabled={!newOrgName.trim()}
-                  className="btn-primary rounded-md px-2.5 py-1 text-[11px] font-medium"
-                >
-                  Create
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCreating(false);
-                    setCreateErr(null);
-                  }}
-                  className="ghost rounded-md px-2 py-1 text-[11px]"
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
+          {canCreateTeam ? (
+            creating ? (
+              <form onSubmit={handleCreateOrg} className="p-2 space-y-2 border-t border-outline-variant">
+                <input
+                  autoFocus
+                  type="text"
+                  placeholder="Team name"
+                  value={newOrgName}
+                  onChange={(e) => setNewOrgName(e.target.value)}
+                  className="w-full field px-2 py-1 text-[12px] rounded-md"
+                />
+                {createErr && <p className="text-[11px] text-error font-body-ui">{createErr}</p>}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="submit"
+                    disabled={!newOrgName.trim()}
+                    className="btn-primary rounded-md px-2.5 py-1 text-[11px] font-medium"
+                  >
+                    Create
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreating(false);
+                      setCreateErr(null);
+                    }}
+                    className="ghost rounded-md px-2 py-1 text-[11px]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <button
+                onClick={() => setCreating(true)}
+                className="w-full text-left px-2 py-1.5 rounded-lg text-[12px] font-body-ui text-primary hover:bg-primary/5 flex items-center gap-2 font-semibold"
+              >
+                <span className="material-symbols-outlined text-[16px]">add_circle</span>
+                Create new team
+              </button>
+            )
           ) : (
             <button
-              onClick={() => setCreating(true)}
+              onClick={() => {
+                setOpen(false);
+                openPricing();
+              }}
               className="w-full text-left px-2 py-1.5 rounded-lg text-[12px] font-body-ui text-primary hover:bg-primary/5 flex items-center gap-2 font-semibold"
             >
-              <span className="material-symbols-outlined text-[16px]">add_circle</span>
-              Create new team
+              <span className="material-symbols-outlined text-[16px]">workspace_premium</span>
+              Upgrade to Team to create
             </button>
           )}
         </div>

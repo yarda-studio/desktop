@@ -1,35 +1,71 @@
 import { forPlatform } from "../../lib/platform";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Song, SongSection } from "./api";
-import { IconBtn } from "./fields";
-import { cloneSection, newSection, SECTION_KINDS, sectionColor } from "./sections";
+import { songsApi, type Song, type SongSection } from "./api";
+import { mergePastedSections, shouldAutoSplitPaste, stripOuterQuotes } from "./pasteParser";
+import {
+  cloneSection,
+  newSection,
+  SECTION_KINDS,
+  sectionColor,
+  sectionKind,
+  splitBlocks,
+  splitSlideInSection,
+  splitTextToNewSection,
+} from "./sections";
+import { chunkLines } from "./slides";
 
-/** Section blocks, each a coloured label bar over its editable lyrics. */
-export default function WordsPane({ song, onChange, onFocusSection }: {
+const QUICK_KINDS = SECTION_KINDS.slice(0, 4); // Verse, Chorus, Pre-Chorus, Bridge
+const MORE_KINDS = SECTION_KINDS.slice(4); // Tag, Intro, Outro
+
+const blockId = (key: string, blockIndex: number) => `${key}::${blockIndex}`;
+
+/**
+ * Section cards with joined intra-section slides (separated by blank lines)
+ * and 1-click section creation.
+ */
+export default function WordsPane({ song, onChange, onFocusSection, maxLines = 4, onPasteTab }: {
   song: Song;
-  onChange: (patch: Partial<Song>) => void;
-  onFocusSection: (key: string) => void;
+  onChange: (patch: Partial<Song>, undoKey?: string | null) => void;
+  onFocusSection: (key: string, blockIndex?: number) => void;
+  maxLines?: number;
+  onPasteTab?: () => void;
 }) {
   const sections = song.sections;
   const [menu, setMenu] = useState(false);
+  const [sectionMenu, setSectionMenu] = useState<string | null>(null);
   const areas = useRef(new Map<string, HTMLTextAreaElement>());
-  // A section to move the caret into once it has rendered (after a split or auto-create).
-  const pendingFocus = useRef<string | null>(null);
+  const pendingFocus = useRef<{ id: string; offset: number } | null>(null);
   const menuWrap = useRef<HTMLDivElement>(null);
+  const sectionMenuWrap = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!menu) return;
-    const close = (e: MouseEvent) => { if (!menuWrap.current?.contains(e.target as Node)) setMenu(false); };
-    window.addEventListener("mousedown", close);
-    return () => window.removeEventListener("mousedown", close);
-  }, [menu]);
+    if (!menu && !sectionMenu) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (menu && !menuWrap.current?.contains(target)) setMenu(false);
+      if (sectionMenu && !sectionMenuWrap.current?.contains(target)) setSectionMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenu(false);
+        setSectionMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menu, sectionMenu]);
 
-  // Keep the play order pointing only at sections that still exist.
-  function setSections(next: SongSection[], arrangement = song.arrangement) {
+  function setSections(next: SongSection[], arrangement = song.arrangement, undoKey: string | null = null) {
     const keys = new Set(next.map((s) => s.key));
-    onChange({ sections: next, arrangement: arrangement.filter((k) => keys.has(k)) });
+    onChange({ sections: next, arrangement: arrangement.filter((k) => keys.has(k)) }, undoKey);
   }
-  const patch = (i: number, p: Partial<SongSection>) => setSections(sections.map((s, j) => (j === i ? { ...s, ...p } : s)));
+  const patch = (i: number, p: Partial<SongSection>, undoKey: string | null = null) =>
+    setSections(sections.map((s, j) => (j === i ? { ...s, ...p } : s)), song.arrangement, undoKey);
+
   function move(i: number, dir: -1 | 1) {
     const j = i + dir;
     if (j < 0 || j >= sections.length) return;
@@ -37,103 +73,457 @@ export default function WordsPane({ song, onChange, onFocusSection }: {
     [next[i], next[j]] = [next[j], next[i]];
     setSections(next);
   }
+
   useLayoutEffect(() => {
-    const key = pendingFocus.current;
-    if (!key) return;
+    const target = pendingFocus.current;
+    if (!target) return;
     pendingFocus.current = null;
-    const el = areas.current.get(key);
-    el?.focus();
-    el?.setSelectionRange(0, 0);
+    const el = areas.current.get(target.id);
+    if (!el) return;
+    el.focus();
+    const pos = target.offset < 0 ? el.value.length : Math.min(target.offset, el.value.length);
+    el.setSelectionRange(pos, pos);
   }, [sections]);
 
   const verse = SECTION_KINDS[0];
 
-  /** Down arrow with the caret already at the very end of the last section starts a new one. */
-  function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>, i: number) {
-    const el = e.currentTarget;
-    const collapsed = el.selectionStart === el.selectionEnd;
-    if (e.key === "ArrowDown" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey
-        && collapsed && el.selectionStart === el.value.length
-        && i === sections.length - 1 && el.value.trim() !== "") {
-      e.preventDefault();
-      const sec = newSection(verse, sections);
-      pendingFocus.current = sec.key;
-      add(sec);
-      return;
-    }
-    // Cmd/Ctrl+Enter breaks the text at the caret into a new section.
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      const before = el.value.slice(0, el.selectionStart).replace(/\s+$/, "");
-      const after = el.value.slice(el.selectionEnd).replace(/^\s+/, "");
-      const sec = { ...newSection(verse, sections), lyrics: after };
-      const next = sections.map((s, j) => (j === i ? { ...s, lyrics: before } : s));
-      next.splice(i + 1, 0, sec);
-      // Keep a custom play order in step: the new section follows the one it was split from.
-      const at = song.arrangement.indexOf(sections[i].key);
-      const arrangement = at >= 0
-        ? [...song.arrangement.slice(0, at + 1), sec.key, ...song.arrangement.slice(at + 1)]
-        : song.arrangement;
-      pendingFocus.current = sec.key;
-      setSections(next, arrangement);
-    }
-  }
-
   function add(sec: SongSection) {
-    // With a custom play order, a new section joins its end.
+    pendingFocus.current = { id: blockId(sec.key, 0), offset: 0 };
     setSections([...sections, sec], song.arrangement.length ? [...song.arrangement, sec.key] : song.arrangement);
     setMenu(false);
   }
 
+  function updateBlock(sectionIndex: number, blockIndex: number, rawValue: string) {
+    const sec = sections[sectionIndex];
+    const blocks = splitBlocks(sec.lyrics);
+    const prev = blocks[blockIndex] ?? "";
+    const normalized = rawValue.replace(/\r\n?/g, "\n");
+    let undoKey: string | null = null;
+    if (/\n[ \t]*\n/.test(normalized)) {
+      const parts = normalized.split(/\n[ \t]*\n/);
+      blocks.splice(blockIndex, 1, ...parts);
+      pendingFocus.current = { id: blockId(sec.key, blockIndex + 1), offset: 0 };
+    } else {
+      blocks[blockIndex] = normalized;
+      if (normalized.length - prev.length === 1) undoKey = `ins:${sec.key}:${blockIndex}`;
+      else if (prev.length - normalized.length === 1) undoKey = `del:${sec.key}:${blockIndex}`;
+    }
+    patch(sectionIndex, { lyrics: blocks.join("\n\n") }, undoKey);
+  }
+
+  function addSlide(sectionIndex: number) {
+    const sec = sections[sectionIndex];
+    const blocks = splitBlocks(sec.lyrics);
+    const nextIndex = blocks.length;
+    blocks.push("");
+    pendingFocus.current = { id: blockId(sec.key, nextIndex), offset: 0 };
+    patch(sectionIndex, { lyrics: blocks.join("\n\n") });
+    onFocusSection(sec.key, nextIndex);
+  }
+
+  function removeSlide(sectionIndex: number, blockIndex: number) {
+    const sec = sections[sectionIndex];
+    const blocks = splitBlocks(sec.lyrics);
+    if (blocks.length <= 1) return;
+    blocks.splice(blockIndex, 1);
+    const focusIdx = Math.max(0, blockIndex - 1);
+    pendingFocus.current = { id: blockId(sec.key, focusIdx), offset: -1 };
+    patch(sectionIndex, { lyrics: blocks.join("\n\n") });
+    onFocusSection(sec.key, focusIdx);
+  }
+
+  function joinWithAbove(sectionIndex: number) {
+    if (sectionIndex <= 0) return;
+    const prev = sections[sectionIndex - 1];
+    const curr = sections[sectionIndex];
+    const prevBlocks = splitBlocks(prev.lyrics);
+    const currBlocks = splitBlocks(curr.lyrics);
+    // Drop a lone trailing empty block on prev if curr actually has text, or keep it cleanly
+    const cleanedPrev = prevBlocks.length === 1 && prevBlocks[0].trim() === "" ? [] : prevBlocks;
+    const combined = [...cleanedPrev, ...currBlocks];
+    const focusBlock = Math.max(0, cleanedPrev.length);
+    const next = sections
+      .map((s, j) => (j === sectionIndex - 1 ? { ...s, lyrics: combined.join("\n\n") } : s))
+      .filter((_, j) => j !== sectionIndex);
+    pendingFocus.current = { id: blockId(prev.key, focusBlock), offset: 0 };
+    setSections(next);
+    onFocusSection(prev.key, focusBlock);
+  }
+
+  function onBlockKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>, i: number, bi: number) {
+    const el = e.currentTarget;
+    const sec = sections[i];
+    const blocks = splitBlocks(sec.lyrics);
+    const collapsed = el.selectionStart === el.selectionEnd;
+
+    // Cmd/Ctrl+Shift+Enter moves text after the cursor into a new verse right below
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && e.shiftKey) {
+      e.preventDefault();
+      const { currentLyrics, nextLyrics } = splitTextToNewSection(
+        sec.lyrics,
+        bi,
+        el.selectionStart,
+        el.selectionEnd,
+      );
+      const newSec = { ...newSection(verse, sections), lyrics: nextLyrics };
+      const nextSections = sections.map((s, j) => (j === i ? { ...s, lyrics: currentLyrics } : s));
+      nextSections.splice(i + 1, 0, newSec);
+      const at = song.arrangement.indexOf(sec.key);
+      const nextArrangement = at >= 0
+        ? [...song.arrangement.slice(0, at + 1), newSec.key, ...song.arrangement.slice(at + 1)]
+        : song.arrangement;
+      pendingFocus.current = { id: blockId(newSec.key, 0), offset: 0 };
+      setSections(nextSections, nextArrangement);
+      onFocusSection(newSec.key, 0);
+      return;
+    }
+
+    // Cmd/Ctrl+Enter splits the text after the cursor into a new slide inside the SAME verse/section
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      const nextLyrics = splitSlideInSection(sec.lyrics, bi, el.selectionStart, el.selectionEnd);
+      pendingFocus.current = { id: blockId(sec.key, bi + 1), offset: 0 };
+      patch(i, { lyrics: nextLyrics });
+      onFocusSection(sec.key, bi + 1);
+      return;
+    }
+
+    // Backspace at the very start of slide 2+ merges it back into the previous slide of the same section
+    if (e.key === "Backspace" && collapsed && el.selectionStart === 0 && bi > 0 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      const prev = blocks[bi - 1];
+      const curr = blocks[bi];
+      if (curr === "") {
+        blocks.splice(bi, 1);
+        pendingFocus.current = { id: blockId(sec.key, bi - 1), offset: prev.length };
+      } else {
+        const sep = prev ? "\n" : "";
+        const merged = `${prev}${sep}${curr}`;
+        const cursor = prev.length + sep.length;
+        blocks.splice(bi - 1, 2, merged);
+        pendingFocus.current = { id: blockId(sec.key, bi - 1), offset: cursor };
+      }
+      patch(i, { lyrics: blocks.join("\n\n") });
+      onFocusSection(sec.key, bi - 1);
+      return;
+    }
+
+    // ArrowUp / ArrowDown seamlessly move between joined slides in the same section
+    if (e.key === "ArrowUp" && collapsed && el.selectionStart === 0 && bi > 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      const prevEl = areas.current.get(blockId(sec.key, bi - 1));
+      if (prevEl) {
+        prevEl.focus();
+        prevEl.setSelectionRange(prevEl.value.length, prevEl.value.length);
+      }
+      return;
+    }
+
+    if (e.key === "ArrowDown" && collapsed && el.selectionStart === el.value.length && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (bi < blocks.length - 1) {
+        e.preventDefault();
+        const nextEl = areas.current.get(blockId(sec.key, bi + 1));
+        if (nextEl) {
+          nextEl.focus();
+          nextEl.setSelectionRange(0, 0);
+        }
+        return;
+      }
+      if (i === sections.length - 1 && el.value.trim() !== "") {
+        e.preventDefault();
+        add(newSection(verse, sections));
+      }
+    }
+  }
+
+  async function onPaste(e: React.ClipboardEvent<HTMLTextAreaElement>, i: number, bi: number) {
+    const raw = e.clipboardData?.getData("text/plain") ?? "";
+    if (!raw) return;
+    const el = e.currentTarget;
+    const allSelected = el.selectionStart === 0 && el.selectionEnd === el.value.length;
+    const curSection = sections[i];
+    if (!curSection || bi !== 0 || !shouldAutoSplitPaste(raw, curSection.lyrics, allSelected)) return;
+
+    e.preventDefault();
+    const cleaned = stripOuterQuotes(raw);
+    try {
+      const [parsed] = await songsApi.parseImport("", cleaned);
+      if (!parsed || parsed.sections.length === 0) return;
+
+      const merged = mergePastedSections(
+        sections,
+        i,
+        parsed.sections,
+        song.arrangement,
+        parsed.arrangement,
+      );
+      onChange({
+        title: song.title.trim() ? song.title : parsed.title,
+        author: song.author || parsed.author,
+        copyright: song.copyright || parsed.copyright,
+        ccli_number: song.ccli_number || parsed.ccli_number,
+        sections: merged.sections,
+        arrangement: merged.arrangement,
+      });
+    } catch {
+      const before = el.value.slice(0, el.selectionStart);
+      const after = el.value.slice(el.selectionEnd);
+      updateBlock(i, bi, `${before}${cleaned}${after}`);
+    }
+  }
+
   return (
     <div className="flex flex-col min-h-0 flex-1">
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
         {sections.length === 0 && (
-          <p className="px-1 py-2 text-[12px] font-body-ui text-on-surface-variant leading-relaxed">
-            No lyrics yet. Use “Paste lyrics” above to split a whole song into sections automatically, or add a section below.
-          </p>
-        )}
-        {sections.map((s, i) => (
-          <div key={s.key} className="group rounded-lg overflow-hidden border border-outline-variant bg-surface-container-lowest/60">
-            <div className="flex items-center gap-1 pl-3 pr-1 py-1 text-white" style={{ background: sectionColor(s.label) }}>
-              <input
-                value={s.label}
-                onChange={(e) => patch(i, { label: e.target.value })}
-                aria-label="Section name"
-                className="flex-1 min-w-0 bg-transparent outline-none font-body-ui text-[13px] font-semibold"
-              />
-              <span className="flex opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity text-white [&_button]:!text-white">
-                <IconBtn icon="arrow_upward" title="Move up" disabled={i === 0} onClick={() => move(i, -1)} />
-                <IconBtn icon="arrow_downward" title="Move down" disabled={i === sections.length - 1} onClick={() => move(i, 1)} />
-                <IconBtn icon="content_copy" title="Duplicate section" onClick={() => setSections([...sections.slice(0, i + 1), cloneSection(s, sections), ...sections.slice(i + 1)])} />
-                <IconBtn icon="close" title="Remove section" onClick={() => setSections(sections.filter((_, j) => j !== i))} />
-              </span>
+          <div className="rounded-2xl border border-dashed border-outline-variant bg-surface-container-lowest/60 p-6 text-center space-y-2.5">
+            <span className="material-symbols-outlined text-[28px] text-primary/70">music_note</span>
+            <p className="font-body-ui text-[13px] font-semibold text-on-surface">No lyric sections yet</p>
+            <p className="font-body-ui text-[12px] text-on-surface-variant max-w-sm mx-auto leading-relaxed">
+              Add a section below to start typing, or paste an entire song and split it automatically.
+            </p>
+            <div className="flex flex-wrap justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => add(newSection(verse, sections))}
+                className="btn-primary rounded-lg px-3 py-1.5 text-[12px] font-body-ui font-semibold"
+              >
+                + Verse 1
+              </button>
+              {onPasteTab && (
+                <button
+                  type="button"
+                  onClick={onPasteTab}
+                  className="ctl rounded-lg px-3 py-1.5 text-[12px] font-body-ui font-semibold text-on-surface"
+                >
+                  Paste full song
+                </button>
+              )}
             </div>
-            <textarea
-              value={s.lyrics}
-              onChange={(e) => patch(i, { lyrics: e.target.value })}
-              ref={(el) => { if (el) areas.current.set(s.key, el); else areas.current.delete(s.key); }}
-              onKeyDown={(e) => onKeyDown(e, i)}
-              onFocus={() => onFocusSection(s.key)}
-              rows={Math.max(3, s.lyrics.split("\n").length + 1)}
-              placeholder={`One line per line. A blank line starts a new slide. ${forPlatform("Ctrl+Enter")} splits into a new section.`}
-              className="w-full resize-none bg-transparent outline-none px-3 py-2 font-body-ui text-[14px] leading-snug text-on-surface"
-            />
           </div>
-        ))}
+        )}
+
+        {sections.map((s, i) => {
+          const color = sectionColor(s.label);
+          const blocks = splitBlocks(s.lyrics);
+          const prevSec = i > 0 ? sections[i - 1] : null;
+          const canJoinAbove = !!prevSec && sectionKind(prevSec.label) === sectionKind(s.label) && sectionKind(s.label) !== "other";
+
+          return (
+            <div
+              key={s.key}
+              className="group rounded-xl border border-outline-variant/80 bg-surface-container-lowest/85 focus-within:border-primary/50 transition-colors"
+              style={{ borderLeftWidth: "4px", borderLeftColor: color }}
+            >
+              {/* Section header — clean label + single actions menu */}
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-t-[10px] border-b border-outline-variant/50 bg-surface-container-low/55">
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ background: color }} />
+                <input
+                  value={s.label}
+                  onChange={(e) => patch(i, { label: e.target.value }, `label:${s.key}`)}
+                  onFocus={() => onFocusSection(s.key, 0)}
+                  aria-label="Section name"
+                  className="flex-1 min-w-[70px] bg-transparent outline-none font-body-ui text-[13px] font-semibold text-on-surface"
+                />
+                {blocks.length > 1 && (
+                  <span className="font-body-ui text-[11px] font-medium text-on-surface-variant shrink-0">
+                    {blocks.length} slides
+                  </span>
+                )}
+                <div
+                  ref={sectionMenu === s.key ? sectionMenuWrap : undefined}
+                  className="relative shrink-0"
+                >
+                  <button
+                    type="button"
+                    aria-label={`${s.label || "Section"} actions`}
+                    aria-haspopup="menu"
+                    aria-expanded={sectionMenu === s.key}
+                    title="Section actions"
+                    onClick={() => setSectionMenu((cur) => (cur === s.key ? null : s.key))}
+                    className={`p-1 rounded-md text-secondary hover:bg-surface-container transition-all ${
+                      sectionMenu === s.key
+                        ? "bg-surface-container opacity-100"
+                        : "opacity-65 group-hover:opacity-100 group-focus-within:opacity-100"
+                    }`}
+                  >
+                    <span className="material-symbols-outlined !text-[18px]">more_horiz</span>
+                  </button>
+                  {sectionMenu === s.key && (
+                    <div
+                      role="menu"
+                      className="motion-pop absolute right-0 top-full mt-1 w-44 glass glass-strong rounded-xl border border-outline-variant/80 shadow-xl py-1 z-30"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={i === 0}
+                        onClick={() => { move(i, -1); setSectionMenu(null); }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left font-body-ui text-[12.5px] text-on-surface hover:bg-surface-container-low disabled:opacity-35 disabled:pointer-events-none"
+                      >
+                        <span className="material-symbols-outlined !text-[16px]">arrow_upward</span>
+                        <span>Move up</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={i === sections.length - 1}
+                        onClick={() => { move(i, 1); setSectionMenu(null); }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left font-body-ui text-[12.5px] text-on-surface hover:bg-surface-container-low disabled:opacity-35 disabled:pointer-events-none"
+                      >
+                        <span className="material-symbols-outlined !text-[16px]">arrow_downward</span>
+                        <span>Move down</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSections([...sections.slice(0, i + 1), cloneSection(s, sections), ...sections.slice(i + 1)]);
+                          setSectionMenu(null);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left font-body-ui text-[12.5px] text-on-surface hover:bg-surface-container-low"
+                      >
+                        <span className="material-symbols-outlined !text-[16px]">content_copy</span>
+                        <span>Duplicate</span>
+                      </button>
+                      <div className="my-1 border-t border-outline-variant/50" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSections(sections.filter((_, j) => j !== i));
+                          setSectionMenu(null);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left font-body-ui text-[12.5px] text-error hover:bg-error/10"
+                      >
+                        <span className="material-symbols-outlined !text-[16px]">delete</span>
+                        <span>Remove section</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Joined slides inside this section */}
+              <div>
+                {blocks.map((block, bi) => {
+                  const nonEmptyLines = block.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
+                  const autoChunks = nonEmptyLines.length > maxLines ? chunkLines(nonEmptyLines, maxLines).length : 0;
+                  const id = blockId(s.key, bi);
+
+                  return (
+                    <div key={bi} className={bi > 0 ? "border-t border-dashed border-outline-variant/75" : ""}>
+                      {blocks.length > 1 && (
+                        <div className="flex items-center justify-between gap-2 px-3.5 pt-2 pb-0.5">
+                          <span className="font-body-ui text-[11px] font-semibold text-on-surface-variant">
+                            Slide {bi + 1} of {blocks.length}
+                            {autoChunks > 1 && (
+                              <span className="font-normal text-on-surface-variant/75"> · auto-splits into {autoChunks}</span>
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeSlide(i, bi)}
+                            title={`Remove slide ${bi + 1}`}
+                            aria-label={`Remove slide ${bi + 1}`}
+                            className="p-0.5 rounded text-on-surface-variant/65 hover:text-error hover:bg-surface-container transition-colors"
+                          >
+                            <span className="material-symbols-outlined !text-[14px]">close</span>
+                          </button>
+                        </div>
+                      )}
+                      <textarea
+                        value={block}
+                        onChange={(e) => updateBlock(i, bi, e.target.value)}
+                        onPaste={(e) => void onPaste(e, i, bi)}
+                        ref={(el) => {
+                          if (el) areas.current.set(id, el);
+                          else areas.current.delete(id);
+                        }}
+                        onKeyDown={(e) => onBlockKeyDown(e, i, bi)}
+                        onFocus={() => onFocusSection(s.key, bi)}
+                        rows={Math.max(blocks.length > 1 ? 2 : 3, block.split("\n").length + (blocks.length > 1 ? 0 : 1))}
+                        placeholder={
+                          blocks.length > 1
+                            ? `Type slide ${bi + 1} of ${s.label || "section"}…`
+                            : `Type lyrics… ${forPlatform("Ctrl+Enter")} = new slide · ${forPlatform("Ctrl+Shift+Enter")} = new verse`
+                        }
+                        className="w-full resize-none bg-transparent outline-none px-3.5 py-2 font-body-ui text-[14px] leading-relaxed text-on-surface placeholder:text-on-surface-variant/65"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Quiet section footer to add another slide within the same verse or merge accidental duplicate */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-b-[10px] border-t border-outline-variant/40 bg-surface-container-low/30">
+                <button
+                  type="button"
+                  onClick={() => addSlide(i)}
+                  className="inline-flex items-center gap-1 font-body-ui text-[11.5px] font-medium text-primary hover:underline"
+                >
+                  <span className="material-symbols-outlined !text-[14px]">add</span>
+                  <span>Add slide to {s.label || "section"}</span>
+                </button>
+                {canJoinAbove && prevSec && (
+                  <button
+                    type="button"
+                    onClick={() => joinWithAbove(i)}
+                    className="inline-flex items-center gap-1 font-body-ui text-[11.5px] font-medium text-on-surface-variant hover:text-primary"
+                    title={`Move these lines into ${prevSec.label} as another slide`}
+                  >
+                    <span className="material-symbols-outlined !text-[14px]">merge</span>
+                    <span>Join into {prevSec.label}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
       </div>
 
-      <div className="h-11 shrink-0 flex items-center px-3 border-t border-outline-variant">
+      {/* Quick-add section bar */}
+      <div className="shrink-0 flex flex-wrap items-center gap-1.5 px-4 py-2.5 border-t border-outline-variant bg-surface-container-low/40">
+        <span className="font-body-ui text-[11.5px] font-medium text-on-surface-variant mr-1">New section:</span>
+        {QUICK_KINDS.map((k) => (
+          <button
+            key={k.prefix}
+            type="button"
+            onClick={() => add(newSection(k, sections))}
+            className="ctl rounded-lg px-2.5 py-1 text-[12px] font-body-ui font-medium text-on-surface flex items-center gap-1.5"
+          >
+            <span className="w-2 h-2 rounded-full shrink-0" style={{ background: sectionColor(k.name) }} />
+            <span>{k.name}</span>
+          </button>
+        ))}
+
         <div ref={menuWrap} className="relative">
-          <button onClick={() => setMenu((m) => !m)} aria-expanded={menu} title="Add a section" className="ghost p-1.5 rounded-md text-on-surface flex items-center gap-1">
-            <span className="material-symbols-outlined text-[20px]">add</span>
-            <span className="font-body-ui text-[12px]">Section</span>
+          <button
+            type="button"
+            onClick={() => setMenu((m) => !m)}
+            aria-expanded={menu}
+            className="ctl rounded-lg px-2.5 py-1 text-[12px] font-body-ui font-medium text-on-surface-variant flex items-center gap-0.5"
+          >
+            <span>More</span>
+            <span
+              className="material-symbols-outlined !text-[15px] motion-chevron"
+              data-open={menu}
+              aria-hidden="true"
+            >
+              expand_more
+            </span>
           </button>
           {menu && (
-            <div role="menu" className="absolute bottom-full left-0 mb-1 w-40 glass glass-strong rounded-xl py-1 z-10">
-              {SECTION_KINDS.map((k) => (
-                <button key={k.prefix} role="menuitem" onClick={() => add(newSection(k, sections))} className="w-full flex items-center gap-2 px-3 py-1.5 text-left font-body-ui text-[13px] text-on-surface hover:bg-surface-container-low">
-                  <span className="w-2.5 h-2.5 rounded-sm" style={{ background: sectionColor(k.name) }} />
+            <div role="menu" className="motion-pop absolute bottom-full left-0 mb-1.5 w-40 glass glass-strong rounded-xl border border-outline-variant/80 shadow-xl py-1 z-20">
+              {MORE_KINDS.map((k) => (
+                <button
+                  key={k.prefix}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => add(newSection(k, sections))}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left font-body-ui text-[12.5px] text-on-surface hover:bg-surface-container-low"
+                >
+                  <span className="w-2.5 h-2.5 rounded-full" style={{ background: sectionColor(k.name) }} />
                   {k.name}
                 </button>
               ))}

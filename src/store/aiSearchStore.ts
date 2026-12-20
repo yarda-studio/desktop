@@ -1,8 +1,11 @@
 import { create } from "zustand";
 import {
   searchViaAccount, errorMessage, sanitizeHits,
-  AiSearchError, type AiHit, type Quota,
+  extractLocalFtsQuery, findActiveModuleQuoteHits, mergeAiAndQuoteHits,
+  AiSearchError, type AiHit, type Quota, type SearchTranslation,
 } from "../lib/aiSearch";
+import { api } from "../lib/tauri";
+import { useAppStore } from "./app";
 import { useAccountStore } from "./accountStore";
 import { useAssistantDock } from "../components/aiSearch/assistantDockStore";
 
@@ -48,7 +51,9 @@ export const useAiSearchStore = create<AiSearchState>()((set, get) => ({
   quota: null,
 
   setOpen: (open) => {
+    const app = useAppStore.getState();
     if (open) {
+      app.addConsoleModule(app.consoleMergeAskListen ? "assistant" : "ask");
       useAssistantDock.getState().openTab("ask");
       set({ open: true });
     } else {
@@ -57,13 +62,36 @@ export const useAiSearchStore = create<AiSearchState>()((set, get) => ({
     }
   },
   toggle: () => {
-    const nextMode = useAssistantDock.getState().mode === "ask" ? "listen" : "ask";
-    useAssistantDock.getState().openTab(nextMode);
-    set({ open: nextMode === "ask" });
+    const app = useAppStore.getState();
+    if (app.consoleMergeAskListen) {
+      if (!app.consoleSlots.includes("assistant")) {
+        app.addConsoleModule("assistant");
+        useAssistantDock.getState().openTab("ask");
+        set({ open: true });
+        return;
+      }
+      const nextMode = useAssistantDock.getState().mode === "ask" ? "listen" : "ask";
+      useAssistantDock.getState().openTab(nextMode);
+      set({ open: nextMode === "ask" });
+      return;
+    }
+
+    const isAskVisible = app.consoleSlots.includes("ask");
+    if (isAskVisible) {
+      app.removeConsoleModule("ask");
+      useAssistantDock.getState().openTab("listen");
+      set({ open: false });
+    } else {
+      app.addConsoleModule("ask");
+      useAssistantDock.getState().openTab("ask");
+      set({ open: true });
+    }
   },
 
   ask: (raw) => {
     const query = raw.trim();
+    const app = useAppStore.getState();
+    app.addConsoleModule(app.consoleMergeAskListen ? "assistant" : "ask");
     useAssistantDock.getState().openTab("ask");
     set({ open: true });
     if (!query) return;
@@ -83,9 +111,38 @@ export const useAiSearchStore = create<AiSearchState>()((set, get) => ({
 
       set({ phase: "loading" });
       try {
-        const { hits, quota } = await searchViaAccount(query);
+        const primaryModule = useAppStore.getState().primaryModule;
+        let translation: SearchTranslation | undefined;
+        if (primaryModule) {
+          const mods = await api.listInstalledModules().catch(() => []);
+          const activeMod = mods.find((m) => m.id === primaryModule);
+          translation = {
+            module: primaryModule,
+            name: activeMod?.name,
+            language: activeMod?.language,
+          };
+        }
+
+        const ftsQuery = primaryModule ? extractLocalFtsQuery(query) : null;
+        const localPromise = primaryModule && ftsQuery
+          ? api.search(ftsQuery, { modules: [primaryModule], page_size: 8 }).catch(() => [])
+          : Promise.resolve([]);
+
+        const [{ hits, quota }, localResults] = await Promise.all([
+          searchViaAccount(query, 10, translation),
+          localPromise,
+        ]);
         if (id !== latest) return;
-        set({ phase: "done", hits: sanitizeHits(hits), quota: quota ?? get().quota });
+
+        const cloudHits = sanitizeHits(hits);
+        const quoteHits = primaryModule
+          ? findActiveModuleQuoteHits(query, localResults, cloudHits)
+          : [];
+        set({
+          phase: "done",
+          hits: mergeAiAndQuoteHits(cloudHits, quoteHits),
+          quota: quota ?? get().quota,
+        });
       } catch (e) {
         if (id !== latest) return;
         set({

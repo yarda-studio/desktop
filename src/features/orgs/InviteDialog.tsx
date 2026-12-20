@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useDialogA11y } from "../../hooks/useDialogA11y.ts";
 import Dropdown from "../../components/Dropdown.tsx";
 import { useOrgStore } from "./orgStore.ts";
 
@@ -19,6 +21,9 @@ export default function InviteDialog({ onClose }: Props) {
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogA11y(dialogRef, true, onClose);
 
   const seatLimit = activeOrg?.seat_limit ?? 1;
   const seatsUsed = members.length;
@@ -52,9 +57,19 @@ export default function InviteDialog({ onClose }: Props) {
 
   const joinUrl = generatedToken ? `yarda://join?token=${generatedToken}` : "";
 
-  return (
-    <div className="motion-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-md rounded-2xl border border-outline-variant bg-surface p-5 shadow-2xl space-y-4">
+  return createPortal(
+    <div
+      className="motion-backdrop fixed inset-0 z-[75] flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Invite to ${activeOrg?.name ?? "team"}`}
+        className="w-full max-w-md rounded-2xl glass glass-strong p-5 shadow-2xl space-y-4"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-[20px] text-primary">person_add</span>
@@ -223,6 +238,7 @@ export default function InviteDialog({ onClose }: Props) {
           </form>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

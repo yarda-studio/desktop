@@ -1,4 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+import { useDialogA11y } from "../../hooks/useDialogA11y.ts";
 import { useOrgStore } from "./orgStore.ts";
 import { useAccountStore } from "../../store/accountStore.ts";
 import { useEntitlementStore } from "../entitlements/entitlementStore.ts";
@@ -8,7 +10,6 @@ import {
   PRICING_TIERS,
   teamMonthlyPoolForSeats,
   type BillingInterval,
-  type PricingCurrency,
 } from "../entitlements/pricing.ts";
 import MembersTable from "./MembersTable.tsx";
 import InviteDialog from "./InviteDialog.tsx";
@@ -18,11 +19,13 @@ import { planName } from "../../components/account/planName.ts";
 export default function OrgSettingsPanel() {
   const activeOrg = useOrgStore((s) => s.activeOrg);
   const currentOrgId = useOrgStore((s) => s.currentOrgId);
+  const refreshOrg = useOrgStore((s) => s.refreshOrg);
   const members = useOrgStore((s) => s.members);
   const invites = useOrgStore((s) => s.invites);
   const auditLogs = useOrgStore((s) => s.auditLogs);
   const billing = useOrgStore((s) => s.billing);
   const updateOrg = useOrgStore((s) => s.updateOrg);
+  const deleteOrg = useOrgStore((s) => s.deleteOrg);
   const revokeInvite = useOrgStore((s) => s.revokeInvite);
   const settingsOpen = useOrgStore((s) => s.settingsOpen);
   const setSettingsOpen = useOrgStore((s) => s.setSettingsOpen);
@@ -32,33 +35,73 @@ export default function OrgSettingsPanel() {
   const setAcceptInviteOpen = useOrgStore((s) => s.setAcceptInviteOpen);
   const openPortal = useEntitlementStore((s) => s.openPortal);
   const openCheckout = useEntitlementStore((s) => s.openCheckout);
+  const entitlementOrgs = useEntitlementStore((s) => s.entitlements.orgs);
   const myEmail = useAccountStore((s) => s.email);
+
+  const summaryOrg = currentOrgId ? entitlementOrgs.find((o) => o.id === currentOrgId) ?? null : null;
+  const resolvedOrg =
+    activeOrg ??
+    (summaryOrg
+      ? {
+          id: summaryOrg.id,
+          name: summaryOrg.name,
+          owner_id: "",
+          plan: summaryOrg.plan,
+          seat_limit: summaryOrg.seat_limit,
+          status: summaryOrg.status,
+          quota_mode: "pooled" as const,
+          auto_share_songs: Boolean(summaryOrg.auto_share_songs),
+          grace_until: summaryOrg.grace_until,
+          created_at: "",
+        }
+      : null);
 
   type Tab = "general" | "members" | "invites" | "audit" | "billing";
   const [activeTab, setActiveTab] = useState<Tab>("general");
-  const [name, setName] = useState(activeOrg?.name ?? "");
-  const [quotaMode, setQuotaMode] = useState<"per_seat" | "pooled">(activeOrg?.quota_mode ?? "pooled");
+  const [name, setName] = useState(resolvedOrg?.name ?? "");
+  const [quotaMode, setQuotaMode] = useState<"per_seat" | "pooled">(resolvedOrg?.quota_mode ?? "pooled");
+  const [autoShareSongs, setAutoShareSongs] = useState<boolean>(resolvedOrg?.auto_share_songs ?? false);
   const [billingInterval, setBillingInterval] = useState<BillingInterval>("monthly");
-  const [billingCurrency, setBillingCurrency] = useState<PricingCurrency>(() => detectDefaultCurrency());
+  const billingCurrency = detectDefaultCurrency();
   const [savingGeneral, setSavingGeneral] = useState(false);
   const [generalSaved, setGeneralSaved] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletingOrg, setDeletingOrg] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogA11y(dialogRef, Boolean(settingsOpen && resolvedOrg && !inviteOpen && !acceptInviteOpen), () => {
+    setSettingsOpen(false);
+  });
 
   useEffect(() => {
-    if (activeOrg) {
-      setName(activeOrg.name);
-      setQuotaMode(activeOrg.quota_mode);
+    if (settingsOpen && currentOrgId) {
+      void refreshOrg();
     }
-  }, [activeOrg]);
+  }, [settingsOpen, currentOrgId, refreshOrg]);
 
-  if (!settingsOpen || !activeOrg) return null;
+  useEffect(() => {
+    if (resolvedOrg) {
+      setName(resolvedOrg.name);
+      setQuotaMode(resolvedOrg.quota_mode);
+      setAutoShareSongs(Boolean(resolvedOrg.auto_share_songs));
+    }
+    setConfirmDelete(false);
+    setErr(null);
+  }, [resolvedOrg?.id, resolvedOrg?.name, resolvedOrg?.quota_mode, resolvedOrg?.auto_share_songs]);
 
-  const myMember = members.find((m) => m.email === myEmail);
-  const isOwner = myMember?.role === "owner" || activeOrg.owner_id === myMember?.user_id;
-  const isAdmin = isOwner || myMember?.role === "admin";
+  const myMember = members.find(
+    (m) => myEmail && m.email?.toLowerCase() === myEmail.toLowerCase(),
+  );
+  const entOrgRole = resolvedOrg ? entitlementOrgs.find((o) => o.id === resolvedOrg.id)?.role : undefined;
+  const isOwner =
+    myMember?.role === "owner" ||
+    entOrgRole === "owner" ||
+    Boolean(resolvedOrg && myMember && resolvedOrg.owner_id === myMember.user_id);
+  const isAdmin = isOwner || myMember?.role === "admin" || entOrgRole === "admin";
 
   const seatsUsed = members.length;
-  const seatLimit = activeOrg.seat_limit;
+  const seatLimit = resolvedOrg?.seat_limit ?? 1;
   const isFull = seatsUsed >= seatLimit;
 
   async function handleSaveGeneral(e: React.FormEvent) {
@@ -67,7 +110,7 @@ export default function OrgSettingsPanel() {
     setErr(null);
     setGeneralSaved(false);
     try {
-      await updateOrg(name.trim(), quotaMode);
+      await updateOrg(name.trim(), quotaMode, autoShareSongs);
       setGeneralSaved(true);
       setTimeout(() => setGeneralSaved(false), 2000);
     } catch (e) {
@@ -77,9 +120,35 @@ export default function OrgSettingsPanel() {
     }
   }
 
+  async function handleDeleteOrg() {
+    if (!resolvedOrg) return;
+    setDeletingOrg(true);
+    setErr(null);
+    try {
+      await deleteOrg(resolvedOrg.id);
+      setConfirmDelete(false);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Failed to delete organization.");
+    } finally {
+      setDeletingOrg(false);
+    }
+  }
+
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-2xl max-h-[85vh] rounded-2xl border border-outline-variant bg-surface shadow-2xl flex flex-col overflow-hidden">
+    <>
+      {settingsOpen && resolvedOrg && createPortal(
+        <div
+          className="fixed inset-0 z-[68] flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          onClick={() => setSettingsOpen(false)}
+        >
+          <div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${resolvedOrg.name} settings`}
+            className="w-full max-w-2xl max-h-[85vh] rounded-3xl glass glass-strong shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-outline-variant shrink-0">
           <div className="flex items-center gap-2.5">
@@ -88,10 +157,10 @@ export default function OrgSettingsPanel() {
             </div>
             <div>
               <h2 className="font-body-ui text-[16px] font-bold text-on-surface leading-tight">
-                {activeOrg.name}
+                {resolvedOrg.name}
               </h2>
               <p className="font-body-ui text-[12px] text-on-surface-variant">
-                Team Settings · {planName(activeOrg.plan)} ({activeOrg.status})
+                Team Settings · {planName(resolvedOrg.plan)} ({resolvedOrg.status})
               </p>
             </div>
           </div>
@@ -176,7 +245,7 @@ export default function OrgSettingsPanel() {
         </div>
 
         {/* Status banner for grace / lapse */}
-        {activeOrg.status === "grace" && (
+        {resolvedOrg.status === "grace" && (
           <div className="mx-6 mt-4 p-3 rounded-xl border border-warning/40 bg-warning/10 text-on-surface flex items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-2">
               <span className="material-symbols-outlined text-warning text-[20px]">warning</span>
@@ -269,6 +338,47 @@ export default function OrgSettingsPanel() {
                 </div>
               </div>
 
+              <div className="space-y-2.5">
+                <label className="font-body-ui text-[13px] font-semibold text-on-surface block">
+                  New Songs Library
+                </label>
+                <div className="space-y-2">
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-outline-variant bg-surface-container-low/50 hover:bg-surface-container-low cursor-pointer transition-colors">
+                    <input
+                      disabled={!isAdmin}
+                      type="radio"
+                      name="autoShareSongs"
+                      checked={!autoShareSongs}
+                      onChange={() => setAutoShareSongs(false)}
+                      className="mt-0.5"
+                    />
+                    <div>
+                      <p className="font-body-ui text-[13px] font-bold text-on-surface">Personal library (Default)</p>
+                      <p className="font-body-ui text-[12px] text-on-surface-variant mt-0.5">
+                        New songs stay in each member&apos;s personal library unless shared to the team.
+                      </p>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-outline-variant bg-surface-container-low/50 hover:bg-surface-container-low cursor-pointer transition-colors">
+                    <input
+                      disabled={!isAdmin}
+                      type="radio"
+                      name="autoShareSongs"
+                      checked={autoShareSongs}
+                      onChange={() => setAutoShareSongs(true)}
+                      className="mt-0.5"
+                    />
+                    <div>
+                      <p className="font-body-ui text-[13px] font-bold text-on-surface">Team library automatically</p>
+                      <p className="font-body-ui text-[12px] text-on-surface-variant mt-0.5">
+                        Songs added or imported by team members are automatically saved to the shared team library so everyone in the org sees them.
+                      </p>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
               {isAdmin && (
                 <div className="flex items-center gap-3 pt-2">
                   <button
@@ -283,6 +393,50 @@ export default function OrgSettingsPanel() {
                       <span className="material-symbols-outlined text-[16px]">check_circle</span>
                       Saved
                     </span>
+                  )}
+                </div>
+              )}
+
+              {isOwner && (
+                <div className="mt-6 pt-5 border-t border-outline-variant space-y-3">
+                  <div>
+                    <p className="font-body-ui text-[13px] font-bold text-error">Danger zone</p>
+                    <p className="font-body-ui text-[12px] text-on-surface-variant">
+                      Permanently delete this team, its invites, and its shared team library.
+                    </p>
+                  </div>
+                  {confirmDelete ? (
+                    <div className="p-3.5 rounded-xl border border-error/30 bg-error/10 space-y-2.5">
+                      <p className="font-body-ui text-[12px] font-semibold text-on-surface">
+                        Delete &ldquo;{resolvedOrg.name}&rdquo;? This cannot be undone.
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleDeleteOrg}
+                          disabled={deletingOrg}
+                          className="px-3 py-1.5 rounded-lg bg-error text-white font-body-ui text-[12px] font-semibold hover:opacity-90 disabled:opacity-40"
+                        >
+                          {deletingOrg ? "Deleting…" : "Yes, delete team"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(false)}
+                          disabled={deletingOrg}
+                          className="px-3 py-1.5 rounded-lg ghost font-body-ui text-[12px] text-on-surface"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(true)}
+                      className="px-3.5 py-1.5 rounded-xl border border-error/35 text-error hover:bg-error/10 font-body-ui text-[12px] font-semibold transition-colors"
+                    >
+                      Delete team
+                    </button>
                   )}
                 </div>
               )}
@@ -446,11 +600,11 @@ export default function OrgSettingsPanel() {
                 <div className="flex items-center justify-between">
                   <div>
                     <h3 className="font-body-ui text-[15px] font-bold text-on-surface">
-                      {planName(activeOrg.plan)}
+                      {planName(resolvedOrg.plan)}
                     </h3>
                     <p className="font-body-ui text-[12px] text-on-surface-variant">
-                      Status: <span className="font-semibold capitalize text-on-surface">{activeOrg.status}</span>
-                      {activeOrg.grace_until && ` (Grace period ends ${new Date(activeOrg.grace_until).toLocaleDateString()})`}
+                      Status: <span className="font-semibold capitalize text-on-surface">{resolvedOrg.status}</span>
+                      {resolvedOrg.grace_until && ` (Grace period ends ${new Date(resolvedOrg.grace_until).toLocaleDateString()})`}
                     </p>
                   </div>
                   <button
@@ -491,22 +645,13 @@ export default function OrgSettingsPanel() {
                       5 seats (1,500 shared/mo) or 10 seats (2,500 shared/mo). Annual saves 2 months.
                     </p>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setBillingCurrency(billingCurrency === "USD" ? "NGN" : "USD")}
-                      className="ctl rounded-md px-2 py-1 text-[11px] font-body-ui font-medium"
-                    >
-                      {billingCurrency}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBillingInterval(billingInterval === "monthly" ? "yearly" : "monthly")}
-                      className="ctl rounded-md px-2 py-1 text-[11px] font-body-ui font-medium"
-                    >
-                      {billingInterval === "yearly" ? "Annual (2 mos free)" : "Monthly"}
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBillingInterval(billingInterval === "monthly" ? "yearly" : "monthly")}
+                    className="ctl rounded-md px-2 py-1 text-[11px] font-body-ui font-medium"
+                  >
+                    {billingInterval === "yearly" ? "Annual (2 mos free)" : "Monthly"}
+                  </button>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {PRICING_TIERS.filter((t) => t.plan === "team").map((tier) => (
@@ -543,9 +688,12 @@ export default function OrgSettingsPanel() {
           )}
         </div>
       </div>
+        </div>,
+        document.body,
+      )}
 
       {inviteOpen && <InviteDialog onClose={() => setInviteOpen(false)} />}
       {acceptInviteOpen && <AcceptInviteDialog onClose={() => setAcceptInviteOpen(false)} />}
-    </div>
+    </>
   );
 }

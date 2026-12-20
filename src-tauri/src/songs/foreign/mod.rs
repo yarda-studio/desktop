@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 pub mod easyworship;
 pub mod opensong;
+pub mod pptx;
 pub mod propresenter;
 
 /// Largest song database or bundle we will open (an EasyWorship library can be sizeable).
@@ -244,7 +245,7 @@ fn name_lower(path: &Path) -> String {
 /// databases, and extensionless files (how OpenSong names its songs).
 fn collect_folder(dir: &Path) -> Vec<PathBuf> {
     const EXTENSIONS: &[&str] = &[
-        "txt", "xml", "pro", "pro4", "pro5", "pro6", "ewsx", "lyrics",
+        "txt", "xml", "pro", "pro4", "pro5", "pro6", "ewsx", "lyrics", "pptx",
     ];
     walkdir::WalkDir::new(dir)
         .max_depth(5)
@@ -286,6 +287,10 @@ pub fn parse_path(path: &Path) -> Result<Vec<Song>> {
     if ext == "ewsx" {
         check_size(size, MAX_BINARY_BYTES)?;
         return easyworship::parse_ewsx(path);
+    }
+    if ext == "pptx" {
+        check_size(size, MAX_BINARY_BYTES)?;
+        return pptx::parse_pptx(path);
     }
 
     check_size(

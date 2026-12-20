@@ -1,6 +1,29 @@
 import { create } from "zustand";
+import { useOrgStore } from "../orgs/orgStore";
+import { scheduleSync } from "../sync/syncEngine";
 import { emptySong, songsApi, type Song, type SongSummary } from "./api";
+import { globalHymnToSong, type GlobalHymn } from "./globalHymns";
+import {
+  emptyHistory,
+  mapHistory,
+  record,
+  redo as redoStep,
+  undo as undoStep,
+  type History,
+} from "../slides/history";
+import {
+  DEFAULT_COLLECTION,
+  readCustomCollections,
+  readDefaultCollection,
+  writeCustomCollections,
+  writeDefaultCollection,
+} from "./prefs";
 import { newSection, SECTION_KINDS } from "./sections";
+import {
+  activeTeamCapabilities,
+  deleteSongFromTeam,
+  saveSongToTeam,
+} from "./teamSongs";
 
 function msg(e: unknown): string {
   return e instanceof Error ? e.message : typeof e === "string" ? e : "Something went wrong";
@@ -12,8 +35,15 @@ interface SongsState {
   loading: boolean;
   /** Set when the library itself can't be read (e.g. songs.db failed to open). */
   libraryError: string | null;
-  /** Row highlighted in the list. */
+  /** Row highlighted in the list (numeric id for personal/team, or "global:<id>" for global hymns). */
+  selectedKey: string | null;
+  /** Convenience numeric id when a personal/team song is selected, else null. */
   selectedId: number | null;
+
+  /** Automatic save target collection ("default" unless changed by user). */
+  defaultCollection: string;
+  /** User-created collections (persisted so empty collections remain selectable). */
+  customCollections: string[];
 
   /** The song open in the editor dialog, edited in memory until Apply / OK. */
   editing: boolean;
@@ -24,13 +54,20 @@ interface SongsState {
   draftKey: number;
   saving: boolean;
   saveError: string | null;
+  /** Undo and redo snapshots for the open draft. */
+  history: History<Song>;
 
   refresh: () => Promise<void>;
   setQuery: (q: string) => void;
-  selectRow: (id: number | null) => void;
+  selectRow: (id: number | null, key?: string | null) => void;
+  setDefaultCollection: (name: string) => void;
+  createCollection: (name: string, setAsDefault?: boolean) => string;
   openEditor: (id: number) => Promise<void>;
-  newSong: () => void;
-  update: (patch: Partial<Song>) => void;
+  openGlobalEditor: (hymn: GlobalHymn) => void;
+  newSong: (targetScope?: "personal" | "team", collectionOverride?: string) => void;
+  update: (patch: Partial<Song>, undoKey?: string | null) => void;
+  undo: () => void;
+  redo: () => void;
   /** Save and keep the editor open. Returns false if it couldn't be saved. */
   apply: () => Promise<boolean>;
   /** Save and close. */
@@ -39,6 +76,9 @@ interface SongsState {
   cancel: () => void;
   remove: (id: number) => Promise<void>;
   toggleFavourite: (id: number) => Promise<void>;
+  saveGlobalHymn: (hymn: GlobalHymn, targetScope?: "personal" | "team") => Promise<Song>;
+  shareToTeam: (id: number) => Promise<void>;
+  copyToPersonal: (id: number) => Promise<void>;
   afterImport: (firstId?: number) => Promise<void>;
 }
 
@@ -46,24 +86,34 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null;
 // Stops a slow response for an older query overwriting a newer one.
 let listSeq = 0;
 
+function ensureTags(tags: string[], fallback: string): string[] {
+  const clean = tags.map((t) => t.trim()).filter(Boolean);
+  return clean.length > 0 ? clean : [fallback || DEFAULT_COLLECTION];
+}
+
 export const useSongsStore = create<SongsState>((set, get) => ({
   songs: [],
   query: "",
   loading: false,
   libraryError: null,
+  selectedKey: null,
   selectedId: null,
+  defaultCollection: typeof window !== "undefined" ? readDefaultCollection() : DEFAULT_COLLECTION,
+  customCollections: typeof window !== "undefined" ? readCustomCollections() : [],
   editing: false,
   draft: null,
   baseline: "",
   draftKey: 0,
   saving: false,
   saveError: null,
+  history: emptyHistory(),
 
   refresh: async () => {
     const seq = ++listSeq;
     set({ loading: true });
     try {
-      const songs = await songsApi.list(get().query);
+      const orgId = useOrgStore.getState().currentOrgId;
+      const songs = await songsApi.list(get().query, orgId);
       if (seq === listSeq) set({ songs, libraryError: null, loading: false });
     } catch (e) {
       if (seq === listSeq) set({ libraryError: msg(e), loading: false });
@@ -76,55 +126,173 @@ export const useSongsStore = create<SongsState>((set, get) => ({
     searchTimer = setTimeout(() => void get().refresh(), 150);
   },
 
-  selectRow: (selectedId) => set({ selectedId }),
+  selectRow: (selectedId, key) =>
+    set({
+      selectedId,
+      selectedKey: key !== undefined ? key : selectedId !== null ? String(selectedId) : null,
+    }),
+
+  setDefaultCollection: (name) => {
+    const clean = writeDefaultCollection(name);
+    set({ defaultCollection: clean });
+  },
+
+  createCollection: (name, setAsDefault = true) => {
+    const clean = name.trim();
+    if (!clean) return get().defaultCollection;
+    const nextCustom = writeCustomCollections([...get().customCollections, clean]);
+    if (setAsDefault) {
+      const def = writeDefaultCollection(clean);
+      set({ customCollections: nextCustom, defaultCollection: def });
+      return def;
+    }
+    set({ customCollections: nextCustom });
+    return clean;
+  },
 
   openEditor: async (id) => {
     try {
       const song = await songsApi.get(id);
       set({
-        editing: true, draft: song, baseline: JSON.stringify(song),
-        draftKey: get().draftKey + 1, saveError: null, selectedId: id,
+        editing: true,
+        draft: song,
+        baseline: JSON.stringify(song),
+        draftKey: get().draftKey + 1,
+        saveError: null,
+        selectedId: id,
+        selectedKey: String(id),
+        history: emptyHistory(),
       });
     } catch (e) {
       set({ saveError: msg(e) });
     }
   },
 
-  newSong: () => {
-    // A new song always starts with an empty first verse to type into.
-    const song = { ...emptySong(), sections: [newSection(SECTION_KINDS[0], [])] };
-    set({ editing: true, draft: song, baseline: JSON.stringify(song), draftKey: get().draftKey + 1, saveError: null });
+  openGlobalEditor: (hymn) => {
+    const caps = activeTeamCapabilities();
+    const song = globalHymnToSong(hymn, get().defaultCollection);
+    if (caps.autoShareSongs && caps.orgId) {
+      song.org_id = caps.orgId;
+    }
+    set({
+      editing: true,
+      draft: song,
+      baseline: JSON.stringify(song),
+      draftKey: get().draftKey + 1,
+      saveError: null,
+      history: emptyHistory(),
+    });
   },
 
-  update: (patch) => {
-    const draft = get().draft;
-    if (draft) set({ draft: { ...draft, ...patch } });
+  newSong: (targetScope, collectionOverride) => {
+    const caps = activeTeamCapabilities();
+    const useTeam =
+      targetScope === "team"
+        ? caps.canWrite && !!caps.orgId
+        : targetScope === "personal"
+          ? false
+          : caps.autoShareSongs && !!caps.orgId;
+    const collection = collectionOverride?.trim() || get().defaultCollection || DEFAULT_COLLECTION;
+    // A new song always starts with an empty first verse to type into.
+    const song: Song = {
+      ...emptySong([collection]),
+      org_id: useTeam ? caps.orgId : null,
+      sections: [newSection(SECTION_KINDS[0], [])],
+    };
+    set({
+      editing: true,
+      draft: song,
+      baseline: JSON.stringify(song),
+      draftKey: get().draftKey + 1,
+      saveError: null,
+      history: emptyHistory(),
+    });
+  },
+
+  update: (patch, undoKey = null) => {
+    const { draft, history } = get();
+    if (!draft) return;
+    const next: Song = { ...draft, ...patch };
+    if (JSON.stringify(next) === JSON.stringify(draft)) return;
+    set({
+      draft: next,
+      history: record(history, draft, undoKey, Date.now()),
+    });
+  },
+
+  undo: () => {
+    const { draft, history } = get();
+    if (!draft) return;
+    const step = undoStep(history, draft);
+    if (step) set({ draft: step.state, history: step.history, saveError: null });
+  },
+
+  redo: () => {
+    const { draft, history } = get();
+    if (!draft) return;
+    const step = redoStep(history, draft);
+    if (step) set({ draft: step.state, history: step.history, saveError: null });
   },
 
   apply: async () => {
-    const { draft, saving } = get();
+    const { draft, saving, defaultCollection } = get();
     if (!draft || saving) return false;
     if (!draft.title.trim()) {
       set({ saveError: "Give the song a title first" });
       return false;
     }
     set({ saving: true, saveError: null });
+    const normalized: Song = {
+      ...draft,
+      tags: ensureTags(draft.tags, defaultCollection),
+    };
     try {
-      const saved = await songsApi.save(draft);
-      const current = get().draft;
-      if (current === draft) {
-        // Nothing changed while saving: adopt the stored version (it may have
-        // normalised keys), and the editor is clean again.
-        set({ draft: saved, baseline: JSON.stringify(saved), selectedId: saved.id });
-      } else if (current) {
-        // Typed during the save: keep those edits, take only the new identity.
-        set({
-          draft: { ...current, id: saved.id, updated_at: saved.updated_at },
-          baseline: JSON.stringify({ ...draft, id: saved.id, updated_at: saved.updated_at }),
-          selectedId: saved.id,
-        });
+      let saved: Song;
+      if (normalized.org_id) {
+        const caps = activeTeamCapabilities();
+        if (!caps.canWrite || caps.orgId !== normalized.org_id) {
+          throw new Error("You don't have permission to save songs to this team library.");
+        }
+        const { remoteId, version } = await saveSongToTeam(normalized.org_id, normalized);
+        await get().refresh();
+        const cached = get().songs.find(
+          (s) => s.org_id === normalized.org_id && s.remote_id === remoteId,
+        );
+        saved = cached
+          ? await songsApi.get(cached.id)
+          : { ...normalized, remote_id: remoteId, remote_version: version };
+      } else {
+        saved = await songsApi.save(normalized);
+        await get().refresh();
+        scheduleSync(1000);
       }
-      await get().refresh();
+
+      const current = get().draft;
+      const syncMeta = (snap: Song): Song => ({
+        ...snap,
+        id: saved.id,
+        updated_at: saved.updated_at,
+        remote_id: saved.remote_id,
+        remote_version: saved.remote_version,
+        sync_uuid: saved.sync_uuid,
+      });
+      if (current === draft) {
+        set((s) => ({
+          draft: saved,
+          baseline: JSON.stringify(saved),
+          selectedId: saved.id,
+          selectedKey: saved.id !== null ? String(saved.id) : null,
+          history: mapHistory(s.history, syncMeta),
+        }));
+      } else if (current) {
+        set((s) => ({
+          draft: syncMeta(current),
+          baseline: JSON.stringify(syncMeta(normalized)),
+          selectedId: saved.id,
+          selectedKey: saved.id !== null ? String(saved.id) : null,
+          history: mapHistory(s.history, syncMeta),
+        }));
+      }
       return true;
     } catch (e) {
       set({ saveError: msg(e) });
@@ -135,15 +303,21 @@ export const useSongsStore = create<SongsState>((set, get) => ({
   },
 
   ok: async () => {
-    if (await get().apply()) set({ editing: false, draft: null });
+    if (await get().apply()) set({ editing: false, draft: null, history: emptyHistory() });
   },
 
-  cancel: () => set({ editing: false, draft: null, saveError: null }),
+  cancel: () => set({ editing: false, draft: null, saveError: null, history: emptyHistory() }),
 
   remove: async (id) => {
     try {
-      await songsApi.remove(id);
-      if (get().selectedId === id) set({ selectedId: null });
+      const target = get().songs.find((s) => s.id === id);
+      if (target?.org_id && target.remote_id) {
+        await deleteSongFromTeam(target.org_id, target.remote_id);
+      } else {
+        await songsApi.remove(id);
+        scheduleSync(1000);
+      }
+      if (get().selectedId === id) set({ selectedId: null, selectedKey: null });
       await get().refresh();
     } catch (e) {
       set({ libraryError: msg(e) });
@@ -153,8 +327,96 @@ export const useSongsStore = create<SongsState>((set, get) => ({
   toggleFavourite: async (id) => {
     try {
       const song = await songsApi.get(id);
-      await songsApi.save({ ...song, favourite: !song.favourite });
+      const next: Song = { ...song, favourite: !song.favourite };
+      if (next.org_id && next.remote_id) {
+        await saveSongToTeam(next.org_id, next);
+      } else {
+        await songsApi.save(next);
+        scheduleSync(1000);
+      }
       await get().refresh();
+    } catch (e) {
+      set({ libraryError: msg(e) });
+    }
+  },
+
+  saveGlobalHymn: async (hymn, targetScope) => {
+    const caps = activeTeamCapabilities();
+    const useTeam =
+      targetScope === "team"
+        ? caps.canWrite && !!caps.orgId
+        : targetScope === "personal"
+          ? false
+          : caps.autoShareSongs && !!caps.orgId;
+
+    const existing = get().songs.find(
+      (s) =>
+        s.source_hymn_id === hymn.id &&
+        (useTeam ? s.org_id === caps.orgId : !s.org_id),
+    );
+    if (existing) {
+      return songsApi.get(existing.id);
+    }
+
+    const draft = globalHymnToSong(hymn, get().defaultCollection);
+    if (useTeam && caps.orgId) {
+      draft.org_id = caps.orgId;
+      const { remoteId } = await saveSongToTeam(caps.orgId, draft);
+      await get().refresh();
+      const cached = get().songs.find(
+        (s) => s.org_id === caps.orgId && s.remote_id === remoteId,
+      );
+      if (!cached) {
+        throw new Error("Saved to team library, but could not load local copy.");
+      }
+      return songsApi.get(cached.id);
+    }
+
+    const saved = await songsApi.save(draft);
+    await get().refresh();
+    scheduleSync(1000);
+    return saved;
+  },
+
+  shareToTeam: async (id) => {
+    try {
+      const caps = activeTeamCapabilities();
+      if (!caps.canWrite || !caps.orgId) {
+        throw new Error("Join an active Team plan organization to share songs.");
+      }
+      const song = await songsApi.get(id);
+      const teamCopy: Song = {
+        ...song,
+        id: null,
+        sync_uuid: null,
+        org_id: caps.orgId,
+        remote_id: null,
+        remote_version: 0,
+      };
+      await saveSongToTeam(caps.orgId, teamCopy);
+      await get().refresh();
+    } catch (e) {
+      set({ libraryError: msg(e) });
+    }
+  },
+
+  copyToPersonal: async (id) => {
+    try {
+      const song = await songsApi.get(id);
+      const personalCopy: Song = {
+        ...song,
+        id: null,
+        sync_uuid: null,
+        org_id: null,
+        remote_id: null,
+        remote_version: 0,
+      };
+      const saved = await songsApi.save(personalCopy);
+      await get().refresh();
+      scheduleSync(1000);
+      if (saved.id !== null) {
+        set({ selectedId: saved.id, selectedKey: String(saved.id) });
+      }
     } catch (e) {
       set({ libraryError: msg(e) });
     }
@@ -162,9 +424,15 @@ export const useSongsStore = create<SongsState>((set, get) => ({
 
   afterImport: async (firstId) => {
     await get().refresh();
-    if (firstId !== undefined) set({ selectedId: firstId });
+    if (firstId !== undefined) {
+      set({ selectedId: firstId, selectedKey: String(firstId) });
+    }
+    scheduleSync(1000);
   },
 }));
+
+export const selectCanUndo = (s: Pick<SongsState, "history">) => s.history.past.length > 0;
+export const selectCanRedo = (s: Pick<SongsState, "history">) => s.history.future.length > 0;
 
 /** True when the open draft differs from what's stored. */
 export function selectDirty(s: Pick<SongsState, "draft" | "baseline">): boolean {

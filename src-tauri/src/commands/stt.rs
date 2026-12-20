@@ -9,10 +9,19 @@ use crate::commands::moonshine::{
     emit_stt_download_progress, ensure_moonshine_runtime_installed, find_moonshine_library,
     is_moonshine_model, moonshine_model_cached_bytes, moonshine_model_spec,
     moonshine_platform_supported, moonshine_runtime_installed_version,
-    moonshine_runtime_needs_update, push_moonshine_audio_inner, start_moonshine_stream_inner,
-    stop_moonshine_stream_inner, transcribe_pcm_with_moonshine, LocalSttDownloadProgress,
-    MoonshineTranscriptChunk, MOONSHINE_MODELS,
+    moonshine_runtime_needs_update, prewarm_moonshine_inner, push_moonshine_audio_inner,
+    start_moonshine_stream_inner, stop_moonshine_stream_inner, transcribe_pcm_with_moonshine,
+    LocalSttDownloadProgress, MoonshineTranscriptChunk, MOONSHINE_MODELS,
 };
+use crate::commands::nemotron::{
+    clear_nemotron_cache, download_nemotron_model_sync, ensure_nemotron_runtime_installed,
+    find_installed_nemotron_model, find_nemotron_library, has_active_nemotron_stream,
+    is_nemotron_model, nemotron_model_cached_bytes, nemotron_model_dir, nemotron_model_spec,
+    nemotron_platform_supported, prewarm_nemotron_inner, push_nemotron_audio_inner,
+    start_nemotron_stream_inner, stop_nemotron_stream_inner, transcribe_pcm_with_nemotron,
+    NemotronModelSpec, NEMOTRON_MODELS,
+};
+use std::collections::HashSet;
 use crate::db::Database;
 use crate::types::AppError;
 use once_cell::sync::Lazy;
@@ -30,7 +39,7 @@ const SELECTED_MODEL_META_KEY: &str = "local_stt_model_id";
 const DEFAULT_WHISPER_MODEL_ID: &str = "tiny.en-q5_1";
 const DEFAULT_MOONSHINE_MODEL_ID: &str = "moonshine-base-en";
 const BASE_BIBLICAL_PROMPT: &str =
-  "Scripture reading, sermon, King James Version: Genesis, Exodus, Psalms, Proverbs, Isaiah, Jeremiah, Ezekiel, Habakkuk, Malachi, Matthew, Mark, Luke, John, Acts, Romans, First Corinthians, Second Corinthians, Galatians, Ephesians, Philippians, Colossians, First Thessalonians, Timothy, Hebrews, James, Peter, Jude, Revelation.";
+  "Scripture reading, sermon, King James Version: Thou shalt, saith the Lord, hast done virtuously, brethren, tabernacle, parable, prophecy, Genesis, Exodus, Psalms, Proverbs, Isaiah, Jeremiah, Ezekiel, Habakkuk, Malachi, Matthew, Mark, Luke, John, Acts, Romans, First Corinthians, Second Corinthians, Galatians, Ephesians, Philippians, Colossians, First Thessalonians, Timothy, Hebrews, James, Peter, Jude, Revelation.";
 
 static NEXT_WAV_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -60,10 +69,17 @@ const MODELS: &[LocalSttModelInfo] = &[
     },
     LocalSttModelInfo {
         id: "small.en-q5_1",
-        label: "Small English (Best Offline Accuracy · ~190 MB)",
+        label: "Small English (~190 MB)",
         filename: "ggml-small.en-q5_1.bin",
         approx_mb: 190,
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin",
+    },
+    LocalSttModelInfo {
+        id: "large-v3-turbo-q5_0",
+        label: "Large-v3 Turbo (Best Offline Accuracy · ~574 MB)",
+        filename: "ggml-large-v3-turbo-q5_0.bin",
+        approx_mb: 574,
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
     },
 ];
 
@@ -73,11 +89,13 @@ struct SidecarHandle {
 }
 
 static SIDECAR_PROCESS: Lazy<Mutex<Option<SidecarHandle>>> = Lazy::new(|| Mutex::new(None));
+static BINARY_SCAN_MISSES: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalSttStatus {
     pub ready: bool,
     pub moonshine_ready: bool,
+    pub nemotron_ready: bool,
     pub moonshine_lib_path: Option<String>,
     pub moonshine_platform_supported: bool,
     pub moonshine_runtime_version: Option<String>,
@@ -120,6 +138,9 @@ fn validate_any_model_id(id: &str) -> std::result::Result<String, AppError> {
     if let Some(ms) = moonshine_model_spec(id) {
         return Ok(ms.id.to_string());
     }
+    if let Some(ns) = nemotron_model_spec(id) {
+        return Ok(ns.id.to_string());
+    }
     Ok(model_spec(id)?.id.to_string())
 }
 
@@ -151,6 +172,13 @@ fn discover_and_persist_binary(
         if p.is_file() {
             return Some(p);
         }
+    }
+    if BINARY_SCAN_MISSES
+        .lock()
+        .map(|s| s.contains(meta_key))
+        .unwrap_or(false)
+    {
+        return None;
     }
 
     let mut search_dirs: Vec<PathBuf> = Vec::new();
@@ -187,6 +215,9 @@ fn discover_and_persist_binary(
         }
     }
 
+    if let Ok(mut misses) = BINARY_SCAN_MISSES.lock() {
+        misses.insert(meta_key.to_string());
+    }
     None
 }
 
@@ -413,12 +444,14 @@ pub fn get_local_stt_status(
     let m_dir = models_dir(&app)?;
     let bin = find_whisper_binary(&app, &db);
     let moon_lib = find_moonshine_library(&app);
+    let nem_lib = find_nemotron_library(&app);
     let model_id = selected_model_id(&db);
 
     let mut available_models: Vec<LocalSttModelSummary> = Vec::new();
     let mut active_path: Option<PathBuf> = None;
     let mut active_bytes = 0_u64;
     let mut any_moonshine_downloaded = false;
+    let mut any_nemotron_downloaded = false;
 
     for ms in MOONSHINE_MODELS {
         let bytes = moonshine_model_cached_bytes(&app, ms);
@@ -436,6 +469,28 @@ pub fn get_local_stt_status(
                 kind: "moonshine".into(),
                 streaming: ms.arch >= 2,
                 approx_mb: ms.approx_mb,
+                downloaded: bytes > 0,
+                bytes,
+            });
+        }
+    }
+
+    for ns in NEMOTRON_MODELS {
+        let bytes = nemotron_model_cached_bytes(&app, ns);
+        if bytes > 0 {
+            any_nemotron_downloaded = true;
+        }
+        if ns.id == model_id && bytes > 0 {
+            active_bytes = bytes;
+            active_path = nemotron_model_dir(&app, ns).ok();
+        }
+        if nemotron_platform_supported() || bytes > 0 {
+            available_models.push(LocalSttModelSummary {
+                id: ns.id.to_string(),
+                label: ns.label.to_string(),
+                kind: "nemotron".into(),
+                streaming: true,
+                approx_mb: ns.approx_mb,
                 downloaded: bytes > 0,
                 bytes,
             });
@@ -462,13 +517,30 @@ pub fn get_local_stt_status(
 
     let sidecar_bin = find_sidecar_binary(&app, &db);
     let sidecar_ws_url = active_sidecar_ws_url();
-    let moonshine_ready = moon_lib.is_some()
-        && ((is_moonshine_model(&model_id) && active_bytes > 0) || any_moonshine_downloaded);
-    let whisper_ready = bin.is_some() && !is_moonshine_model(&model_id) && active_bytes > 0;
+    let whisper_selected = !is_moonshine_model(&model_id) && !is_nemotron_model(&model_id);
+    let whisper_ready = bin.is_some() && whisper_selected && active_bytes > 0;
+    let moonshine_selected_ready =
+        moon_lib.is_some() && is_moonshine_model(&model_id) && active_bytes > 0;
+    let nemotron_selected_ready =
+        nem_lib.is_some() && is_nemotron_model(&model_id) && active_bytes > 0;
+
+    let fallback_moonshine = moon_lib.is_some()
+        && !whisper_ready
+        && !nemotron_selected_ready
+        && any_moonshine_downloaded;
+    let fallback_nemotron = nem_lib.is_some()
+        && !whisper_ready
+        && !moonshine_selected_ready
+        && !fallback_moonshine
+        && any_nemotron_downloaded;
+
+    let moonshine_ready = moonshine_selected_ready || fallback_moonshine;
+    let nemotron_ready = nemotron_selected_ready || fallback_nemotron;
 
     Ok(LocalSttStatus {
-        ready: moonshine_ready || whisper_ready || sidecar_bin.is_some(),
+        ready: moonshine_ready || nemotron_ready || whisper_ready || sidecar_bin.is_some(),
         moonshine_ready,
+        nemotron_ready,
         moonshine_lib_path: moon_lib.map(|p| p.to_string_lossy().into_owned()),
         moonshine_platform_supported: moonshine_platform_supported(),
         moonshine_runtime_version: moonshine_runtime_installed_version(&app),
@@ -605,6 +677,39 @@ pub async fn download_local_stt_model(
                         percent: 0,
                         file_index: 0,
                         total_files: mspec.files.len() as u32,
+                        error: Some(e.to_string()),
+                    },
+                );
+                return Err(e);
+            }
+        }
+    }
+
+    if let Some(nspec) = nemotron_model_spec(&target_id) {
+        db.set_meta(SELECTED_MODEL_META_KEY, nspec.id)?;
+        let app_for_dl = app.clone();
+        let res = tokio::task::spawn_blocking(move || -> std::result::Result<(), AppError> {
+            ensure_nemotron_runtime_installed(&app_for_dl, nspec.id)?;
+            download_nemotron_model_sync(&app_for_dl, nspec)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| AppError::Other(e.to_string()));
+
+        match res {
+            Ok(Ok(())) => return get_local_stt_status(app, db),
+            Ok(Err(e)) | Err(e) => {
+                emit_stt_download_progress(
+                    &app,
+                    LocalSttDownloadProgress {
+                        model_id: nspec.id.into(),
+                        status: "error".into(),
+                        phase: "Download failed".into(),
+                        downloaded_bytes: 0,
+                        total_bytes: 0,
+                        percent: 0,
+                        file_index: 0,
+                        total_files: nspec.files.len() as u32,
                         error: Some(e.to_string()),
                     },
                 );
@@ -792,6 +897,7 @@ pub fn set_local_stt_binary_path(
 #[tauri::command]
 pub fn clear_local_stt_cache(app: AppHandle) -> std::result::Result<(), AppError> {
     let _ = stop_moonshine_stream_inner(&app);
+    let _ = clear_nemotron_cache(&app);
     let dir = models_dir(&app)?;
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
@@ -799,12 +905,60 @@ pub fn clear_local_stt_cache(app: AppHandle) -> std::result::Result<(), AppError
     Ok(())
 }
 
+fn active_nemotron_spec(
+    app: &AppHandle,
+    db: &Database,
+) -> Option<&'static NemotronModelSpec> {
+    let id = selected_model_id(db);
+    if !is_nemotron_model(&id) {
+        // Respect explicitly selected & installed Moonshine or Whisper over fallback Nemotron.
+        if is_moonshine_model(&id) {
+            if let Some(ms) = moonshine_model_spec(&id) {
+                if find_moonshine_library(app).is_some()
+                    && moonshine_model_cached_bytes(app, ms) > 0
+                {
+                    return None;
+                }
+            }
+        } else if let Ok(wm) = model_spec(&id) {
+            if let Ok(m_dir) = models_dir(app) {
+                if find_whisper_binary(app, db).is_some()
+                    && cached_model_size(&m_dir.join(wm.filename)) > 0
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    find_nemotron_library(app)?;
+    if let Some(spec) = nemotron_model_spec(&id) {
+        if nemotron_model_cached_bytes(app, spec) > 0 {
+            return Some(spec);
+        }
+    }
+    find_installed_nemotron_model(app)
+}
+
 fn active_moonshine_spec(
     app: &AppHandle,
     db: &Database,
 ) -> Option<&'static crate::commands::moonshine::MoonshineModelSpec> {
-    find_moonshine_library(app)?;
     let id = selected_model_id(db);
+    if is_nemotron_model(&id) && active_nemotron_spec(app, db).is_some() {
+        return None;
+    }
+    if !is_moonshine_model(&id) {
+        if let Ok(wm) = model_spec(&id) {
+            if let Ok(m_dir) = models_dir(app) {
+                if find_whisper_binary(app, db).is_some()
+                    && cached_model_size(&m_dir.join(wm.filename)) > 0
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    find_moonshine_library(app)?;
     if let Some(spec) = moonshine_model_spec(&id) {
         if moonshine_model_cached_bytes(app, spec) > 0 {
             return Some(spec);
@@ -816,23 +970,73 @@ fn active_moonshine_spec(
 }
 
 #[tauri::command]
+pub async fn prewarm_local_stt(
+    app: AppHandle,
+    db: State<'_, Arc<Database>>,
+) -> std::result::Result<(), AppError> {
+    if let Some(nspec) = active_nemotron_spec(&app, &db) {
+        return tokio::task::spawn_blocking(move || prewarm_nemotron_inner(&app, nspec))
+            .await
+            .map_err(|e| AppError::Other(e.to_string()))?;
+    }
+    if let Some(mspec) = active_moonshine_spec(&app, &db) {
+        return tokio::task::spawn_blocking(move || prewarm_moonshine_inner(&app, mspec))
+            .await
+            .map_err(|e| AppError::Other(e.to_string()))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn start_local_moonshine_stream(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
 ) -> std::result::Result<(), AppError> {
     let id = selected_model_id(&db);
-    let spec = moonshine_model_spec(&id)
+    if let Some(nspec) = nemotron_model_spec(&id)
+        .filter(|s| nemotron_model_cached_bytes(&app, s) > 0)
+        .filter(|_| find_nemotron_library(&app).is_some())
+    {
+        return tokio::task::spawn_blocking(move || {
+            let _ = stop_moonshine_stream_inner(&app);
+            start_nemotron_stream_inner(&app, nspec)
+        })
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    }
+
+    if let Some(spec) = moonshine_model_spec(&id)
         .filter(|s| moonshine_model_cached_bytes(&app, s) > 0)
+        .filter(|_| find_moonshine_library(&app).is_some())
         .or_else(|| {
+            if find_moonshine_library(&app).is_none() {
+                return None;
+            }
             MOONSHINE_MODELS
                 .iter()
                 .find(|m| moonshine_model_cached_bytes(&app, m) > 0)
         })
-        .ok_or_else(|| AppError::Other("Download a Moonshine speech model first.".into()))?;
-
-    tokio::task::spawn_blocking(move || start_moonshine_stream_inner(&app, spec))
+    {
+        return tokio::task::spawn_blocking(move || {
+            let _ = stop_nemotron_stream_inner(&app);
+            start_moonshine_stream_inner(&app, spec)
+        })
         .await
-        .map_err(|e| AppError::Other(e.to_string()))?
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    }
+
+    if let Some(nspec) = find_installed_nemotron_model(&app) {
+        return tokio::task::spawn_blocking(move || {
+            let _ = stop_moonshine_stream_inner(&app);
+            start_nemotron_stream_inner(&app, nspec)
+        })
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    }
+
+    Err(AppError::Other(
+        "Download a Moonshine or Nemotron speech model first.".into(),
+    ))
 }
 
 #[tauri::command]
@@ -841,18 +1045,30 @@ pub async fn push_local_moonshine_audio(
     samples: Vec<i16>,
     sample_rate: u32,
 ) -> std::result::Result<Vec<MoonshineTranscriptChunk>, AppError> {
-    tokio::task::spawn_blocking(move || push_moonshine_audio_inner(&app, &samples, sample_rate))
-        .await
-        .map_err(|e| AppError::Other(e.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        if has_active_nemotron_stream() {
+            push_nemotron_audio_inner(&app, &samples, sample_rate)
+        } else {
+            push_moonshine_audio_inner(&app, &samples, sample_rate)
+        }
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?
 }
 
 #[tauri::command]
 pub async fn stop_local_moonshine_stream(
     app: AppHandle,
 ) -> std::result::Result<Vec<MoonshineTranscriptChunk>, AppError> {
-    tokio::task::spawn_blocking(move || stop_moonshine_stream_inner(&app))
-        .await
-        .map_err(|e| AppError::Other(e.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        if has_active_nemotron_stream() {
+            stop_nemotron_stream_inner(&app)
+        } else {
+            stop_moonshine_stream_inner(&app)
+        }
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?
 }
 
 #[tauri::command]
@@ -870,6 +1086,20 @@ pub async fn transcribe_local_audio_pcm(
         return Err(AppError::Other(format!(
             "Unsupported sample rate: {sample_rate}"
         )));
+    }
+
+    if let Some(nspec) = active_nemotron_spec(&app, &db) {
+        let app_clone = app.clone();
+        return tokio::task::spawn_blocking(move || {
+            let start = std::time::Instant::now();
+            let text = transcribe_pcm_with_nemotron(&app_clone, nspec, &samples, sample_rate)?;
+            Ok(LocalTranscriptResult {
+                text,
+                elapsed_ms: start.elapsed().as_millis() as u64,
+            })
+        })
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?;
     }
 
     if let Some(mspec) = active_moonshine_spec(&app, &db) {

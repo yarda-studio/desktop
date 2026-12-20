@@ -45,8 +45,13 @@ pub fn apply_remote_sync_records(
 pub fn reset_local_sync_state(
     replace_with_cloud: bool,
     db: State<Arc<Database>>,
+    song_store: State<SongStore>,
 ) -> std::result::Result<(), AppError> {
-    db.reset_local_sync_state(replace_with_cloud)
+    db.reset_local_sync_state(replace_with_cloud)?;
+    if let Ok(songs) = song_store.db() {
+        songs.sync_reset(replace_with_cloud)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]

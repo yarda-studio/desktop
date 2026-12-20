@@ -44,6 +44,36 @@ export async function fetchRemoteSyncRecords(cursor: number): Promise<RemoteSync
   }));
 }
 
+/** Pull records for a single self-synced collection (e.g. "songs") after `cursor`. */
+export async function fetchRemoteSyncCollection(
+  collection: string,
+  cursor: number,
+): Promise<RemoteSyncRecord[]> {
+  const supabase = getSupabase();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase
+    .from("sync_records")
+    .select("collection, record_id, data, deleted, client_updated_at, seq")
+    .eq("collection", collection)
+    .gt("seq", cursor)
+    .order("seq", { ascending: true })
+    .limit(500);
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  return (data || []).map((row) => ({
+    collection: row.collection,
+    record_id: row.record_id,
+    data: (row.data as Record<string, unknown>) || {},
+    deleted: Boolean(row.deleted),
+    client_updated_at: row.client_updated_at,
+    seq: row.seq,
+  }));
+}
+
 /** One record by its key, read on its own and without moving the pull cursor. */
 export async function fetchRemoteSyncRecord(collection: string, recordId: string): Promise<RemoteSyncRecord | null> {
   const supabase = getSupabase();

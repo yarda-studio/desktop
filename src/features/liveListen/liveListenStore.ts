@@ -6,17 +6,21 @@ import {
   api,
   type LocalSttDownloadProgress,
   type LocalSttStatus,
+  type OmtRuntimeDownloadProgress,
   type SearchResult,
 } from "../../lib/tauri.ts";
 import {
   computePcm16Rms,
+  formatOmtDeviceId,
   listAudioInputs,
+  parseOmtDeviceAddress,
   splitPcmFrames,
   startAudioCapture,
   type AudioCaptureSession,
   type AudioInputDevice,
   type ChannelMode,
 } from "./audioCapture.ts";
+import { createWebAudioMonitor, type AudioMonitorSession } from "./audioMonitor.ts";
 import type { ChapterVersePlain } from "./passageFollower.ts";
 import {
   SermonEngine,
@@ -46,10 +50,12 @@ export interface TranscriptEntry {
   highlights: TranscriptHighlight[];
 }
 
+export type DetectionMode = "notify" | "preview" | "auto_live";
+
 export interface LiveListenHandlers {
   onPreview?: (item: DetectedPassage) => void;
   onGoLive?: (item: DetectedPassage) => void;
-  onFollowStep?: (step: { verse?: number; part?: number }) => void;
+  onFollowStep?: (step: { verse?: number; part?: number }, activeRef?: ActiveScriptureRef) => void;
   onStrongsCue?: (query: string) => void;
 }
 
@@ -177,19 +183,41 @@ function extractContentTokens(text: string): string[] {
   return out;
 }
 
+export function resolveQuoteSearchModules(
+  primaryModule: string,
+  extraModules: readonly string[] = [],
+): string[] {
+  const primary = primaryModule.trim() || "KJV";
+  const seen = new Set<string>([primary]);
+  const out = [primary];
+  for (const m of extraModules) {
+    const clean = m.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
 export function filterQuoteSearchResults(
   phrase: string,
   results: SearchResult[],
+  cued = true,
 ): Array<{ book: string; chapter: number; verse: number; text: string }> {
   const spokenTokens = extractContentTokens(phrase);
   if (spokenTokens.length === 0) return [];
   const spokenSet = new Set(spokenTokens);
 
-  const scored: Array<{
-    overlap: number;
-    maxMatchedLen: number;
-    item: { book: string; chapter: number; verse: number; text: string };
-  }> = [];
+  const uniqueVerses = new Set(results.map((r) => `${r.book}|${r.chapter}|${r.verse}`)).size;
+
+  const byVerse = new Map<
+    string,
+    {
+      overlap: number;
+      maxMatchedLen: number;
+      item: { book: string; chapter: number; verse: number; text: string };
+    }
+  >();
 
   for (const r of results) {
     const verseTokens = extractContentTokens(r.text);
@@ -202,19 +230,28 @@ export function filterQuoteSearchResults(
       }
     }
     const strongOverlap = spokenTokens.length >= 4 && overlap >= 4;
-    // Also accept unique rare biblical hits when filler/accent noise dropped a few words
-    // (e.g. "Dar has done virtuously" -> "done" + "virtuously" matching only Proverbs 31:29).
-    const rarePhraseHit = results.length <= 3 && overlap >= 2 && maxMatchedLen >= 6;
-    const uniqueRareWordHit = results.length <= 2 && overlap >= 1 && maxMatchedLen >= 8;
+    // Also accept unique rare biblical hits only when the speaker explicitly cued a verse/quote,
+    // so uncued conversational speech doesn't fire false positives off 1-2 shared words.
+    const rarePhraseHit = cued && uniqueVerses <= 3 && overlap >= 2 && maxMatchedLen >= 6;
+    const uniqueRareWordHit = cued && uniqueVerses <= 2 && overlap >= 1 && maxMatchedLen >= 8;
     if (strongOverlap || rarePhraseHit || uniqueRareWordHit) {
-      scored.push({
-        overlap,
-        maxMatchedLen,
-        item: { book: r.book, chapter: r.chapter, verse: r.verse, text: r.text },
-      });
+      const key = `${r.book}|${r.chapter}|${r.verse}`;
+      const existing = byVerse.get(key);
+      if (
+        !existing ||
+        overlap > existing.overlap ||
+        (overlap === existing.overlap && maxMatchedLen > existing.maxMatchedLen)
+      ) {
+        byVerse.set(key, {
+          overlap,
+          maxMatchedLen,
+          item: { book: r.book, chapter: r.chapter, verse: r.verse, text: r.text },
+        });
+      }
     }
   }
 
+  const scored = Array.from(byVerse.values());
   scored.sort((a, b) => b.overlap - a.overlap || b.maxMatchedLen - a.maxMatchedLen);
   return scored.slice(0, 2).map((s) => s.item);
 }
@@ -240,6 +277,11 @@ export interface LiveListenPrefs {
   channelMode: ChannelMode;
   followAlong: boolean;
   smartListen: boolean;
+  detectionMode: DetectionMode;
+  /** Additional installed Bible module IDs included alongside the active primary Bible. */
+  searchModules: string[];
+  omtManualAddress: string;
+  monitorVolume: number;
 }
 
 export function loadSavedLiveListenPrefs(): LiveListenPrefs {
@@ -249,12 +291,32 @@ export function loadSavedLiveListenPrefs(): LiveListenPrefs {
     channelMode: "mix",
     followAlong: true,
     smartListen: false,
+    detectionMode: "notify",
+    searchModules: [],
+    omtManualAddress: "",
+    monitorVolume: 0.8,
   };
   try {
     if (typeof window === "undefined" || !window.localStorage) return defaults;
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<LiveListenPrefs>;
+    const searchModules = Array.isArray(parsed.searchModules)
+      ? Array.from(
+          new Set(
+            parsed.searchModules
+              .filter((m): m is string => typeof m === "string")
+              .map((m) => m.trim())
+              .filter(Boolean),
+          ),
+        )
+      : defaults.searchModules;
+    const detectionMode: DetectionMode =
+      parsed.detectionMode === "notify" ||
+      parsed.detectionMode === "preview" ||
+      parsed.detectionMode === "auto_live"
+        ? parsed.detectionMode
+        : defaults.detectionMode;
     return {
       sttMode:
         parsed.sttMode === "cloud" || parsed.sttMode === "local" || parsed.sttMode === "auto"
@@ -267,6 +329,16 @@ export function loadSavedLiveListenPrefs(): LiveListenPrefs {
           : defaults.channelMode,
       followAlong: typeof parsed.followAlong === "boolean" ? parsed.followAlong : defaults.followAlong,
       smartListen: typeof parsed.smartListen === "boolean" ? parsed.smartListen : defaults.smartListen,
+      detectionMode,
+      searchModules,
+      omtManualAddress:
+        typeof parsed.omtManualAddress === "string"
+          ? parsed.omtManualAddress.trim()
+          : defaults.omtManualAddress,
+      monitorVolume:
+        typeof parsed.monitorVolume === "number" && Number.isFinite(parsed.monitorVolume)
+          ? Math.max(0, Math.min(1, parsed.monitorVolume))
+          : defaults.monitorVolume,
     };
   } catch {
     return defaults;
@@ -283,12 +355,16 @@ function saveLiveListenPrefs(prefs: LiveListenPrefs) {
 }
 
 let activeAudioSession: AudioCaptureSession | null = null;
+let activeAudioDeviceId = "";
+let activeAudioMonitor: AudioMonitorSession | null = null;
 let activeSttController: SttController | null = null;
 let hostHandlers: LiveListenHandlers = {};
 let primarySearchModule = "KJV";
 let lastAutoPreviewKey = "";
 let lastManualInteractionMs = 0;
 let clip10sTimer: ReturnType<typeof setInterval> | null = null;
+let loadedFollowChapterKey = "";
+let anchorChapterFetchSeq = 0;
 
 function clearClip10sTimer() {
   if (clip10sTimer !== null) {
@@ -316,13 +392,25 @@ export interface LiveListenState {
   deviceId: string;
   devices: AudioInputDevice[];
   channelMode: ChannelMode;
+  omtAvailable: boolean;
+  omtDownloadSupported: boolean;
+  omtInstalling: boolean;
+  omtInstallProgress: OmtRuntimeDownloadProgress | null;
+  omtSources: string[];
+  omtManualAddress: string;
+  omtError: string | null;
+  monitorEnabled: boolean;
+  monitorVolume: number;
+  detectionMode: DetectionMode;
   autoLive: boolean;
   followAlong: boolean;
+  searchModules: string[];
   rmsLevel: number;
   transcriptLines: string[];
   transcriptEntries: TranscriptEntry[];
   interimText: string;
   detections: DetectedPassage[];
+  notificationItem: DetectedPassage | null;
   strongsCue: string | null;
   lastAutoLiveRef: DetectedPassage | null;
   localSttStatus: LocalSttStatus | null;
@@ -341,11 +429,19 @@ export interface LiveListenState {
   setSttMode: (mode: SttMode) => void;
   setDeviceId: (deviceId: string) => void;
   setChannelMode: (mode: ChannelMode) => void;
+  setOmtManualAddress: (address: string) => void;
+  setMonitorEnabled: (enabled: boolean) => Promise<void>;
+  setMonitorVolume: (volume: number) => void;
+  refreshOmtStatus: () => Promise<void>;
+  installOmtRuntime: () => Promise<void>;
+  setDetectionMode: (mode: DetectionMode) => void;
   setAutoLive: (enabled: boolean) => void;
   setFollowAlong: (enabled: boolean) => void;
+  setSearchModules: (modules: string[]) => void;
+  dismissNotification: () => void;
   setSmartListen: (enabled: boolean) => Promise<void>;
   armStandbyIfEnabled: () => Promise<void>;
-  refreshDevices: () => Promise<void>;
+  refreshDevices: (requestPermission?: boolean, forceProbe?: boolean) => Promise<void>;
   refreshLocalSttStatus: () => Promise<void>;
   downloadLocalModel: (modelId?: string) => Promise<void>;
   updateMoonshineRuntime: () => Promise<void>;
@@ -365,6 +461,7 @@ export interface LiveListenState {
     activeRef?: ActiveScriptureRef | null;
     queuedRefs?: ActiveScriptureRef[];
     chapterVerses?: ChapterVersePlain[];
+    chapterRef?: { book: string; chapter: number } | null;
     splitParts?: string[];
     currentPart?: number;
   }) => void;
@@ -543,13 +640,18 @@ export function attachDetectionsToEntries(
 }
 
 const engine = new SermonEngine({
-  async localQuoteSearch(phrase) {
+  async localQuoteSearch(phrase, quoteOpts) {
+    const cued = quoteOpts?.cued ?? false;
     const tokens = extractContentTokens(phrase);
     if (tokens.length === 0) return [];
+    const modules = resolveQuoteSearchModules(
+      primarySearchModule,
+      useLiveListenStore.getState().searchModules,
+    );
     const opts = {
-      modules: [primarySearchModule || "KJV"],
+      modules,
       page: 0,
-      page_size: 8,
+      page_size: Math.min(24, 8 * modules.length),
     };
 
     const byLen = [...tokens].sort((a, b) => b.length - a.length);
@@ -560,10 +662,10 @@ const engine = new SermonEngine({
     if (byLen.length >= 4) {
       queries.push(byLen.slice(0, 4).join(" "));
     }
-    if (byLen.length >= 2) {
+    if (cued && byLen.length >= 2) {
       queries.push(byLen.slice(0, 2).join(" "));
     }
-    if (byLen[0] && byLen[0].length >= 8) {
+    if (cued && byLen[0] && byLen[0].length >= 8) {
       queries.push(byLen[0]);
     }
 
@@ -572,7 +674,7 @@ const engine = new SermonEngine({
       if (!q || seenQueries.has(q)) continue;
       seenQueries.add(q);
       const results = await api.search(q, opts);
-      const hits = filterQuoteSearchResults(phrase, results);
+      const hits = filterQuoteSearchResults(phrase, results, cued);
       if (hits.length > 0) return hits;
     }
     return [];
@@ -584,6 +686,7 @@ const engine = new SermonEngine({
       localDecision = await api.classifyLocalSermonTranscript(
         req.transcriptWindow,
         Boolean(req.force),
+        Boolean(req.cued),
       );
       const localHits = localDecision.results.map((h) => ({
         book: h.book,
@@ -677,19 +780,44 @@ const engine = new SermonEngine({
     };
   },
 
+  onAnchorChange(anchor) {
+    const mod = primarySearchModule || "KJV";
+    const key = `${mod}|${anchor.book}|${anchor.chapter}`;
+    if (key === loadedFollowChapterKey) return;
+    const seq = ++anchorChapterFetchSeq;
+    void api
+      .getChapter(mod, anchor.book, anchor.chapter)
+      .then((ch) => {
+        if (seq !== anchorChapterFetchSeq || !ch || ch.verses.length === 0) return;
+        loadedFollowChapterKey = key;
+        engine.setContext({
+          chapterRef: { book: ch.book, chapter: ch.chapter },
+          chapterVerses: ch.verses.map((v) => ({
+            verse: v.verse,
+            text: v.spans.map((s) => s.text).join(""),
+          })),
+        });
+      })
+      .catch(() => {});
+  },
+
   onDetections(items) {
+    const primary = items[0];
+    const shouldNotify = Boolean(
+      primary && primary.confidence === "match" && primary.source !== "follow_along",
+    );
     useLiveListenStore.setState((s) => ({
       detections: items,
       transcriptEntries: attachDetectionsToEntries(s.transcriptEntries, items),
+      notificationItem: shouldNotify ? primary : s.notificationItem,
     }));
-    const primary = items[0];
     const state = useLiveListenStore.getState();
-    // Preview-first: automatically stage high-confidence matches into Preview when Auto-Live is off,
-    // provided the operator isn't actively navigating elsewhere.
+    // Preview-first: only auto-stage high-confidence matches into Preview when user chose `preview` mode.
     if (
       primary &&
       primary.confidence === "match" &&
-      !state.autoLive &&
+      primary.source !== "follow_along" &&
+      state.detectionMode === "preview" &&
       Date.now() - lastManualInteractionMs >= 2_500
     ) {
       const key = refKey(primary);
@@ -700,9 +828,9 @@ const engine = new SermonEngine({
     }
   },
 
-  onFollowStep(step) {
+  onFollowStep(step, activeRef) {
     if (!useLiveListenStore.getState().followAlong) return;
-    hostHandlers.onFollowStep?.(step);
+    hostHandlers.onFollowStep?.(step, activeRef);
   },
 
   onStrongsCue(query) {
@@ -726,48 +854,90 @@ export function setLiveListenHandlers(handlers: LiveListenHandlers): () => void 
 }
 
 const initialPrefs = loadSavedLiveListenPrefs();
+engine.setAutoLive(initialPrefs.detectionMode === "auto_live");
 
-function persistPrefs(s: Pick<LiveListenState, "sttMode" | "deviceId" | "channelMode" | "followAlong" | "smartListen">) {
+function persistPrefs(
+  s: Pick<
+    LiveListenState,
+    | "sttMode"
+    | "deviceId"
+    | "channelMode"
+    | "followAlong"
+    | "smartListen"
+    | "detectionMode"
+    | "searchModules"
+    | "omtManualAddress"
+    | "monitorVolume"
+  >,
+) {
   saveLiveListenPrefs({
     sttMode: s.sttMode,
     deviceId: s.deviceId,
     channelMode: s.channelMode,
     followAlong: s.followAlong,
     smartListen: s.smartListen,
+    detectionMode: s.detectionMode,
+    searchModules: s.searchModules,
+    omtManualAddress: s.omtManualAddress,
+    monitorVolume: s.monitorVolume,
   });
+}
+
+async function syncAudioMonitor(enabled: boolean, volume: number): Promise<void> {
+  if (!enabled && !activeAudioMonitor) return;
+  if (!activeAudioMonitor) {
+    activeAudioMonitor = createWebAudioMonitor(enabled, volume);
+  }
+  activeAudioMonitor.setVolume(volume);
+  await activeAudioMonitor.setEnabled(enabled);
 }
 
 async function ensureAudioCaptureSession(
   standby: boolean,
   setRms: (rmsLevel: number) => void,
 ): Promise<AudioCaptureSession> {
-  if (activeAudioSession) {
+  const s = useLiveListenStore.getState();
+  const desiredDeviceId = s.deviceId || "";
+  await syncAudioMonitor(s.monitorEnabled, s.monitorVolume);
+  if (activeAudioSession && activeAudioDeviceId === desiredDeviceId) {
     activeAudioSession.setStandby(standby);
     activeAudioSession.setPaused(false);
+    activeAudioSession.setMonitorEnabled(s.monitorEnabled);
     return activeAudioSession;
   }
-  const s = useLiveListenStore.getState();
+  if (activeAudioSession) {
+    const stale = activeAudioSession;
+    activeAudioSession = null;
+    activeAudioDeviceId = "";
+    await stale.stop().catch(() => {});
+  }
   const audio = await startAudioCapture({
-    deviceId: s.deviceId || undefined,
+    deviceId: desiredDeviceId || undefined,
     channelMode: s.channelMode,
     paused: false,
     standby,
+    monitorEnabled: s.monitorEnabled,
     onLevel: setRms,
+    onMonitorAudio(samples, sampleRate) {
+      activeAudioMonitor?.pushSamples(samples, sampleRate);
+    },
     onPcmFrame(pcm) {
       activeSttController?.pushPcmFrame(pcm);
     },
     onSpeechSegment(segment) {
+      if (activeSttController?.streamsLivePcm) return;
       const hint = engine.getTranscriptWindow().slice(-140);
       activeSttController?.pushSpeechSegment(segment, hint || undefined);
     },
   });
   activeAudioSession = audio;
+  activeAudioDeviceId = desiredDeviceId;
   return audio;
 }
 
 async function replayBacklogIntoStt(stt: SttController, backlog: Int16Array): Promise<void> {
   if (backlog.length === 0 || computePcm16Rms(backlog) < 0.008) return;
-  if (stt.provider === "local") {
+  if (!stt.streamsLivePcm) {
     const hint = engine.getTranscriptWindow().slice(-140);
     stt.pushSpeechSegment(backlog, hint || undefined);
     return;
@@ -876,13 +1046,25 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
   deviceId: initialPrefs.deviceId,
   devices: [],
   channelMode: initialPrefs.channelMode,
-  autoLive: false,
+  omtAvailable: false,
+  omtDownloadSupported: true,
+  omtInstalling: false,
+  omtInstallProgress: null,
+  omtSources: [],
+  omtManualAddress: initialPrefs.omtManualAddress,
+  omtError: null,
+  monitorEnabled: false,
+  monitorVolume: initialPrefs.monitorVolume,
+  detectionMode: initialPrefs.detectionMode,
+  autoLive: initialPrefs.detectionMode === "auto_live",
   followAlong: initialPrefs.followAlong,
+  searchModules: initialPrefs.searchModules,
   rmsLevel: 0,
   transcriptLines: [],
   transcriptEntries: [],
   interimText: "",
   detections: [],
+  notificationItem: null,
   strongsCue: null,
   lastAutoLiveRef: null,
   localSttStatus: null,
@@ -911,13 +1093,32 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
   },
 
   setDeviceId(deviceId) {
-    set({ deviceId });
+    set({ deviceId, error: null });
     persistPrefs({ ...get(), deviceId });
-    // If Smart Listen standby is warm on the old device, re-arm onto the selected device.
-    if (get().standbyArmed && !get().listening && activeAudioSession) {
+    activeAudioMonitor?.clear();
+    // If standby or audio monitoring is running on the old device, switch onto the new device.
+    if ((get().standbyArmed || get().monitorEnabled) && !get().listening && activeAudioSession) {
       const old = activeAudioSession;
       activeAudioSession = null;
-      void old.stop().catch(() => {}).then(() => get().armStandbyIfEnabled());
+      activeAudioDeviceId = "";
+      void old
+        .stop()
+        .catch(() => {})
+        .then(async () => {
+          if (get().monitorEnabled) {
+            try {
+              await ensureAudioCaptureSession(true, (rmsLevel) => set({ rmsLevel }));
+            } catch (err) {
+              set({
+                monitorEnabled: false,
+                rmsLevel: 0,
+                error: formatInvokeError(err, "Couldn't switch audio monitor input."),
+              });
+            }
+          } else {
+            await get().armStandbyIfEnabled();
+          }
+        });
     }
   },
 
@@ -927,14 +1128,137 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
     persistPrefs({ ...get(), channelMode });
   },
 
-  setAutoLive(autoLive) {
-    set({ autoLive });
+  setOmtManualAddress(omtManualAddress) {
+    const clean = omtManualAddress.trim();
+    const prevManualId = get().omtManualAddress ? formatOmtDeviceId(get().omtManualAddress) : "";
+    const nextDeviceId =
+      clean && (get().deviceId === prevManualId || !get().deviceId)
+        ? formatOmtDeviceId(clean)
+        : !clean && get().deviceId === prevManualId
+          ? ""
+          : get().deviceId;
+    set({ omtManualAddress: clean, deviceId: nextDeviceId, omtError: null });
+    persistPrefs({ ...get(), omtManualAddress: clean, deviceId: nextDeviceId });
+  },
+
+  async setMonitorEnabled(enabled) {
+    set({ monitorEnabled: enabled, error: null });
+    try {
+      await syncAudioMonitor(enabled, get().monitorVolume);
+      if (enabled) {
+        if (activeAudioSession) {
+          activeAudioSession.setMonitorEnabled(true);
+        } else if (!get().listening && !get().starting) {
+          await ensureAudioCaptureSession(true, (rmsLevel) => set({ rmsLevel }));
+        }
+      } else {
+        activeAudioSession?.setMonitorEnabled(false);
+        if (!get().listening && !get().smartListen && activeAudioSession) {
+          const audio = activeAudioSession;
+          activeAudioSession = null;
+          activeAudioDeviceId = "";
+          await audio.stop().catch(() => {});
+          set({ standbyArmed: false, rmsLevel: 0 });
+        }
+      }
+    } catch (err) {
+      await syncAudioMonitor(false, get().monitorVolume).catch(() => {});
+      set({
+        monitorEnabled: false,
+        error: formatInvokeError(err, "Couldn't start audio monitoring."),
+      });
+    }
+  },
+
+  setMonitorVolume(volume) {
+    const clamped = Math.max(0, Math.min(1, volume));
+    set({ monitorVolume: clamped });
+    activeAudioMonitor?.setVolume(clamped);
+    persistPrefs({ ...get(), monitorVolume: clamped });
+  },
+
+  async refreshOmtStatus() {
+    try {
+      const status = await api.omtStatus();
+      set({
+        omtAvailable: status.available,
+        omtDownloadSupported: status.download_supported,
+        omtError: status.error,
+      });
+    } catch {
+      // Ignore in non-Tauri environments.
+    }
+  },
+
+  async installOmtRuntime() {
+    if (get().omtInstalling) return;
+    set({
+      omtInstalling: true,
+      omtInstallProgress: {
+        status: "downloading",
+        phase: "Starting OMT download...",
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        percent: 0,
+      },
+      omtError: null,
+    });
+    let unlisten: (() => void) | null = null;
+    try {
+      try {
+        unlisten = await listen<OmtRuntimeDownloadProgress>("omt-runtime-download-progress", (e) => {
+          set({ omtInstallProgress: e.payload });
+        });
+      } catch {
+        // Ignore in non-Tauri environments.
+      }
+      const status = await api.omtInstallRuntime();
+      set({
+        omtAvailable: status.available,
+        omtDownloadSupported: status.download_supported,
+        omtInstalling: false,
+        omtInstallProgress: null,
+        omtError: status.error,
+      });
+      await get().refreshDevices(false, false);
+    } catch (err) {
+      set({
+        omtInstalling: false,
+        omtInstallProgress: null,
+        omtError: formatInvokeError(err, "Couldn't install OMT runtime."),
+      });
+    } finally {
+      unlisten?.();
+    }
+  },
+
+  setDetectionMode(detectionMode) {
+    const autoLive = detectionMode === "auto_live";
+    set({ detectionMode, autoLive });
     engine.setAutoLive(autoLive);
+    persistPrefs({ ...get(), detectionMode });
+  },
+
+  setAutoLive(autoLive) {
+    const detectionMode: DetectionMode = autoLive ? "auto_live" : "notify";
+    set({ autoLive, detectionMode });
+    engine.setAutoLive(autoLive);
+    persistPrefs({ ...get(), detectionMode });
+  },
+
+  dismissNotification() {
+    set({ notificationItem: null });
   },
 
   setFollowAlong(followAlong) {
     set({ followAlong });
     persistPrefs({ ...get(), followAlong });
+  },
+
+  setSearchModules(modules) {
+    const clean = Array.from(new Set(modules.map((m) => m.trim()).filter(Boolean)));
+    set({ searchModules: clean });
+    persistPrefs({ ...get(), searchModules: clean });
   },
 
   async setSmartListen(smartListen) {
@@ -945,11 +1269,14 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
       if (!state.listening) {
         await state.armStandbyIfEnabled();
       }
-    } else if (!state.listening && activeAudioSession) {
+    } else if (!state.listening && !state.monitorEnabled && activeAudioSession) {
       const audio = activeAudioSession;
       activeAudioSession = null;
+      activeAudioDeviceId = "";
       await audio.stop().catch(() => {});
       set({ standbyArmed: false, rmsLevel: 0 });
+    } else if (!state.listening && state.monitorEnabled) {
+      set({ standbyArmed: false });
     }
   },
 
@@ -971,16 +1298,49 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
     }
   },
 
-  async refreshDevices() {
-    try {
-      const devices = await listAudioInputs();
-      set((s) => ({
+  async refreshDevices(requestPermission = false, forceProbe = false) {
+    const [devicesRes, omtDiscoveryRes, omtStatusRes] = await Promise.allSettled([
+      listAudioInputs(requestPermission, forceProbe),
+      api.omtDiscoverSources(),
+      api.omtStatus(),
+    ]);
+
+    set((s) => {
+      const devices = devicesRes.status === "fulfilled" ? devicesRes.value : s.devices;
+      const omtAvailable =
+        omtStatusRes.status === "fulfilled"
+          ? omtStatusRes.value.available
+          : omtDiscoveryRes.status === "fulfilled"
+            ? omtDiscoveryRes.value.available
+            : s.omtAvailable;
+      const omtDownloadSupported =
+        omtStatusRes.status === "fulfilled"
+          ? omtStatusRes.value.download_supported
+          : s.omtDownloadSupported;
+      const omtSources =
+        omtDiscoveryRes.status === "fulfilled" ? omtDiscoveryRes.value.sources : s.omtSources;
+      const omtError =
+        omtDiscoveryRes.status === "fulfilled"
+          ? omtDiscoveryRes.value.error
+          : s.omtError;
+
+      const selectedOmt = parseOmtDeviceAddress(s.deviceId);
+      const keepSelected = selectedOmt
+        ? omtSources.includes(selectedOmt) ||
+          selectedOmt === s.omtManualAddress.trim() ||
+          s.listening ||
+          s.monitorEnabled
+        : Boolean(s.deviceId && devices.some((d) => d.deviceId === s.deviceId));
+
+      return {
         devices,
-        deviceId: s.deviceId && devices.some((d) => d.deviceId === s.deviceId) ? s.deviceId : "",
-      }));
-    } catch {
-      // Ignore enumerate failure when permissions have not yet been granted.
-    }
+        omtAvailable,
+        omtDownloadSupported,
+        omtSources,
+        omtError,
+        deviceId: keepSelected ? s.deviceId : "",
+      };
+    });
   },
 
   async refreshLocalSttStatus() {
@@ -994,6 +1354,9 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
         localSermonMlStatus,
         error: localSttStatus.ready ? null : s.error,
       }));
+      if (localSttStatus.moonshine_ready || localSttStatus.nemotron_ready) {
+        void api.prewarmLocalStt().catch(() => {});
+      }
     } catch {
       // Ignore in non-Tauri unit test environments.
     }
@@ -1009,6 +1372,10 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
       get,
       set,
     );
+    const updated = get().localSttStatus;
+    if (updated?.moonshine_ready || updated?.nemotron_ready) {
+      void api.prewarmLocalStt().catch(() => {});
+    }
   },
 
   async updateMoonshineRuntime() {
@@ -1099,47 +1466,51 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
     engine.setAutoLive(state.autoLive);
 
     try {
-      const stt = await startSttController(state.sttMode, {
-        onTranscript(chunk) {
-          if (useLiveListenStore.getState().paused) return;
-          if (chunk.isFinal) {
-            const cleaned = normalizeTranscriptPunctuation(chunk.text);
-            if (cleaned) {
-              set((s) => ({
-                transcriptLines: [...s.transcriptLines.slice(-5), cleaned],
-                transcriptEntries: appendFinalChunkToEntries(s.transcriptEntries, cleaned),
-                interimText: "",
-              }));
-            } else {
-              set({ interimText: "" });
-            }
-          } else {
-            set({ interimText: chunk.text });
-          }
-          engine.ingestTranscript({
-            text: chunk.text,
-            isFinal: chunk.isFinal,
-            skipAi: chunk.handlesDetectionExternally,
-          });
-        },
-        onDetection(response) {
-          if (useLiveListenStore.getState().paused) return;
-          engine.ingestExternalDetection(response);
-        },
-        onProviderChange(provider, fallbackNote) {
-          set({ activeProvider: provider, providerNote: fallbackNote ?? null });
-        },
-        onError(message) {
-          set({ error: message });
-        },
-      });
-      activeSttController = stt;
-
       const hadWarmBacklog = Boolean(activeAudioSession && state.standbyArmed);
       const backlog = hadWarmBacklog ? activeAudioSession!.getRecentAudio(10_000) : new Int16Array(0);
-      await ensureAudioCaptureSession(false, (rmsLevel) => set({ rmsLevel }));
 
-      await get().refreshDevices();
+      // Run mic capture initialization and STT connection concurrently so startup feels instant.
+      const [stt] = await Promise.all([
+        startSttController(state.sttMode, {
+          onTranscript(chunk) {
+            if (useLiveListenStore.getState().paused) return;
+            if (chunk.isFinal) {
+              const cleaned = normalizeTranscriptPunctuation(chunk.text);
+              if (cleaned) {
+                set((s) => ({
+                  transcriptLines: [...s.transcriptLines.slice(-5), cleaned],
+                  transcriptEntries: appendFinalChunkToEntries(s.transcriptEntries, cleaned),
+                  interimText: "",
+                }));
+              } else {
+                set({ interimText: "" });
+              }
+            } else {
+              set({ interimText: chunk.text });
+            }
+            engine.ingestTranscript({
+              text: chunk.text,
+              isFinal: chunk.isFinal,
+              skipAi: chunk.handlesDetectionExternally,
+            });
+          },
+          onDetection(response) {
+            if (useLiveListenStore.getState().paused) return;
+            engine.ingestExternalDetection(response);
+          },
+          onProviderChange(provider, fallbackNote) {
+            set({ activeProvider: provider, providerNote: fallbackNote ?? null });
+          },
+          onError(message) {
+            set({ error: message });
+          },
+        }, state.localSttStatus).then((ctrl) => {
+          activeSttController = ctrl;
+          return ctrl;
+        }),
+        ensureAudioCaptureSession(false, (rmsLevel) => set({ rmsLevel })),
+      ]);
+
       useAssistantDock.getState().openTab("listen");
       set({
         listening: true,
@@ -1148,6 +1519,7 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
         panelOpen: true,
         activeProvider: stt.provider,
       });
+      void get().refreshDevices();
 
       if (backlog.length > 0) {
         void replayBacklogIntoStt(stt, backlog);
@@ -1155,18 +1527,19 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
     } catch (err) {
       await activeSttController?.stop().catch(() => {});
       activeSttController = null;
-      if (get().smartListen && activeAudioSession) {
+      if ((get().smartListen || get().monitorEnabled) && activeAudioSession) {
         activeAudioSession.setStandby(true);
         set({
           listening: false,
           starting: false,
-          standbyArmed: true,
+          standbyArmed: get().smartListen,
           activeProvider: null,
           error: err instanceof Error ? err.message : String(err),
         });
       } else {
         await activeAudioSession?.stop().catch(() => {});
         activeAudioSession = null;
+        activeAudioDeviceId = "";
         set({
           listening: false,
           starting: false,
@@ -1185,14 +1558,14 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
     activeSttController = null;
     await stt?.stop().catch(() => {});
 
-    if (get().smartListen && activeAudioSession) {
+    if ((get().smartListen || get().monitorEnabled) && activeAudioSession) {
       activeAudioSession.setPaused(false);
       activeAudioSession.setStandby(true);
       set({
         listening: false,
         starting: false,
         paused: false,
-        standbyArmed: true,
+        standbyArmed: get().smartListen,
         recording10s: false,
         recording10sRemaining: 0,
         activeProvider: null,
@@ -1203,7 +1576,10 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
 
     const audio = activeAudioSession;
     activeAudioSession = null;
+    activeAudioDeviceId = "";
     await audio?.stop().catch(() => {});
+    await activeAudioMonitor?.stop().catch(() => {});
+    activeAudioMonitor = null;
     set({
       listening: false,
       starting: false,
@@ -1220,16 +1596,21 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
   async teardown() {
     clearClip10sTimer();
     const audio = activeAudioSession;
+    const monitor = activeAudioMonitor;
     const stt = activeSttController;
     activeAudioSession = null;
+    activeAudioDeviceId = "";
+    activeAudioMonitor = null;
     activeSttController = null;
     await audio?.stop().catch(() => {});
+    await monitor?.stop().catch(() => {});
     await stt?.stop().catch(() => {});
     set({
       listening: false,
       starting: false,
       paused: false,
       standbyArmed: false,
+      monitorEnabled: false,
       recording10s: false,
       recording10sRemaining: 0,
       activeProvider: null,
@@ -1297,9 +1678,11 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
 
   clearDetections() {
     lastAutoPreviewKey = "";
+    loadedFollowChapterKey = "";
     engine.reset();
     set({
       detections: [],
+      notificationItem: null,
       strongsCue: null,
       lastAutoLiveRef: null,
       transcriptLines: [],
@@ -1327,10 +1710,20 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
     if (ctx.moduleId) {
       primarySearchModule = ctx.moduleId;
     }
+    const anchored = engine.getAnchoredChapterRef();
+    const ctxChapter = ctx.chapterRef ?? (ctx.activeRef ? { book: ctx.activeRef.book, chapter: ctx.activeRef.chapter } : null);
+    const anchoredElsewhere = Boolean(
+      anchored &&
+        ctxChapter &&
+        (anchored.book !== ctxChapter.book || anchored.chapter !== ctxChapter.chapter),
+    );
+    if (!anchoredElsewhere && ctx.chapterVerses && ctxChapter) {
+      loadedFollowChapterKey = `${primarySearchModule || "KJV"}|${ctxChapter.book}|${ctxChapter.chapter}`;
+    }
     engine.setContext({
       activeRef: ctx.activeRef,
       queuedRefs: ctx.queuedRefs,
-      chapterVerses: ctx.chapterVerses,
+      ...(anchoredElsewhere ? {} : { chapterVerses: ctx.chapterVerses, chapterRef: ctxChapter }),
       splitParts: ctx.splitParts,
       currentPart: ctx.currentPart,
     });

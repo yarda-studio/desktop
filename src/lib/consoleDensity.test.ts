@@ -68,6 +68,8 @@ describe("consoleDensity", () => {
 
     assert.equal(balanced["--c-verse-text"], "14px");
     assert.equal(compact["--c-verse-text"], "13px");
+    assert.ok(parseFloat(balanced["--c-verse-lh"]) > parseFloat(compact["--c-verse-lh"]));
+    assert.ok(parseFloat(balanced["--c-verse-py"]) > parseFloat(compact["--c-verse-py"]));
     assert.ok(parseFloat(roomy["--c-shell-pad"]) > parseFloat(balanced["--c-shell-pad"]));
     assert.ok(parseFloat(balanced["--c-shell-pad"]) > parseFloat(compact["--c-shell-pad"]));
     assert.ok(parseFloat(compact["--c-shell-pad"]) > parseFloat(maxCompact["--c-shell-pad"]));

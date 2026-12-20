@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { songsApi, type Song } from "./api";
 import { openHymnarySearch, sourceLine, withSource } from "./hymnary";
+import { stripOuterQuotes } from "./pasteParser";
 
 /** Pasted text -> sections, via the same parser the importer uses. */
 export default function PasteLyrics({ song, onChange, onDone }: {
@@ -17,8 +18,7 @@ export default function PasteLyrics({ song, onChange, onDone }: {
       return;
     }
     try {
-      const [parsed] = await songsApi.parseImport("", text);
-      // Fill details only where the user hasn't already typed something.
+      const [parsed] = await songsApi.parseImport("", stripOuterQuotes(text));
       onChange({
         title: song.title.trim() ? song.title : parsed.title,
         author: song.author || parsed.author,
@@ -35,31 +35,53 @@ export default function PasteLyrics({ song, onChange, onDone }: {
   }
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
-      <p className="text-[12px] text-on-surface-variant font-body-ui leading-relaxed">
-        Paste the full lyrics. Blank lines separate sections; headings like “Verse 1” or “[Chorus]” are recognised and repeated blocks reuse one section.
-        {song.sections.length > 0 && " This replaces the current lyrics."}
-      </p>
+    <div data-local-undo="true" className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">
+      <div className="rounded-xl border border-outline-variant/60 bg-surface-container-low/55 px-3.5 py-2.5 text-[12px] text-on-surface-variant font-body-ui leading-relaxed">
+        Paste full lyrics below. Blank lines separate sections, headings like <strong className="text-on-surface">Verse 1</strong> or <strong className="text-on-surface">[Chorus]</strong> are detected automatically, and repeated blocks reuse one section.
+        {song.sections.length > 0 && " Applying will replace your current sections."}
+      </div>
       <textarea
         value={text}
         onChange={(e) => setText(e.target.value)}
-        rows={14}
+        onKeyDown={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && text.trim()) {
+            e.preventDefault();
+            void apply();
+          }
+        }}
+        rows={12}
         autoFocus
-        className="field w-full rounded-md px-3 py-2 text-[13px] font-body-ui text-on-surface outline-none resize-y"
+        placeholder={"Amazing Grace\n\nVerse 1\nAmazing grace, how sweet the sound\nThat saved a wretch like me…"}
+        className="field w-full rounded-xl px-3.5 py-2.5 text-[13.5px] font-body-ui text-on-surface outline-none resize-y leading-relaxed"
       />
       <label className="block">
-        <span className="field-label">Source link (kept in Notes)</span>
+        <span className="field-label">Source link (optional, saved in Notes)</span>
         <input value={source} onChange={(e) => setSource(e.target.value)} placeholder="https://hymnary.org/text/…" className="field-input" />
       </label>
       <p className="text-[12px] text-on-surface-variant font-body-ui leading-relaxed">
-        Need lyrics?{" "}
-        <button onClick={() => void openHymnarySearch(song.title)} className="text-primary hover:underline">Search Hymnary.org</button>
-        {" "}in your browser, copy a public-domain text, and paste it above. Please only use texts that are in the public domain.
+        Need public-domain lyrics?{" "}
+        <button type="button" onClick={() => void openHymnarySearch(song.title)} className="text-primary font-medium hover:underline">
+          Search Hymnary.org
+        </button>{" "}
+        and paste the text above.
       </p>
       {error && <p className="text-[12px] text-error font-body-ui">{error}</p>}
-      <div className="flex gap-2">
-        <button disabled={!text.trim()} onClick={() => void apply()} className="btn-primary rounded-md px-3 py-1.5 text-[12px] font-body-ui disabled:opacity-40">Split into sections</button>
-        <button onClick={onDone} className="ctl rounded-md px-3 py-1.5 text-[12px] font-body-ui text-on-surface-variant">Cancel</button>
+      <div className="flex items-center gap-2 pt-1">
+        <button
+          type="button"
+          disabled={!text.trim()}
+          onClick={() => void apply()}
+          className="btn-primary rounded-lg px-3.5 py-1.5 text-[12.5px] font-body-ui font-semibold disabled:opacity-40"
+        >
+          Split into sections
+        </button>
+        <button
+          type="button"
+          onClick={onDone}
+          className="ctl rounded-lg px-3.5 py-1.5 text-[12.5px] font-body-ui font-medium text-on-surface-variant"
+        >
+          Back to lyrics
+        </button>
       </div>
     </div>
   );

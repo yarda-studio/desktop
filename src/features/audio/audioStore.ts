@@ -6,8 +6,10 @@ import {
   type AudioDeliveryMode,
   type AudioPreferences,
 } from "../../lib/tauri";
+import { formatAudioError } from "./audioErrors";
 
 export type AudioStyle = "normal" | "theatrical";
+export type AudioFailedAction = "play" | "save_chapter" | "download_book";
 export type { AudioDeliveryMode };
 
 export interface AudioChapterRef {
@@ -31,6 +33,10 @@ interface AudioState {
   playing: boolean;
   loading: boolean;
   error: string | null;
+  failedAction: AudioFailedAction | null;
+  failedBook: string | null;
+  engineRecoveryKey: number;
+  engineCrashed: boolean;
   currentTime: number;
   duration: number;
   cached: boolean;
@@ -71,12 +77,15 @@ interface AudioState {
   setPlaybackRate: (rate: number) => void;
   setAutoAdvance: (v: boolean) => void;
   setFollowVerse: (v: boolean) => void;
+  clearError: () => void;
+  retryError: (fallbackBook?: string, fallbackChapter?: number) => void;
 
   // Engine internal state updaters
   _setPlaybackState: (patch: Partial<Pick<
     AudioState,
-    "activeRef" | "loadedStyle" | "playingVerse" | "playing" | "loading" | "error" | "currentTime" | "duration" | "cached"
+    "activeRef" | "loadedStyle" | "playingVerse" | "playing" | "loading" | "error" | "failedAction" | "failedBook" | "currentTime" | "duration" | "cached"
   >>) => void;
+  _reportEngineCrash: () => void;
 }
 
 let nextReqId = 1;
@@ -108,6 +117,10 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   playing: false,
   loading: false,
   error: null,
+  failedAction: null,
+  failedBook: null,
+  engineRecoveryKey: 0,
+  engineCrashed: false,
   currentTime: 0,
   duration: 0,
   cached: false,
@@ -141,14 +154,21 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       playing: false,
       loading: false,
       error: null,
+      failedAction: null,
+      failedBook: null,
       playRequest: null,
     }),
 
   playChapter: (book, chapter, verse = null) => {
-    const { style, deliveryMode } = get();
+    const { style, deliveryMode, engineCrashed, engineRecoveryKey } = get();
     set({
       playerOpen: true,
       error: null,
+      failedAction: null,
+      failedBook: null,
+      ...(engineCrashed
+        ? { engineCrashed: false, engineRecoveryKey: engineRecoveryKey + 1 }
+        : {}),
       playRequest: {
         id: nextReqId++,
         book,
@@ -162,10 +182,12 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   },
 
   togglePlayPause: (fallbackBook, fallbackChapter) => {
-    const { activeRef, loadedStyle, style } = get();
-    if (!activeRef || loadedStyle !== style) {
-      if (fallbackBook && fallbackChapter) {
-        get().playChapter(fallbackBook, fallbackChapter, 1);
+    const { activeRef, loadedStyle, style, error, duration, loading, playingVerse } = get();
+    if (!loading && (error !== null || duration <= 0 || !activeRef || loadedStyle !== style)) {
+      const targetBook = activeRef?.book ?? fallbackBook;
+      const targetChapter = activeRef?.chapter ?? fallbackChapter;
+      if (targetBook && targetChapter) {
+        get().playChapter(targetBook, targetChapter, playingVerse ?? 1);
       }
       return;
     }
@@ -179,7 +201,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   setStyle: (style) => {
     const prev = get();
     if (prev.style === style && prev.loadedStyle === style) return;
-    set({ style, error: null });
+    set({ style, error: null, failedAction: null, failedBook: null });
     persistPrefs({ ...prev, style });
 
     if (prev.activeRef) {
@@ -201,7 +223,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   setDeliveryMode: (deliveryMode) => {
     const prev = get();
     if (prev.deliveryMode === deliveryMode) return;
-    set({ deliveryMode, error: null });
+    set({ deliveryMode, error: null, failedAction: null, failedBook: null });
     persistPrefs({ ...prev, deliveryMode });
 
     // If the user switches to Download mode while actively streaming a chapter,
@@ -217,7 +239,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     const targetStyle = loadedStyle ?? style;
     const targetBook = activeRef.book;
     const targetChapter = activeRef.chapter;
-    set({ savingChapter: true, error: null });
+    set({ savingChapter: true, error: null, failedAction: null, failedBook: null });
     try {
       await api.getKjvAudioChapter(targetStyle, targetBook, targetChapter, "download");
       const cur = get();
@@ -229,7 +251,14 @@ export const useAudioStore = create<AudioState>((set, get) => ({
         set({ cached: true });
       }
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : String(err) });
+      console.warn("[audio] save chapter offline failed:", err);
+      set({
+        error:
+          formatAudioError(err, { context: "save_chapter" }) ??
+          "Couldn't save this chapter offline. Please try again.",
+        failedAction: "save_chapter",
+        failedBook: null,
+      });
     } finally {
       set({ savingChapter: false });
     }
@@ -241,6 +270,8 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     set({
       downloadingBook: { book, style, completed: 0, total: 0 },
       error: null,
+      failedAction: null,
+      failedBook: null,
     });
     let unlisten: (() => void) | null = null;
     try {
@@ -266,7 +297,14 @@ export const useAudioStore = create<AudioState>((set, get) => ({
         set({ cached: true });
       }
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : String(err) });
+      console.warn("[audio] download book failed:", err);
+      set({
+        error:
+          formatAudioError(err, { context: "download_book" }) ??
+          "Couldn't download this book's audio. Please try again.",
+        failedAction: "download_book",
+        failedBook: book,
+      });
     } finally {
       unlisten?.();
       set({ downloadingBook: null });
@@ -298,5 +336,39 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     persistPrefs({ ...state, followVerse });
   },
 
+  clearError: () => set({ error: null, failedAction: null, failedBook: null }),
+
+  retryError: (fallbackBook, fallbackChapter) => {
+    const { failedAction, failedBook, activeRef, playingVerse } = get();
+    if (failedAction === "save_chapter") {
+      set({ error: null, failedAction: null, failedBook: null });
+      void get().saveCurrentChapterOffline();
+      return;
+    }
+    if (failedAction === "download_book") {
+      const book = failedBook ?? activeRef?.book ?? fallbackBook;
+      if (book) {
+        set({ error: null, failedAction: null, failedBook: null });
+        void get().downloadBook(book);
+        return;
+      }
+    }
+    const book = activeRef?.book ?? fallbackBook;
+    const chapter = activeRef?.chapter ?? fallbackChapter;
+    if (book && chapter) {
+      get().playChapter(book, chapter, playingVerse ?? 1);
+    }
+  },
+
   _setPlaybackState: (patch) => set(patch),
+
+  _reportEngineCrash: () =>
+    set({
+      playing: false,
+      loading: false,
+      engineCrashed: true,
+      error: formatAudioError(null, { context: "engine_crash" }),
+      failedAction: "play",
+      failedBook: null,
+    }),
 }));

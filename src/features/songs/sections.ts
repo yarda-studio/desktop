@@ -46,7 +46,7 @@ export function sectionKind(label: string): string {
   const w = label.trim().toLowerCase();
   if (/^(verse|v)\b|^v\d/.test(w)) return "v";
   if (/^(chorus|refrain|ref|ch|c)\b|^c\d/.test(w)) return "c";
-  if (/^(pre[- ]?chorus|pre|pc|p)\b/.test(w)) return "p";
+  if (/^(pre[- ]?chorus|post[- ]?chorus|pre|pc|p)\b/.test(w)) return "p";
   if (/^(bridge|b)\b|^b\d/.test(w)) return "b";
   return "other";
 }
@@ -60,4 +60,44 @@ export function sectionColor(label: string): string {
     case "p": return "rgb(122 78 160)";  // pre-chorus: violet
     default: return "rgb(110 110 118)";  // tag / intro / outro / other
   }
+}
+
+/** Split a section's lyrics into blank-line slide blocks while preserving empty slots. */
+export function splitBlocks(lyrics: string): string[] {
+  return lyrics.replace(/\r\n?/g, "\n").split(/\n[ \t]*\n/);
+}
+
+/** Cmd/Ctrl+Enter: split text at cursor into a new slide inside the same section. */
+export function splitSlideInSection(
+  lyrics: string,
+  blockIndex: number,
+  selectionStart: number,
+  selectionEnd: number,
+): string {
+  const blocks = splitBlocks(lyrics);
+  const block = blocks[blockIndex] ?? "";
+  const before = block.slice(0, selectionStart).replace(/\s+$/, "");
+  const after = block.slice(selectionEnd).replace(/^\s+/, "");
+  blocks.splice(blockIndex, 1, before, after);
+  return blocks.join("\n\n");
+}
+
+/** Cmd/Ctrl+Shift+Enter: move text after the cursor (and any following slides) into a new verse. */
+export function splitTextToNewSection(
+  lyrics: string,
+  blockIndex: number,
+  selectionStart: number,
+  selectionEnd: number,
+): { currentLyrics: string; nextLyrics: string } {
+  const blocks = splitBlocks(lyrics);
+  const block = blocks[blockIndex] ?? "";
+  const before = block.slice(0, selectionStart).replace(/\s+$/, "");
+  const after = block.slice(selectionEnd).replace(/^\s+/, "");
+  const head = [...blocks.slice(0, blockIndex), ...(before || blockIndex === 0 ? [before] : [])];
+  const tailRest = blocks.slice(blockIndex + 1);
+  const tail = after === "" && tailRest.length > 0 ? tailRest : [after, ...tailRest];
+  return {
+    currentLyrics: head.join("\n\n"),
+    nextLyrics: tail.join("\n\n"),
+  };
 }

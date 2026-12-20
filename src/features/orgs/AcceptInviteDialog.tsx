@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useDialogA11y } from "../../hooks/useDialogA11y.ts";
 import { useOrgStore } from "./orgStore.ts";
 
 interface Props {
@@ -10,6 +12,9 @@ export default function AcceptInviteDialog({ onClose }: Props) {
   const [token, setToken] = useState("");
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogA11y(dialogRef, true, onClose);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -28,9 +33,19 @@ export default function AcceptInviteDialog({ onClose }: Props) {
     }
   }
 
-  return (
-    <div className="motion-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-md rounded-2xl border border-outline-variant bg-surface p-5 shadow-2xl space-y-4">
+  return createPortal(
+    <div
+      className="motion-backdrop fixed inset-0 z-[75] flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Join Organization"
+        className="w-full max-w-md rounded-2xl glass glass-strong p-5 shadow-2xl space-y-4"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-[20px] text-primary">groups</span>
@@ -85,6 +100,7 @@ export default function AcceptInviteDialog({ onClose }: Props) {
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

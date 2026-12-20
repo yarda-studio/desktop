@@ -47,6 +47,7 @@ export interface SermonAiResponse {
 export interface SermonEngineDeps {
   localQuoteSearch?: (
     phrase: string,
+    opts?: { cued?: boolean },
   ) => Promise<Array<{ book: string; chapter: number; verse: number; text: string }>>;
   sermonAiDetect?: (req: {
     transcriptWindow: string;
@@ -54,11 +55,13 @@ export interface SermonEngineDeps {
     recentRefs: ActiveScriptureRef[];
     queuedRefs: ActiveScriptureRef[];
     force?: boolean;
+    cued?: boolean;
   }) => Promise<SermonAiResponse>;
   onDetections: (items: DetectedPassage[]) => void;
-  onFollowStep?: (step: { verse?: number; part?: number }) => void;
+  onFollowStep?: (step: { verse?: number; part?: number }, activeRef?: ActiveScriptureRef) => void;
   onStrongsCue?: (query: string) => void;
   onAutoLive?: (item: DetectedPassage) => void;
+  onAnchorChange?: (ref: ActiveScriptureRef) => void;
 }
 
 interface UtteranceEntry {
@@ -67,16 +70,43 @@ interface UtteranceEntry {
 }
 
 const WINDOW_MS = 45_000;
-const AI_COOLDOWN_MS = 1_800;
-const QUOTE_COOLDOWN_MS = 1_400;
+const AI_COOLDOWN_MS = 2_400;
+const QUOTE_COOLDOWN_MS = 1_800;
 const MANUAL_GUARD_MS = 3_000;
-const MIN_NEW_WORDS_FOR_AI = 4;
+const MIN_NEW_WORDS_FOR_AI = 6;
 const CUE_ACTIVE_WINDOW_MS = 30_000;
 
 const CORRECTION_CUE_RE = /\b(wait no|sorry i meant|no not)\b/i;
 
 const AI_TRIGGER_CUE_RE =
-  /\b(?:(?:the\s+)?bible\s+(?:says|tells(?:\s+us)?|teaches|reads|states|talks)|in\s+the\s+bible|scripture\s+(?:says|tells|teaches|reads)|(?:there'?s|is)\s+(?:a\s+)?verse|(?:which|what)\s+verse|(?:that|this)\s+verse|(?:he|she|it|god|the\s+lord|jesus|paul|solomon|david|peter|john|moses|the\s+word)\s+(?:says|said|wrote|tells|told|asks)|word\s+of\s+god|remember\s+when|what'?s\s+that\s+verse|the\s+prophet|talked\s+about|talks\s+about|it\s+is\s+written|saith\s+the\s+lord|wait\s+no|sorry\s+i\s+meant|no\s+not)\b/i;
+  /\b(?:(?:the\s+)?bible\s+(?:says|tells(?:\s+us)?|teaches|reads|states|talks|declares|reminds)|in\s+the\s+bible|scripture\s+(?:says|tells(?:\s+us)?|teaches|reads|declares)|(?:there'?s|is|what'?s)\s+(?:a|that)\s+verse|(?:which|what)\s+verse|(?:that|this)\s+verse|where\s+(?:is\s+it\s+written|does\s+it\s+say)|somewhere\s+in\s+(?:the\s+)?(?:bible|scripture)|(?:he|she|it|god|the\s+lord|jesus|christ|the\s+holy\s+spirit|paul|solomon|david|peter|john|moses|isaiah|jeremiah|ezekiel|daniel|the\s+apostle|the\s+psalmist|the\s+prophet|the\s+word(?:\s+of\s+god)?)\s+(?:says|said|wrote|tells|told|asks|asked|declared|declares|promised|reminded|commanded)|word\s+of\s+god|remember\s+when|talked\s+about|talks\s+about|as\s+it\s+is\s+written|it\s+is\s+written|thus\s+saith|saith\s+the\s+lord|verily(?:\s+i\s+say)?|whosoever|thou\s+(?:shalt|hast|art)|for\s+god\s+so\s+loved|the\s+lord\s+is\s+my|by\s+his\s+stripes|walk\s+by\s+faith|wait\s+no|sorry\s+i\s+meant|no\s+not)\b/i;
+
+const CONVERSATIONAL_FILLER_CLAUSE_RE =
+  /\b(?:next\s+slide|previous\s+slide|go\s+back(?:\s+again)?|are\s+you\s+with\s+me|do\s+you\s+follow(?:\s+me)?|did\s+you\s+follow(?:\s+me)?|you\s+do\s+follow|say\s+amen|is\s+that\s+correct|look\s+at\s+this|i'?m\s+going\s+somewhere)\b/gi;
+
+const NON_QUOTE_NARRATION_RE =
+  /\b(?:(?:brother|bro|sister|sis|pastor)\s+[a-z]+\s+(?:said|came|was|is|again|church)|wedding\s+ceremony|church\s+close\s+meeting|next\s+slide|are\s+you\s+with\s+me|do\s+you\s+follow|did\s+you\s+follow|say\s+amen)\b/i;
+
+const SCRIPTURE_CADENCE_RE =
+  /\b(?:saith|shalt|hath|doth|thou|thee|thy|thine|maketh|leadeth|forasmuch|unto|verily|behold|whosoever|blessed\s+(?:is|are)|declares?\s+the\s+lord|for\s+god\s+has\s+not\s+given|by\s+his\s+stripes|walk\s+by\s+faith|lord\s+is\s+my\s+shepherd|plans\s+i\s+have\s+for\s+you|no\s+weapon\s+formed|all\s+things\s+work)\b/i;
+
+function stripConversationalNoise(text: string): string {
+  return text
+    .replace(CONVERSATIONAL_FILLER_CLAUSE_RE, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s,.;:!?]+|[\s,.;:!?]+$/g, "")
+    .trim();
+}
+
+function contentOverlapCount(spanText: string, verseText: string): number {
+  const vw = contentWordsSet(verseText);
+  const matched = new Set<string>();
+  const words = spanText.toLowerCase().match(/[a-z]{3,}/g) ?? [];
+  for (const w of words) {
+    if (vw.has(w)) matched.add(w);
+  }
+  return matched.size;
+}
 
 /**
  * Extracts the clause following a scripture cue phrase (e.g. "He says, \"Dar has done virtuously\""
@@ -238,10 +268,13 @@ export class SermonEngine {
   private readonly deps: SermonEngineDeps;
   private utterances: UtteranceEntry[] = [];
   private interimText = "";
-  private activeRef: ActiveScriptureRef | null = null;
+  private hostActiveRef: ActiveScriptureRef | null = null;
+  private anchoredRef: ActiveScriptureRef | null = null;
+  private lastSyncedHostKey = "";
   private recentRefs: ActiveScriptureRef[] = [];
   private queuedRefs: ActiveScriptureRef[] = [];
   private chapterVerses: ChapterVersePlain[] = [];
+  private chapterRef: { book: string; chapter: number } | null = null;
   private splitParts: string[] = [];
   private currentPart = 0;
 
@@ -258,27 +291,54 @@ export class SermonEngine {
   private lastFollowEmitMs = 0;
   private cueAnchorIdx = -1;
   private cueActiveUntilMs = 0;
+  private pendingBook: { book: string; timestampMs: number } | null = null;
   private detections: DetectedPassage[] = [];
 
   constructor(deps: SermonEngineDeps) {
     this.deps = deps;
   }
 
+  private get effectiveActiveRef(): ActiveScriptureRef | null {
+    return this.anchoredRef ?? this.hostActiveRef;
+  }
+
+  getAnchoredChapterRef(): { book: string; chapter: number } | null {
+    return this.anchoredRef
+      ? { book: this.anchoredRef.book, chapter: this.anchoredRef.chapter }
+      : null;
+  }
+
   setContext(ctx: {
     activeRef?: ActiveScriptureRef | null;
     queuedRefs?: ActiveScriptureRef[];
     chapterVerses?: ChapterVersePlain[];
+    chapterRef?: { book: string; chapter: number } | null;
     splitParts?: string[];
     currentPart?: number;
   }) {
     if (ctx.activeRef !== undefined) {
-      this.activeRef = ctx.activeRef;
+      const nextKey = ctx.activeRef ? refKey(ctx.activeRef) : "";
+      this.hostActiveRef = ctx.activeRef;
+      if (nextKey !== this.lastSyncedHostKey) {
+        this.lastSyncedHostKey = nextKey;
+        this.anchoredRef = ctx.activeRef;
+        if (ctx.activeRef) {
+          this.recordRecentRef(ctx.activeRef);
+        }
+      }
     }
     if (ctx.queuedRefs !== undefined) {
       this.queuedRefs = ctx.queuedRefs;
     }
     if (ctx.chapterVerses !== undefined) {
       this.chapterVerses = ctx.chapterVerses;
+      if (ctx.chapterRef !== undefined) {
+        this.chapterRef = ctx.chapterRef;
+      } else if (this.hostActiveRef) {
+        this.chapterRef = { book: this.hostActiveRef.book, chapter: this.hostActiveRef.chapter };
+      }
+    } else if (ctx.chapterRef !== undefined) {
+      this.chapterRef = ctx.chapterRef;
     }
     if (ctx.splitParts !== undefined) {
       this.splitParts = ctx.splitParts;
@@ -309,6 +369,9 @@ export class SermonEngine {
     this.totalFinalWords = 0;
     this.cueAnchorIdx = -1;
     this.cueActiveUntilMs = 0;
+    this.pendingBook = null;
+    this.anchoredRef = this.hostActiveRef;
+    this.recentRefs = this.hostActiveRef ? [this.hostActiveRef] : [];
     this.aiSeq++;
     this.quoteSeq++;
     this.deps.onDetections([]);
@@ -381,9 +444,35 @@ export class SermonEngine {
 
     // ── Tier A.1: Instant spoken reference & Strong's cue ──
     // First check the incoming chunk; if it doesn't contain a full ref (e.g. Moonshine split
-    // "Turn to John chapter 3" / "verse 16" across two pauses), check the ongoing unfinished tail.
-    let spoken = parseSpokenScripture(text, this.activeRef);
+    // "Turn to John chapter 3" / "verse 16" across two pauses, or "Turn to the book of Jude." /
+    // "let's look at verse 24"), check pendingBook / the ongoing unfinished tail.
+    if (this.pendingBook && nowMs - this.pendingBook.timestampMs > 12_000) {
+      this.pendingBook = null;
+    }
+    let spoken = parseSpokenScripture(text, this.effectiveActiveRef, this.recentRefs);
     let spokenSourceText = input.text;
+
+    const hasPendingRefCue =
+      spoken.kind !== "absolute" &&
+      this.pendingBook !== null &&
+      /\b(?:chapter|verses?|vs|v|ch)\b/i.test(text);
+    if (hasPendingRefCue && this.pendingBook) {
+      const prefix = `${this.pendingBook.book} `;
+      const pendingParsed = parseSpokenScripture(`${prefix}${text}`, null);
+      if (pendingParsed.ref && pendingParsed.kind === "absolute") {
+        const rawStart = Math.max(0, (pendingParsed.matchStart ?? 0) - prefix.length);
+        const rawEnd = Math.max(rawStart, (pendingParsed.matchEnd ?? prefix.length + text.length) - prefix.length);
+        const sliced = text.slice(rawStart, rawEnd).trim();
+        spoken = {
+          ...pendingParsed,
+          matchedText: sliced || text,
+          matchStart: sliced ? text.indexOf(sliced, rawStart) : 0,
+          matchEnd: sliced ? text.indexOf(sliced, rawStart) + sliced.length : text.length,
+        };
+        spokenSourceText = text;
+      }
+    }
+
     if (!spoken.ref && this.utterances.length > 0) {
       const tailParts: string[] = [];
       for (let i = this.utterances.length - (input.isFinal ? 2 : 1); i >= 0 && tailParts.length < 3; i--) {
@@ -394,7 +483,7 @@ export class SermonEngine {
       }
       if (tailParts.length > 0) {
         const combined = [...tailParts, text].join(" ");
-        const tailParsed = parseSpokenScripture(combined, this.activeRef);
+        const tailParsed = parseSpokenScripture(combined, this.effectiveActiveRef, this.recentRefs);
         if (
           tailParsed.ref &&
           tailParsed.matchEnd !== undefined &&
@@ -410,6 +499,9 @@ export class SermonEngine {
     }
 
     if (spoken.ref) {
+      if (input.isFinal) {
+        this.pendingBook = null;
+      }
       const item: DetectedPassage = {
         id: `spoken-${nowMs}-${refKey(spoken.ref)}`,
         book: spoken.ref.book,
@@ -432,52 +524,112 @@ export class SermonEngine {
       return;
     }
 
-    // ── Tier A.2: Local passage follow-along (only on finalized or rich chunks) ──
-    if (this.activeRef && this.chapterVerses.length > 0 && nowMs - this.lastFollowEmitMs >= 800) {
+    if (input.isFinal && spoken.mentionedBook) {
+      this.pendingBook = { book: spoken.mentionedBook, timestampMs: nowMs };
+    }
+
+    // ── Tier A.2: Local passage follow-along (with commentary interruption recovery) ──
+    const followTarget = this.effectiveActiveRef;
+    const chapterMatchesTarget =
+      followTarget &&
+      this.chapterVerses.length > 0 &&
+      (!this.chapterRef ||
+        (this.chapterRef.book === followTarget.book &&
+          this.chapterRef.chapter === followTarget.chapter));
+    if (followTarget && chapterMatchesTarget && nowMs - this.lastFollowEmitMs >= 800) {
       const tailText = this.utterances.slice(-2).map((u) => u.text).join(" ") || text;
       const partStep = matchFollowAlongSplitPart(tailText, this.splitParts, this.currentPart);
       if (partStep !== null) {
         this.lastFollowEmitMs = nowMs;
         this.currentPart = partStep;
-        this.deps.onFollowStep?.({ part: partStep });
+        this.deps.onFollowStep?.({ part: partStep }, followTarget);
       } else {
-        const nextVerse = matchFollowAlongVerse(tailText, this.chapterVerses, this.activeRef.verse);
-        if (nextVerse && nextVerse.verse !== this.activeRef.verse) {
+        const nextVerse = matchFollowAlongVerse(tailText, this.chapterVerses, followTarget.verse);
+        if (nextVerse) {
           this.lastFollowEmitMs = nowMs;
-          this.deps.onFollowStep?.({ verse: nextVerse.verse });
+          if (nextVerse.verse !== followTarget.verse) {
+            this.deps.onFollowStep?.({ verse: nextVerse.verse }, followTarget);
+          }
+          if (input.isFinal) {
+            this.anchoredRef = {
+              book: followTarget.book,
+              chapter: followTarget.chapter,
+              verse: nextVerse.verse,
+            };
+            const quoteSpan = nextVerse.verseText
+              ? findQuoteSpanInTranscript(text, nextVerse.verseText) ??
+                pickMatchingSentenceSpan(text, nextVerse.verseText)
+              : null;
+            if (quoteSpan) {
+              this.pushDetections(
+                [
+                  {
+                    id: `follow-${nowMs}-${followTarget.book}-${followTarget.chapter}-${nextVerse.verse}`,
+                    book: followTarget.book,
+                    chapter: followTarget.chapter,
+                    verse: nextVerse.verse,
+                    source: "follow_along",
+                    confidence: "match",
+                    summary: "Following Scripture reading",
+                    detectedAtMs: nowMs,
+                    matchedText: quoteSpan.text,
+                    matchStart: quoteSpan.start,
+                    matchEnd: quoteSpan.end,
+                    sourceUtteranceText: text,
+                  },
+                ],
+                false,
+                nowMs,
+                { skipAutoLive: true },
+              );
+              return;
+            }
+          }
         }
       }
     }
 
     if (!input.isFinal) return;
 
-    // ── Tier A.3: Local FTS quote match (checks current chunk, post-cue clause, or unfinished sentence) ──
-    let quoteSource = text;
+    // ── Tier A.3: Local FTS quote match (strict unless speaker showed quoting/scripture cue) ──
+    const hasCueInChunk = AI_TRIGGER_CUE_RE.test(text);
+    const inActiveCueFollow = nowMs <= this.cueActiveUntilMs;
+    const isCued = hasCueInChunk || inActiveCueFollow || spoken.isCorrection;
+    let quoteSource = stripConversationalNoise(text);
     if (wordCount(quoteSource) < 5 && this.utterances.length > 1) {
       const prev = this.utterances[this.utterances.length - 2];
       if (prev && nowMs - prev.timestampMs <= 8_000 && !/[.!?]["'”)]*$/.test(prev.text.trim())) {
-        quoteSource = `${prev.text.trim()} ${text}`;
+        quoteSource = stripConversationalNoise(`${prev.text.trim()} ${text}`);
       }
     }
     const afterCue = extractAfterScriptureCue(quoteSource);
     const quoteQuery = afterCue.length >= 6 ? afterCue : quoteSource;
-    const hasCueInChunk = AI_TRIGGER_CUE_RE.test(text);
-    const inActiveCueFollow = nowMs <= this.cueActiveUntilMs;
-    const minQuoteWords = hasCueInChunk || inActiveCueFollow ? 2 : 5;
+    const hasCadence = SCRIPTURE_CADENCE_RE.test(quoteQuery);
+    const looksLikeStageChatter = !isCued && !hasCadence && NON_QUOTE_NARRATION_RE.test(text);
+    const minQuoteWords = isCued ? 2 : 6;
     const quoteCooldownElapsed = nowMs - this.lastQuoteCallMs >= (hasCueInChunk ? 300 : QUOTE_COOLDOWN_MS);
     if (
       this.deps.localQuoteSearch &&
+      !looksLikeStageChatter &&
       wordCount(quoteQuery) >= minQuoteWords &&
       quoteCooldownElapsed
     ) {
       this.lastQuoteCallMs = nowMs;
       const qSeq = ++this.quoteSeq;
+      const sourceForSpan = text;
       void this.deps
-        .localQuoteSearch(quoteQuery)
+        .localQuoteSearch(quoteQuery, { cued: isCued })
         .then((hits) => {
           if (qSeq !== this.quoteSeq || hits.length === 0) return;
-          const mapped: DetectedPassage[] = hits.slice(0, 2).map((h, idx) => {
-            const span = findQuoteSpanInTranscript(quoteSource, h.text);
+          const filtered = isCued
+            ? hits
+            : hits.filter((h) => {
+                const span = findQuoteSpanInTranscript(sourceForSpan, h.text);
+                return span ? contentOverlapCount(span.text, h.text) >= 4 : false;
+              });
+          if (filtered.length === 0) return;
+          const mapped: DetectedPassage[] = filtered.slice(0, 2).map((h, idx) => {
+            const span = findQuoteSpanInTranscript(sourceForSpan, h.text);
             return {
               id: `quote-${nowMs}-${idx}-${h.book}-${h.chapter}-${h.verse}`,
               book: h.book,
@@ -490,7 +642,7 @@ export class SermonEngine {
               matchedText: span?.text ?? quoteQuery,
               matchStart: span?.start,
               matchEnd: span?.end,
-              sourceUtteranceText: quoteSource,
+              sourceUtteranceText: sourceForSpan,
             };
           });
           this.pushDetections(mapped, false, nowMs);
@@ -504,11 +656,21 @@ export class SermonEngine {
     const cooldownOk = nowMs - this.lastAiCallMs >= (hasCueInChunk ? 300 : AI_COOLDOWN_MS);
     if (!cooldownOk) return;
     const activeSearchWorthy = inActiveCueFollow && wordCount(text) >= 2;
-    if (newWords < MIN_NEW_WORDS_FOR_AI && !hasCueInChunk && !spoken.isCorrection && !activeSearchWorthy) {
+    const cleanedWords = wordCount(quoteSource);
+    const hasUncuedQuoteSignal =
+      cleanedWords >= 6 &&
+      !NON_QUOTE_NARRATION_RE.test(text) &&
+      (hasCadence || cleanedWords >= 7);
+    if (
+      !hasCueInChunk &&
+      !spoken.isCorrection &&
+      !activeSearchWorthy &&
+      !(newWords >= MIN_NEW_WORDS_FOR_AI && hasUncuedQuoteSignal)
+    ) {
       return;
     }
 
-    this.triggerAiDetect(nowMs, activeSearchWorthy || hasCueInChunk ? 2 : 4);
+    this.triggerAiDetect(nowMs, isCued ? 2 : 6, false, isCued);
   }
 
   /**
@@ -517,31 +679,50 @@ export class SermonEngine {
    */
   forceAiSearch(nowMs = Date.now()): boolean {
     if (!this.deps.sermonAiDetect) return false;
-    return this.triggerAiDetect(nowMs, 2, true);
+    return this.triggerAiDetect(nowMs, 2, true, true);
   }
 
-  private getFocusedWindow(nowMs: number, force = false): { windowText: string; sourceText: string } {
+  private getFocusedWindow(
+    nowMs: number,
+    force = false,
+    cued = false,
+  ): { windowText: string; sourceText: string } {
     const full = this.getTranscriptWindow(nowMs);
     const lastUtt = this.utterances[this.utterances.length - 1]?.text ?? (this.interimText || full);
-    if (force || CORRECTION_CUE_RE.test(full) || this.cueAnchorIdx < 0) {
+    if (force || CORRECTION_CUE_RE.test(full)) {
       return { windowText: full, sourceText: lastUtt };
     }
 
-    const fromAnchor = this.utterances.slice(this.cueAnchorIdx);
-    const anchorParts = fromAnchor.map((u, idx) =>
-      idx === 0 ? extractAfterScriptureCue(u.text) : u.text,
+    if (cued && this.cueAnchorIdx >= 0) {
+      const fromAnchor = this.utterances.slice(this.cueAnchorIdx);
+      const anchorParts = fromAnchor.map((u, idx) =>
+        idx === 0 ? extractAfterScriptureCue(u.text) : u.text,
+      );
+      if (this.interimText) anchorParts.push(this.interimText);
+      const focused = stripConversationalNoise(anchorParts.join(" "));
+      return {
+        windowText: wordCount(focused) >= 2 ? focused : full,
+        sourceText: lastUtt,
+      };
+    }
+
+    const prevUtt = this.utterances.length >= 2 ? this.utterances[this.utterances.length - 2] : null;
+    const isMidSentenceContinuation =
+      prevUtt &&
+      nowMs - prevUtt.timestampMs <= 8_000 &&
+      !/[.!?]["'”)]*$/.test(prevUtt.text.trim());
+    const recentTail = stripConversationalNoise(
+      isMidSentenceContinuation ? `${prevUtt.text.trim()} ${lastUtt}` : lastUtt,
     );
-    if (this.interimText) anchorParts.push(this.interimText);
-    const focused = anchorParts.join(" ").replace(/\s+/g, " ").trim();
     return {
-      windowText: wordCount(focused) >= 2 ? focused : full,
+      windowText: wordCount(recentTail) >= 2 ? recentTail : stripConversationalNoise(lastUtt),
       sourceText: lastUtt,
     };
   }
 
-  private triggerAiDetect(nowMs: number, minWords: number, force = false): boolean {
+  private triggerAiDetect(nowMs: number, minWords: number, force = false, cued = false): boolean {
     if (!this.deps.sermonAiDetect) return false;
-    const { windowText: transcriptWindow, sourceText } = this.getFocusedWindow(nowMs, force);
+    const { windowText: transcriptWindow, sourceText } = this.getFocusedWindow(nowMs, force, cued);
     if (wordCount(transcriptWindow) < minWords) return false;
 
     this.lastAiCallMs = nowMs;
@@ -551,22 +732,30 @@ export class SermonEngine {
     void this.deps
       .sermonAiDetect({
         transcriptWindow,
-        activeRef: this.activeRef,
+        activeRef: this.effectiveActiveRef,
         recentRefs: [...this.recentRefs],
         queuedRefs: [...this.queuedRefs],
         force,
+        cued,
       })
       .then((res) => {
         if (seq !== this.aiSeq) return;
         if (res.strongsQuery) this.deps.onStrongsCue?.(res.strongsQuery);
         if (res.intent === "none" || res.hits.length === 0) return;
 
+        // When the speaker wasn't actively trying to quote/cite Scripture, suppress weak
+        // "related" guesses so conversational preaching talk doesn't pop up spurious verses.
+        const allowedHits = cued || force
+          ? res.hits
+          : res.hits.filter((h) => h.confidence === "match");
+        if (allowedHits.length === 0) return;
+
         const postCue = extractAfterScriptureCue(sourceText);
         const span =
           postCue !== sourceText
             ? pickMatchingSentenceSpan(sourceText, postCue)
             : pickMatchingSentenceSpan(sourceText, res.hintSummary);
-        const mapped: DetectedPassage[] = res.hits.map((h, idx) => ({
+        const mapped: DetectedPassage[] = allowedHits.map((h, idx) => ({
           id: `ai-${nowMs}-${idx}-${refKey(h)}`,
           book: h.book,
           chapter: h.chapter,
@@ -603,6 +792,7 @@ export class SermonEngine {
     incoming: DetectedPassage[],
     supersedesPrevious: boolean,
     nowMs: number,
+    options?: { skipAutoLive?: boolean },
   ) {
     if (incoming.length === 0) return;
     const primary = incoming[0];
@@ -616,10 +806,24 @@ export class SermonEngine {
       this.detections = [...incoming, ...kept].slice(0, 6);
     }
 
-    this.recordRecentRef({ book: primary.book, chapter: primary.chapter, verse: primary.verse });
+    if (primary.confidence === "match") {
+      const anchor = { book: primary.book, chapter: primary.chapter, verse: primary.verse };
+      const anchorChangedChapter =
+        !this.anchoredRef ||
+        this.anchoredRef.book !== anchor.book ||
+        this.anchoredRef.chapter !== anchor.chapter;
+      this.anchoredRef = anchor;
+      if (anchorChangedChapter) {
+        this.deps.onAnchorChange?.(anchor);
+      }
+      this.recordRecentRef(anchor);
+    } else if (primary.source === "spoken_ref") {
+      // Keep recent refs aware of high-signal candidates without hijacking anchor until final match
+    }
     this.deps.onDetections(this.detections);
 
     if (
+      !options?.skipAutoLive &&
       this.autoLive &&
       primary.confidence === "match" &&
       primaryKey !== this.lastEmittedKey &&
@@ -636,6 +840,6 @@ export class SermonEngine {
       ...this.recentRefs.filter(
         (r) => !(r.book === ref.book && r.chapter === ref.chapter && r.verse === ref.verse),
       ),
-    ].slice(0, 5);
+    ].slice(0, 12);
   }
 }

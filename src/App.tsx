@@ -18,10 +18,17 @@ import { OnboardingHost } from "./features/onboarding";
 import { initEntitlementSync } from "./features/entitlements";
 import { startSyncEngine, registerSyncParticipant, FirstDevicePrompt } from "./features/sync";
 import { planSyncParticipant } from "./features/plan/planSync";
+import { songsSyncParticipant } from "./features/songs/songsSync";
+import { useSongsStore } from "./features/songs/songsStore";
+import { syncOrgSongsToLocalCache } from "./features/songs/teamSongs";
+import { useOrgStore } from "./features/orgs/orgStore";
+import { useSharedLibraryStore } from "./features/sharedLibrary/sharedLibraryStore";
+import { useEntitlementStore } from "./features/entitlements/entitlementStore";
 import { FirstRunSetup } from "./features/firstRun";
 import { useWebOutput } from "./features/remote/webOutput";
 import { TeamScriptureNotificationHost, TeamShareModal } from "./features/teamShare";
 import { AudioEngine, useAudioStore } from "./features/audio";
+import PricingModal from "./components/account/PricingModal";
 
 const ModuleManager = lazy(() => import("./views/ModuleManager"));
 const SearchResults = lazy(() => import("./views/SearchResults"));
@@ -75,11 +82,42 @@ export default function App() {
   // Synchronize entitlements across auth and window focus
   useEffect(() => { initEntitlementSync(); }, []);
 
-  // The service plan syncs itself alongside the engine (before it starts, so its first round includes the plan)
+  // The service plan and personal songs sync alongside the engine
   useEffect(() => registerSyncParticipant(planSyncParticipant), []);
+  useEffect(() => registerSyncParticipant(songsSyncParticipant), []);
 
   // Background Cloud Sync engine
   useEffect(() => { return startSyncEngine(); }, []);
+
+  // Auto-select the first org if none is chosen yet so team songs sync immediately
+  const orgs = useEntitlementStore((s) => s.entitlements.orgs);
+  const currentOrgId = useOrgStore((s) => s.currentOrgId);
+  const setCurrentOrgId = useOrgStore((s) => s.setCurrentOrgId);
+  useEffect(() => {
+    if (!currentOrgId && orgs.length > 0) {
+      setCurrentOrgId(orgs[0].id);
+    }
+  }, [currentOrgId, orgs, setCurrentOrgId]);
+
+  // Keep active org's shared songs loaded, subscribed via Realtime, and cached in songs.db
+  const hasSharedLibrary = useEntitlementStore((s) => s.has("shared_library"));
+  const sharedResources = useSharedLibraryStore((s) => s.resources);
+  useEffect(() => {
+    if (!currentOrgId || !hasSharedLibrary) return;
+    void useSharedLibraryStore.getState().loadResources(currentOrgId);
+    const unsub = useSharedLibraryStore.getState().subscribeRealtime(currentOrgId);
+    return () => unsub();
+  }, [currentOrgId, hasSharedLibrary]);
+
+  useEffect(() => {
+    if (!currentOrgId) {
+      void useSongsStore.getState().refresh();
+      return;
+    }
+    void syncOrgSongsToLocalCache(currentOrgId, sharedResources)
+      .then(() => useSongsStore.getState().refresh())
+      .catch(() => {});
+  }, [currentOrgId, sharedResources]);
 
   // Apply theme class to root element
   const themeAppliedOnce = useRef(false);
@@ -355,7 +393,12 @@ export default function App() {
       <FirstDevicePrompt />
       <TeamScriptureNotificationHost />
       <TeamShareModal />
-      {!presenting && <AudioEngine />}
+      <PricingModal />
+      {!presenting && (
+        <ErrorBoundary fallback={null} onError={() => useAudioStore.getState()._reportEngineCrash()}>
+          <AudioEngine />
+        </ErrorBoundary>
+      )}
     </div>
   );
 }

@@ -38,8 +38,9 @@ export default function ScriptureNav({ inputRef, baseRef, onNavigate, placeholde
 
   function handleKey(e: KeyboardEvent<HTMLInputElement>) {
     if (e.key === " ") nav.handleSpace(e);
-    else if (e.key === "Enter" && nav.canNavigate) nav.navigate();
+    else if (e.key === "Enter" && nav.canNavigate) { e.preventDefault(); nav.navigate(); }
     else if (e.key === "Escape") {
+      nav.clearError();
       setValue("");
       setOpen(false);
     }
@@ -47,26 +48,33 @@ export default function ScriptureNav({ inputRef, baseRef, onNavigate, placeholde
 
   return (
     <div className="relative flex-1">
-      <span className="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-on-surface-variant !text-[16px] pointer-events-none select-none">
-        auto_stories
-      </span>
-      <input
-        ref={inputRef}
-        className="block w-full pl-9 pr-3 py-1 focus:outline-none text-[13px] font-body-ui transition-colors placeholder:text-on-surface-variant field rounded-lg"
-        placeholder={placeholder ?? forPlatform("Go to… jn 3:16, v5 or c2v5  (Ctrl+L)")}
-        value={value}
-        onChange={(e) => { setValue(e.target.value); setOpen(true); }}
-        onKeyDown={handleKey}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setTimeout(() => setOpen(false), 150)}
-        spellCheck={false}
-        autoComplete="off"
-      />
+      <div
+        className={`relative ${nav.shaking ? "motion-shake" : ""}`}
+        onAnimationEnd={nav.clearShake}
+      >
+        <span className={`material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 !text-[16px] pointer-events-none select-none ${nav.hasError ? "text-error" : "text-on-surface-variant"}`}>
+          auto_stories
+        </span>
+        <input
+          ref={inputRef}
+          aria-invalid={nav.hasError || undefined}
+          className={`block w-full pl-9 pr-3 py-1 focus:outline-none text-[13px] font-body-ui transition-colors placeholder:text-on-surface-variant field ${nav.hasError ? "field-error" : ""} rounded-lg`}
+          placeholder={placeholder ?? forPlatform("Go to… jn 3:16, v5 or c2v5  (Ctrl+L)")}
+          value={value}
+          onChange={(e) => { setValue(e.target.value); setOpen(true); }}
+          onKeyDown={handleKey}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setTimeout(() => setOpen(false), 150)}
+          spellCheck={false}
+          autoComplete="off"
+        />
+      </div>
 
       {open && (
         <ScriptureSuggestions
           suggestions={nav.suggestions}
           previewText={nav.previewText}
+          errorText={nav.errorText}
           showDropdown={nav.showDropdown}
           spaceAccepts={nav.spaceAccepts}
           onPick={nav.applyBook}

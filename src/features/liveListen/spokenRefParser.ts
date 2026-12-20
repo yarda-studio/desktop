@@ -14,6 +14,7 @@ export interface ParsedSpokenResult {
     verse: number;
     endVerse?: number;
   } | null;
+  mentionedBook?: string | null;
   isCorrection: boolean;
   strongsQuery: string | null;
   kind: "absolute" | "relative" | "none";
@@ -180,25 +181,46 @@ const CORRECTION_RE =
 const STRONGS_CUE_RE =
   /\b(?:greek|hebrew|original)\s+(?:word|term)\s+(?:is\s+|there\s+is\s+)?["']?([a-z]{3,24})["']?|\bstrong'?s?\s+([gh]\d{1,5})\b/i;
 
-function resolveBookAt(tokens: string[], start: number): { book: string; consumed: number } | null {
+const EXACT_BOOK_NAMES = new Map<string, string>(
+  BIBLE_BOOKS.map((b) => [b.toLowerCase(), b]),
+);
+
+const STOPWORD_BOOK_ABBR = new Set([
+  "in", "on", "at", "to", "for", "and", "of", "the", "a", "an", "is", "am",
+  "so", "he", "we", "me", "my", "by", "as", "if", "it", "or", "no", "go", "do",
+  "up", "us", "ex", "act", "mat", "mar", "jam", "num", "rev", "pro", "tit", "rom",
+  "gal", "dan", "est", "hos", "mic", "nah", "zep", "hag", "zec", "mal", "son", "gen",
+  "deu", "jos", "jdg", "rut", "ezr", "neh", "psa", "ecc", "lam", "eze", "oba",
+]);
+
+function resolveBookAt(tokens: string[], start: number, allowAbbrev = true): { book: string; consumed: number } | null {
   for (let len = Math.min(4, tokens.length - start); len >= 1; len--) {
     const slice = tokens.slice(start, start + len);
     const joined = slice.join(" ");
     if (BOOK_SOUNDALIKES[joined]) {
       return { book: BOOK_SOUNDALIKES[joined], consumed: len };
     }
+    if (EXACT_BOOK_NAMES.has(joined)) {
+      return { book: EXACT_BOOK_NAMES.get(joined)!, consumed: len };
+    }
     if (len >= 2 && ORDINAL_PREFIX[slice[0]]) {
       const withDigit = `${ORDINAL_PREFIX[slice[0]]} ${slice.slice(1).join(" ")}`;
       if (BOOK_SOUNDALIKES[withDigit]) {
         return { book: BOOK_SOUNDALIKES[withDigit], consumed: len };
       }
-      const normDigit = normalizeBookName(withDigit);
-      if (normDigit && BIBLE_BOOKS.includes(normDigit)) {
-        return { book: normDigit, consumed: len };
+      if (EXACT_BOOK_NAMES.has(withDigit)) {
+        return { book: EXACT_BOOK_NAMES.get(withDigit)!, consumed: len };
+      }
+      if (allowAbbrev) {
+        const normDigit = normalizeBookName(withDigit);
+        if (normDigit && BIBLE_BOOKS.includes(normDigit)) {
+          return { book: normDigit, consumed: len };
+        }
       }
     }
-    // Avoid false positives on single-word stopwords or numbers
-    if (len === 1 && (/^\d+$/.test(joined) || ["in", "on", "at", "to", "for", "and", "of", "the", "a"].includes(joined))) {
+    if (!allowAbbrev) continue;
+    // Avoid prefix-matching common English words (e.g. "is" -> Isaiah, "am" -> Amos, "act" -> Acts)
+    if (len === 1 && (/^\d+$/.test(joined) || joined.length < 3 || STOPWORD_BOOK_ABBR.has(joined))) {
       continue;
     }
     const norm = normalizeBookName(joined);
@@ -219,6 +241,81 @@ function clampRef(book: string, chapter: number, verse: number, endVerse?: numbe
   return { book, chapter, verse: v, endVerse: ev };
 }
 
+const AMBIGUOUS_SINGLE_BOOK_TOKENS = new Set([
+  "job", "mark", "acts", "ruth", "luke", "john", "james", "peter", "jude",
+  "kings", "judges", "numbers", "proverbs", "song", "titus",
+]);
+
+const MAX_FILLER_LOOKAHEAD = 7;
+
+function findFillerRefStart(
+  tokens: string[],
+  afterBookIdx: number,
+  book: string,
+): { start: number; verseOnly: boolean } | null {
+  const limit = Math.min(tokens.length, afterBookIdx + MAX_FILLER_LOOKAHEAD);
+  const singleChapter = SINGLE_CHAPTER_BOOKS.has(book);
+  for (let k = afterBookIdx; k < limit; k++) {
+    if (k > afterBookIdx && resolveBookAt(tokens, k)) {
+      return null;
+    }
+    if (tokens[k] === "chapter") {
+      return { start: k + 1, verseOnly: false };
+    }
+    if (singleChapter && (tokens[k] === "verse" || tokens[k] === "verses")) {
+      return { start: k + 1, verseOnly: true };
+    }
+  }
+  return null;
+}
+
+const PERSON_TITLE_TOKENS = new Set([
+  "brother",
+  "bro",
+  "sister",
+  "sis",
+  "pastor",
+  "elder",
+  "deacon",
+  "bishop",
+  "minister",
+  "evangelist",
+  "mr",
+  "mrs",
+  "ms",
+  "dr",
+]);
+
+function hasPersonTitleBefore(tokens: string[], bookIdx: number): boolean {
+  const prev1 = tokens[bookIdx - 1];
+  return Boolean(prev1 && PERSON_TITLE_TOKENS.has(prev1));
+}
+
+function hasBookCueBefore(tokens: string[], bookIdx: number): boolean {
+  const prev1 = tokens[bookIdx - 1];
+  const prev2 = tokens[bookIdx - 2];
+  if (prev2 === "book" && prev1 === "of") return true;
+  if (prev1 === "to" && (prev2 === "turn" || prev2 === "turning" || prev2 === "open" || prev2 === "opening" || prev2 === "go" || prev2 === "going")) {
+    return true;
+  }
+  if (prev1 === "from" && (prev2 === "read" || prev2 === "reading")) return true;
+  if (prev1 === "at" && (prev2 === "look" || prev2 === "looking")) return true;
+  if (prev1 === "read" || prev1 === "epistle") return true;
+  return false;
+}
+
+function extractMentionedBookCue(tokens: string[]): string | null {
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    if (hasPersonTitleBefore(tokens, i)) continue;
+    const hit = resolveBookAt(tokens, i, false);
+    if (!hit) continue;
+    if (hit.consumed >= 2 || hasBookCueBefore(tokens, i) || !AMBIGUOUS_SINGLE_BOOK_TOKENS.has(tokens[i])) {
+      return hit.book;
+    }
+  }
+  return null;
+}
+
 /**
  * Parses spoken scripture references, accent/STT soundalikes, relative verse jumps,
  * self-corrections, and spoken Strong's/original-language mentions.
@@ -226,6 +323,7 @@ function clampRef(book: string, chapter: number, verse: number, endVerse?: numbe
 export function parseSpokenScripture(
   transcript: string,
   activeRef?: ActiveScriptureRef | null,
+  history?: readonly ActiveScriptureRef[],
 ): ParsedSpokenResult {
   const isCorrection = CORRECTION_RE.test(transcript);
   const strongsMatch = STRONGS_CUE_RE.exec(transcript);
@@ -244,31 +342,77 @@ export function parseSpokenScripture(
     if (!bookHit) continue;
 
     let start = i + bookHit.consumed;
-    if (tokens[start] === "chapter") start++;
-    const first = parseSpokenNumberTokens(tokens.slice(start));
+    let verseOnly = false;
+    if (tokens[start] === "chapter") {
+      start++;
+    } else if (SINGLE_CHAPTER_BOOKS.has(bookHit.book) && (tokens[start] === "verse" || tokens[start] === "verses")) {
+      start++;
+      verseOnly = true;
+    }
+    let first = parseSpokenNumberTokens(tokens.slice(start));
+    if (!first) {
+      const filler = findFillerRefStart(tokens, i + bookHit.consumed, bookHit.book);
+      if (filler) {
+        start = filler.start;
+        verseOnly = filler.verseOnly;
+        first = parseSpokenNumberTokens(tokens.slice(start));
+      }
+    }
     if (!first) continue;
 
     // "one sixteen" is ambiguous: chapter 116 (Psalm) or chapter 1 verse 16 (John 1:16). Try the
     // greedy reading first, then fall back to a bare "one" so it can't swallow the verse.
     const chapterReadings = [first];
-    if (tokens[start] === "one" && first.consumed > 1 && tokens[start + 1] !== "hundred") {
+    if (!verseOnly && tokens[start] === "one" && first.consumed > 1 && tokens[start + 1] !== "hundred") {
       chapterReadings.push({ value: 1, consumed: 1 });
     }
 
     for (const num1 of chapterReadings) {
       let cursor = start + num1.consumed;
-      if (tokens[cursor] === "verse" || tokens[cursor] === "verses") cursor++;
-      const num2 = parseSpokenNumberTokens(tokens.slice(cursor));
-
-      if (SINGLE_CHAPTER_BOOKS.has(bookHit.book) && !num2) {
-        const ref = clampRef(bookHit.book, 1, num1.value);
+      if (verseOnly) {
+        let lastIdx = cursor - 1;
+        let endVerse: number | undefined;
+        if (tokens[cursor] === "to" || tokens[cursor] === "through" || tokens[cursor] === "and") {
+          const num3 = parseSpokenNumberTokens(tokens.slice(cursor + 1));
+          if (num3 && num3.value > num1.value) {
+            endVerse = num3.value;
+            lastIdx = cursor + num3.consumed;
+          }
+        }
+        const ref = clampRef(bookHit.book, 1, num1.value, endVerse);
         if (ref) {
           return {
             ref,
             isCorrection,
             strongsQuery,
             kind: "absolute",
-            ...sliceSpan(transcript, spanned, i, start + num1.consumed - 1),
+            ...sliceSpan(transcript, spanned, i, lastIdx),
+          };
+        }
+      }
+
+      if (tokens[cursor] === "verse" || tokens[cursor] === "verses") cursor++;
+      const num2 = parseSpokenNumberTokens(tokens.slice(cursor));
+
+      if (SINGLE_CHAPTER_BOOKS.has(bookHit.book) && !num2) {
+        let lastIdx = start + num1.consumed - 1;
+        let endVerse: number | undefined;
+        const afterNum1 = start + num1.consumed;
+        if (tokens[afterNum1] === "to" || tokens[afterNum1] === "through" || tokens[afterNum1] === "and") {
+          const num3 = parseSpokenNumberTokens(tokens.slice(afterNum1 + 1));
+          if (num3 && num3.value > num1.value) {
+            endVerse = num3.value;
+            lastIdx = afterNum1 + num3.consumed;
+          }
+        }
+        const ref = clampRef(bookHit.book, 1, num1.value, endVerse);
+        if (ref) {
+          return {
+            ref,
+            isCorrection,
+            strongsQuery,
+            kind: "absolute",
+            ...sliceSpan(transcript, spanned, i, lastIdx),
           };
         }
       }
@@ -302,7 +446,70 @@ export function parseSpokenScripture(
     }
   }
 
-  // Relative references resolved against activeRef
+const HISTORY_RETURN_RE =
+  /\b(?:(?:let'?s\s+)?(?:go\s+back(?:\s+to)?|back\s+to|return(?:\s+to)?)\s+(?:the\s+)?(?:previous|last|earlier|former|first)\s+(?:verse|scripture|passage|chapter|reading|text|one)|(?:let'?s\s+)?(?:go\s+back(?:\s+to\s+(?:where\s+we\s+were|that|the\s+verse\s+before|what\s+we\s+read(?:\s+before)?))?|return\s+to\s+(?:where\s+we\s+were|what\s+we\s+read(?:\s+before)?))\s*[.!?]?)\b/i;
+
+function isRelativeVerseCue(tokens: string[], idx: number): boolean {
+  const t = tokens[idx];
+  if (t === "verse" || t === "verses" || t === "vs" || t === "v") return true;
+  if (t === "first") {
+    const prev = tokens[idx - 1];
+    return prev === "to" || prev === "at" || prev === "in" || prev === "read" || prev === "look";
+  }
+  return false;
+}
+
+function findHistoryReturnTarget(
+  history: readonly ActiveScriptureRef[] | undefined,
+  activeRef?: ActiveScriptureRef | null,
+): ActiveScriptureRef | null {
+  if (!history || history.length === 0) return null;
+  for (const h of history) {
+    if (
+      !activeRef ||
+      h.book !== activeRef.book ||
+      h.chapter !== activeRef.chapter ||
+      h.verse !== activeRef.verse
+    ) {
+      return h;
+    }
+  }
+  return null;
+}
+
+function findHistoryReturn(
+  transcript: string,
+  activeRef?: ActiveScriptureRef | null,
+  history?: readonly ActiveScriptureRef[],
+): { ref: ActiveScriptureRef; matchedText: string; matchStart: number; matchEnd: number } | null {
+  const target = findHistoryReturnTarget(history, activeRef);
+  if (!target) return null;
+  const m = HISTORY_RETURN_RE.exec(transcript);
+  if (!m || m.index === undefined) return null;
+  return {
+    ref: target,
+    matchedText: m[0].trim(),
+    matchStart: m.index,
+    matchEnd: m.index + m[0].length,
+  };
+}
+
+// Relative references resolved against activeRef (or passage history when returning)
+  if (history && history.length > 0) {
+    const histHit = findHistoryReturn(transcript, activeRef, history);
+    if (histHit) {
+      return {
+        ref: { ...histHit.ref },
+        isCorrection,
+        strongsQuery,
+        kind: "relative",
+        matchedText: histHit.matchedText,
+        matchStart: histHit.matchStart,
+        matchEnd: histHit.matchEnd,
+      };
+    }
+  }
+
   if (activeRef) {
     const nextChIdx = findTokenPairIndex(tokens, ["next"], "chapter");
     if (nextChIdx !== -1) {
@@ -374,7 +581,44 @@ export function parseSpokenScripture(
     }
 
     for (let i = tokens.length - 1; i >= 0; i--) {
-      if (tokens[i] === "verse" || tokens[i] === "verses") {
+      if (tokens[i] === "chapter") {
+        const chNum = parseSpokenNumberTokens(tokens.slice(i + 1));
+        if (chNum) {
+          const afterCh = i + 1 + chNum.consumed;
+          let verse = 1;
+          let endVerse: number | undefined;
+          let lastIdx = afterCh - 1;
+          if (isRelativeVerseCue(tokens, afterCh)) {
+            const vNum = parseSpokenNumberTokens(tokens.slice(afterCh + 1));
+            if (vNum) {
+              verse = vNum.value;
+              const afterV = afterCh + 1 + vNum.consumed;
+              lastIdx = afterV - 1;
+              if (tokens[afterV] === "to" || tokens[afterV] === "through") {
+                const vEnd = parseSpokenNumberTokens(tokens.slice(afterV + 1));
+                if (vEnd && vEnd.value > verse) {
+                  endVerse = vEnd.value;
+                  lastIdx = afterV + vEnd.consumed;
+                }
+              }
+            }
+          }
+          const ref = clampRef(activeRef.book, chNum.value, verse, endVerse);
+          if (ref) {
+            return {
+              ref,
+              isCorrection,
+              strongsQuery,
+              kind: "relative",
+              ...sliceSpan(transcript, spanned, i, lastIdx),
+            };
+          }
+        }
+      }
+    }
+
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      if (isRelativeVerseCue(tokens, i)) {
         const n1 = parseSpokenNumberTokens(tokens.slice(i + 1));
         if (n1) {
           const after = i + 1 + n1.consumed;
@@ -402,5 +646,11 @@ export function parseSpokenScripture(
     }
   }
 
-  return { ref: null, isCorrection, strongsQuery, kind: "none" };
+  return {
+    ref: null,
+    mentionedBook: extractMentionedBookCue(tokens),
+    isCorrection,
+    strongsQuery,
+    kind: "none",
+  };
 }

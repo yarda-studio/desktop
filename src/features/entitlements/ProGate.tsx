@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { useEntitlementStore } from "./entitlementStore";
 import { detectDefaultCurrency, formatTierPrice, PRICING_TIERS } from "./pricing";
 
@@ -35,9 +35,7 @@ export default function ProGate({
   compact = false,
 }: Props) {
   const hasFeature = useEntitlementStore((s) => s.has(feature));
-  const openCheckout = useEntitlementStore((s) => s.openCheckout);
-  const [upgrading, setUpgrading] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const openPricing = useEntitlementStore((s) => s.openPricing);
 
   if (hasFeature) {
     return <>{children}</>;
@@ -62,18 +60,6 @@ export default function ProGate({
   const defaultCurrency = detectDefaultCurrency();
   const startingPrice = targetTier ? formatTierPrice(targetTier, defaultCurrency, "monthly") : null;
 
-  async function handleUpgrade() {
-    setUpgrading(true);
-    setErr(null);
-    try {
-      await openCheckout(info.targetPlan);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "Couldn't launch checkout. Please try again.");
-    } finally {
-      setUpgrading(false);
-    }
-  }
-
   if (compact) {
     return (
       <div className="flex items-center justify-between gap-3 p-3 rounded-xl border border-primary/25 bg-primary/5">
@@ -85,11 +71,10 @@ export default function ProGate({
           </div>
         </div>
         <button
-          onClick={handleUpgrade}
-          disabled={upgrading}
-          className="btn-primary rounded-lg px-3 py-1 font-body-ui text-[11px] font-medium shrink-0 disabled:opacity-40"
+          onClick={openPricing}
+          className="btn-primary rounded-lg px-3 py-1 font-body-ui text-[11px] font-medium shrink-0"
         >
-          {upgrading ? "Opening…" : "Upgrade"}
+          Upgrade
         </button>
       </div>
     );
@@ -106,15 +91,11 @@ export default function ProGate({
           {displayDescription}
         </p>
       </div>
-      {err && <p className="font-body-ui text-[12px] text-error" role="alert">{err}</p>}
       <button
-        onClick={handleUpgrade}
-        disabled={upgrading}
-        className="btn-primary rounded-xl px-5 py-2.5 font-body-ui text-[13px] font-medium shadow-xs hover:opacity-95 disabled:opacity-40 mt-1"
+        onClick={openPricing}
+        className="btn-primary rounded-xl px-5 py-2.5 font-body-ui text-[13px] font-medium shadow-xs hover:opacity-95 mt-1"
       >
-        {upgrading
-          ? "Launching checkout…"
-          : `Upgrade to ${info.targetPlan === "team" ? "Team" : "Pro"}${startingPrice ? ` · from ${startingPrice}` : ""}`}
+        {`Upgrade to ${info.targetPlan === "team" ? "Team" : "Pro"}${startingPrice ? ` · from ${startingPrice}` : ""}`}
       </button>
     </div>
   );

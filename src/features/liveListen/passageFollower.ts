@@ -30,18 +30,12 @@ export function tokenizeContentWords(text: string): string[] {
     .map(stemToken);
 }
 
-/**
- * Scores recent spoken words against verses near `currentVerse` so Live Show can
- * follow a preacher reading through a passage locally at <10ms and zero API cost.
- */
-export function matchFollowAlongVerse(
-  recentTranscript: string,
+function scoreVersesWindow(
+  spoken: readonly string[],
   verses: readonly ChapterVersePlain[],
   currentVerse: number,
-): { verse: number; score: number } | null {
-  if (verses.length === 0) return null;
-  const spokenAll = tokenizeContentWords(recentTranscript);
-  const spoken = spokenAll.slice(-14);
+  wideChapter: boolean,
+): { verse: number; score: number; text: string } | null {
   if (spoken.length < 3) return null;
 
   const spokenSet = new Set(spoken);
@@ -51,10 +45,14 @@ export function matchFollowAlongVerse(
   }
 
   let bestVerse: number | null = null;
+  let bestText = "";
   let bestScore = 0;
 
   for (const v of verses) {
-    if (v.verse < currentVerse - 2 || v.verse > currentVerse + 6) continue;
+    const inNearWindow = v.verse >= currentVerse - 2 && v.verse <= currentVerse + 6;
+    if (!wideChapter && !inNearWindow) continue;
+    if (wideChapter && inNearWindow) continue;
+
     const vTokens = tokenizeContentWords(v.text);
     if (vTokens.length === 0) continue;
 
@@ -71,19 +69,73 @@ export function matchFollowAlongVerse(
         bigramHits++;
       }
     }
+    if (wideChapter && hits < 3 && bigramHits === 0) continue;
 
     const coverage = hits / Math.min(spokenSet.size, Math.max(vSet.size, 3));
-    const forwardBonus = v.verse === currentVerse + 1 ? 0.12 : v.verse === currentVerse ? 0.05 : 0;
+    const forwardBonus = !wideChapter
+      ? v.verse === currentVerse + 1
+        ? 0.12
+        : v.verse === currentVerse
+          ? 0.05
+          : 0
+      : 0;
     const score = coverage * 0.65 + Math.min(1, bigramHits / 2) * 0.35 + forwardBonus;
 
     if (score > bestScore) {
       bestScore = score;
       bestVerse = v.verse;
+      bestText = v.text;
     }
   }
 
-  if (bestVerse === null || bestScore < 0.45) return null;
-  return { verse: bestVerse, score: Math.round(bestScore * 1000) / 1000 };
+  const threshold = wideChapter ? 0.5 : 0.45;
+  if (bestVerse === null || bestScore < threshold) return null;
+  return { verse: bestVerse, score: Math.round(bestScore * 1000) / 1000, text: bestText };
+}
+
+/**
+ * Scores recent spoken words against verses near `currentVerse` (with whole-chapter
+ * fallback after commentary or verse jumps) so Live Show follows reading at <10ms.
+ */
+export function matchFollowAlongVerse(
+  recentTranscript: string,
+  verses: readonly ChapterVersePlain[],
+  currentVerse: number,
+): { verse: number; score: number; verseText?: string } | null {
+  if (verses.length === 0) return null;
+
+  const clauses = recentTranscript
+    .split(/[.!?\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const lastClause = clauses.length > 0 ? clauses[clauses.length - 1] : recentTranscript;
+  const clauseTokens = tokenizeContentWords(lastClause).slice(-14);
+  const tailTokens = tokenizeContentWords(recentTranscript).slice(-14);
+
+  const candidates =
+    clauseTokens.length >= 3 && clauseTokens.join(" ") !== tailTokens.join(" ")
+      ? [clauseTokens, tailTokens]
+      : [tailTokens];
+
+  let bestNear: { verse: number; score: number; text: string } | null = null;
+  for (const tokens of candidates) {
+    const hit = scoreVersesWindow(tokens, verses, currentVerse, false);
+    if (hit && (!bestNear || hit.score > bestNear.score)) {
+      bestNear = hit;
+    }
+  }
+  if (bestNear) {
+    return { verse: bestNear.verse, score: bestNear.score, verseText: bestNear.text };
+  }
+
+  let bestWide: { verse: number; score: number; text: string } | null = null;
+  for (const tokens of candidates) {
+    const hit = scoreVersesWindow(tokens, verses, currentVerse, true);
+    if (hit && (!bestWide || hit.score > bestWide.score)) {
+      bestWide = hit;
+    }
+  }
+  return bestWide ? { verse: bestWide.verse, score: bestWide.score, verseText: bestWide.text } : null;
 }
 
 /**

@@ -45,13 +45,17 @@ const MOONSHINE_WHEEL_URL: Option<&str> = None;
 
 pub const BIBLE_STREAM_KEYTERMS: &str =
     "Thou,Thee,Thy,Thine,Hast,Shalt,Saith,Virtuously,Whosoever,Believeth,Righteousness,Brethren,Scripture,\
-Habakkuk,Mephibosheth,Zacchaeus,Nebuchadnezzar,Melchizedek,Hezekiah,Jehoshaphat,Zephaniah,\
+Chapter,Verse,Verses,Psalm,Psalms,Proverbs,Ecclesiastes,Song of Solomon,\
+Genesis,Exodus,Leviticus,Numbers,Deuteronomy,Joshua,Judges,Ruth,\
 1 Samuel,2 Samuel,1 Kings,2 Kings,1 Chronicles,2 Chronicles,\
-1 Corinthians,2 Corinthians,1 Thessalonians,2 Thessalonians,1 Timothy,2 Timothy,\
-1 Peter,2 Peter,1 John,2 John,3 John,\
-Genesis,Exodus,Leviticus,Deuteronomy,Ecclesiastes,Nehemiah,Isaiah,Jeremiah,Ezekiel,\
-Romans,Galatians,Ephesians,Philippians,Colossians,Philemon,Hebrews,Obadiah,\
-Psalms,Proverbs,Revelation,Propitiation,Agape,Sanctification,Suffereth,Begotten,Iniquity";
+Ezra,Nehemiah,Esther,Job,Isaiah,Jeremiah,Lamentations,Ezekiel,Daniel,\
+Hosea,Joel,Amos,Obadiah,Jonah,Micah,Nahum,Habakkuk,Zephaniah,Haggai,Zechariah,Malachi,\
+Matthew,Mark,Luke,John,Acts,Romans,\
+1 Corinthians,2 Corinthians,Galatians,Ephesians,Philippians,Colossians,\
+1 Thessalonians,2 Thessalonians,1 Timothy,2 Timothy,Titus,Philemon,\
+Hebrews,James,1 Peter,2 Peter,1 John,2 John,3 John,Jude,Revelation,\
+Mephibosheth,Zacchaeus,Nebuchadnezzar,Melchizedek,Hezekiah,Jehoshaphat,Zerubbabel,\
+Propitiation,Agape,Sanctification,Suffereth,Begotten,Iniquity";
 
 #[derive(Debug, Clone, Copy)]
 pub struct MoonshineModelSpec {
@@ -1070,6 +1074,24 @@ pub fn transcribe_pcm_with_moonshine(
 pub struct MoonshineTranscriptChunk {
     pub text: String,
     pub is_final: bool,
+}
+
+pub fn prewarm_moonshine_inner(
+    app: &AppHandle,
+    spec: &MoonshineModelSpec,
+) -> std::result::Result<(), AppError> {
+    let lib_path = find_moonshine_library(app)
+        .ok_or_else(|| AppError::Other("Moonshine native library isn't installed yet.".into()))?;
+    let ort_path = find_onnxruntime_library(app);
+    let model_dir = moonshine_model_dir(app, spec)?;
+    if !model_dir.join(spec.marker_file).is_file() {
+        return Ok(());
+    }
+    let mut guard = MOONSHINE_STATE
+        .lock()
+        .map_err(|_| AppError::Other("Moonshine lock poisoned".into()))?;
+    let _ = guard.ensure_transcriber(&lib_path, ort_path.as_deref(), &model_dir, spec.arch)?;
+    Ok(())
 }
 
 pub fn start_moonshine_stream_inner(

@@ -98,42 +98,42 @@ const px = (n: number) => `${n.toFixed(2).replace(/\.?0+$/, "")}px`;
 const num = (n: number) => n.toFixed(3).replace(/\.?0+$/, "");
 
 const VAR_STOPS: Record<string, { stops: AnchorStops; unit: "px" | "num" }> = {
-  "--c-shell-pad":       { stops: [12, 10, 6, 4],       unit: "px" },
-  "--c-shell-gap":       { stops: [12, 10, 6, 4],       unit: "px" },
+  "--c-shell-pad":       { stops: [14, 12, 6, 4],       unit: "px" },
+  "--c-shell-gap":       { stops: [14, 12, 6, 4],       unit: "px" },
   "--c-radius":          { stops: [18, 16, 12, 10],     unit: "px" },
   "--c-topbar-h":        { stops: [46, 44, 40, 38],     unit: "px" },
-  "--c-hdr-px":          { stops: [16, 14, 10, 8],      unit: "px" },
-  "--c-hdr-py":          { stops: [10, 8, 6, 5],        unit: "px" },
+  "--c-hdr-px":          { stops: [18, 15, 10, 8],      unit: "px" },
+  "--c-hdr-py":          { stops: [11, 9, 6, 5],        unit: "px" },
   "--c-hdr-text":        { stops: [13.5, 13, 12.5, 12], unit: "px" },
-  "--c-list-pad":        { stops: [12, 10, 8, 6],       unit: "px" },
-  "--c-list-gap":        { stops: [8, 6, 4, 3],         unit: "px" },
-  "--c-card-px":         { stops: [14, 12, 10, 8],      unit: "px" },
-  "--c-card-py":         { stops: [10, 8, 6, 4.5],      unit: "px" },
+  "--c-list-pad":        { stops: [14, 12, 8, 6],       unit: "px" },
+  "--c-list-gap":        { stops: [10, 7.5, 4, 3],      unit: "px" },
+  "--c-card-px":         { stops: [16, 13, 10, 8],      unit: "px" },
+  "--c-card-py":         { stops: [12, 9.5, 6, 4.5],    unit: "px" },
   "--c-card-gap":        { stops: [12, 10, 8, 6],       unit: "px" },
   "--c-card-title":      { stops: [12.5, 12, 11.5, 11], unit: "px" },
   "--c-card-text":       { stops: [13.5, 13, 13, 12.5], unit: "px" },
   "--c-card-strongs-lh": { stops: [1.85, 1.8, 1.55, 1.45], unit: "num" },
-  "--c-sched-list-px":   { stops: [14, 12, 8, 6],       unit: "px" },
-  "--c-sched-list-py":   { stops: [10, 8, 6, 4],        unit: "px" },
-  "--c-sched-card-px":   { stops: [12, 10, 8, 7],       unit: "px" },
-  "--c-sched-card-py":   { stops: [8, 6, 6, 4.5],       unit: "px" },
+  "--c-sched-list-px":   { stops: [16, 13, 8, 6],       unit: "px" },
+  "--c-sched-list-py":   { stops: [12, 9.5, 6, 4],      unit: "px" },
+  "--c-sched-card-px":   { stops: [13, 11, 8, 7],       unit: "px" },
+  "--c-sched-card-py":   { stops: [9, 7.5, 6, 4.5],     unit: "px" },
   "--c-sched-title":     { stops: [13, 12.5, 12, 11.5], unit: "px" },
   "--c-sched-sub":       { stops: [12.5, 12, 11.5, 11], unit: "px" },
   "--c-plan-pt":         { stops: [12, 10, 8, 6],       unit: "px" },
   "--c-plan-px":         { stops: [14, 12, 8, 6],       unit: "px" },
   "--c-plan-sum-py":     { stops: [10, 8, 6, 4.5],      unit: "px" },
   "--c-toolbar-h":       { stops: [48, 45, 38, 35],     unit: "px" },
-  "--c-toolbar-px":      { stops: [14, 12, 10, 8],      unit: "px" },
-  "--c-toolbar-py":      { stops: [8, 6, 4, 3],         unit: "px" },
-  "--c-verse-list-px":   { stops: [10, 8, 6, 4],        unit: "px" },
-  "--c-verse-list-py":   { stops: [10, 8, 6, 4],        unit: "px" },
-  "--c-verse-mb":        { stops: [6, 4, 2, 1],         unit: "px" },
-  "--c-verse-px":        { stops: [14, 12, 10, 8],      unit: "px" },
-  "--c-verse-py":        { stops: [10, 8, 4, 3],        unit: "px" },
-  "--c-verse-gap":       { stops: [12, 10, 8, 6],       unit: "px" },
+  "--c-toolbar-px":      { stops: [16, 13, 10, 8],      unit: "px" },
+  "--c-toolbar-py":      { stops: [9, 7, 4, 3],         unit: "px" },
+  "--c-verse-list-px":   { stops: [14, 11, 6, 4],       unit: "px" },
+  "--c-verse-list-py":   { stops: [10, 8, 5, 4],        unit: "px" },
+  "--c-verse-mb":        { stops: [6, 4.5, 2, 1.5],     unit: "px" },
+  "--c-verse-px":        { stops: [14, 12, 8, 7],       unit: "px" },
+  "--c-verse-py":        { stops: [8.5, 6.5, 4, 3],     unit: "px" },
+  "--c-verse-gap":       { stops: [12, 10, 6, 5],       unit: "px" },
   "--c-verse-num":       { stops: [12.5, 12, 11.5, 11], unit: "px" },
   "--c-verse-text":      { stops: [14.5, 14, 13, 12.5], unit: "px" },
-  "--c-verse-lh":        { stops: [1.4, 1.375, 1.375, 1.3], unit: "num" },
+  "--c-verse-lh":        { stops: [1.56, 1.48, 1.375, 1.3], unit: "num" },
   "--c-verse-strongs-lh":{ stops: [1.95, 1.9, 1.5, 1.42], unit: "num" },
   "--c-table-px":        { stops: [14, 12, 10, 8],      unit: "px" },
   "--c-table-py":        { stops: [9, 8, 6, 4.5],       unit: "px" },
@@ -180,12 +180,12 @@ export interface OutputStripConfig {
 }
 
 export function outputStripConfig(compactness: number): OutputStripConfig {
-  const scale = sampleStops(compactness, [1.08, 1, 0.82, 0.74]);
-  const fullMin = Math.round(104 * scale);
-  const fullPct = Math.round(sampleStops(compactness, [40, 38, 34, 30]));
-  const fullMax = Math.round(144 * scale);
-  const cmpMin = Math.round(68 * scale);
-  const cmpPct = Math.round(sampleStops(compactness, [28, 25, 28, 26]));
+  const scale = sampleStops(compactness, [1.06, 1, 0.88, 0.8]);
+  const fullMin = Math.round(92 * scale);
+  const fullPct = Math.round(sampleStops(compactness, [44, 44, 40, 38]));
+  const fullMax = Math.round(118 * scale);
+  const cmpMin = Math.round(76 * scale);
+  const cmpPct = Math.round(sampleStops(compactness, [38, 36, 34, 32]));
   const cmpMax = Math.round(92 * scale);
 
   return {

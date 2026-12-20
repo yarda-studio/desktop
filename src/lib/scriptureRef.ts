@@ -1,7 +1,14 @@
-import { BIBLE_BOOKS, findBooks } from "../data/books";
+import { BIBLE_BOOKS, findBooks } from "../data/books.ts";
 
 // Longest-first so "1 Corinthians" is tried before "1 Chronicles"
 const BOOKS_BY_LENGTH = [...BIBLE_BOOKS].sort((a, b) => b.length - a.length);
+
+function parseNum(part: string): number | null {
+  const trimmed = part.trim();
+  if (!trimmed) return null;
+  const n = Number.parseInt(trimmed, 10);
+  return Number.isNaN(n) ? null : n;
+}
 
 function parseRef(ref: string): { chapter: number | null; verse: number | null } {
   const s = ref.trim();
@@ -9,11 +16,11 @@ function parseRef(ref: string): { chapter: number | null; verse: number | null }
   const idx = s.indexOf(":");
   if (idx >= 0) {
     return {
-      chapter: parseInt(s.slice(0, idx)) || null,
-      verse: parseInt(s.slice(idx + 1)) || null,
+      chapter: parseNum(s.slice(0, idx)),
+      verse: parseNum(s.slice(idx + 1)),
     };
   }
-  return { chapter: parseInt(s) || null, verse: null };
+  return { chapter: parseNum(s), verse: null };
 }
 
 export interface ParsedScriptureInput {

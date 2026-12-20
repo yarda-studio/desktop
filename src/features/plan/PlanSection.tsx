@@ -23,7 +23,19 @@ function readMode(): Mode {
  * Loading the plan and the Shift+Page Down / Page Up keys belong to PlanController,
  * which runs once, so each tab can show this without doing that work again.
  */
-export default function PlanSection({ children, scheduleCount }: { children: ReactNode; scheduleCount?: number }) {
+export default function PlanSection({
+  children,
+  scheduleCount,
+  headerStart,
+  headerEnd,
+  onHeaderPointerDown,
+}: {
+  children: ReactNode;
+  scheduleCount?: number;
+  headerStart?: ReactNode;
+  headerEnd?: ReactNode;
+  onHeaderPointerDown?: (e: React.PointerEvent) => void;
+}) {
   const items = usePlan((s) => s.items);
   const activeIndex = usePlan((s) => s.activeIndex);
   const error = usePlan((s) => s.error);
@@ -60,8 +72,12 @@ export default function PlanSection({ children, scheduleCount }: { children: Rea
 
   return (
     <div className="flex min-h-0 flex-1 flex-col font-body-ui text-[12px] text-on-surface">
-      <div className="seg shrink-0 px-[var(--c-plan-px,12px)] pt-[var(--c-plan-pt,10px)]">
-        <div role="tablist" aria-label="Plan or schedule" className="seg-tabs relative w-full items-center gap-0.5 rounded-lg bg-surface-container p-0.5">
+      <div
+        onPointerDown={onHeaderPointerDown}
+        className={`seg shrink-0 flex items-center gap-1.5 px-[var(--c-plan-px,12px)] pt-[var(--c-plan-pt,10px)] ${onHeaderPointerDown ? "cursor-grab" : ""}`}
+      >
+        {headerStart}
+        <div role="tablist" aria-label="Plan or schedule" className="seg-tabs relative flex-1 min-w-0 items-center gap-0.5 rounded-lg bg-surface-container p-0.5">
           {/* The pill that slides under the active tab: tabs are equal width, so it moves one tab + one gap. */}
           <span
             aria-hidden="true"
@@ -71,6 +87,7 @@ export default function PlanSection({ children, scheduleCount }: { children: Rea
           {tab("plan", "Plan", "list_alt", items.length)}
           {tab("schedule", "Schedule", "queue_music", scheduleCount)}
         </div>
+        {headerEnd}
       </div>
       <div className="flex shrink-0 items-center gap-1.5 px-[var(--c-plan-px,12px)] py-[var(--c-plan-sum-py,8px)]">
         <div className="min-w-0 flex-1">

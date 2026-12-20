@@ -64,3 +64,50 @@ export function sectionSlides(section: SongSection, maxLines: number): Slide[] {
 export function buildSlides(song: Pick<Song, "sections" | "arrangement">, maxLines: number): Slide[] {
   return playOrder(song).flatMap((s) => sectionSlides(s, maxLines));
 }
+
+export interface SlideGroup {
+  sectionKey: string;
+  label: string;
+  slides: { slide: Slide; index: number }[];
+}
+
+/**
+ * Group consecutive slides belonging to the same section occurrence so multi-slide
+ * verses stay visually joined together in Preview and Live lists.
+ */
+export function groupSlides(slides: Slide[]): SlideGroup[] {
+  const groups: SlideGroup[] = [];
+  for (let index = 0; index < slides.length; index++) {
+    const slide = slides[index];
+    const last = groups[groups.length - 1];
+    if (last && last.sectionKey === slide.sectionKey && slide.part > 1) {
+      last.slides.push({ slide, index });
+    } else {
+      groups.push({ sectionKey: slide.sectionKey, label: slide.label, slides: [{ slide, index }] });
+    }
+  }
+  return groups;
+}
+
+/** Index in `buildSlides(song, maxLines)` for block `blockIndex` of `sectionKey`. */
+export function slideIndexForBlock(
+  song: Pick<Song, "sections" | "arrangement">,
+  sectionKey: string,
+  blockIndex: number,
+  maxLines: number,
+): number {
+  const ordered = playOrder(song);
+  let idx = 0;
+  for (const sec of ordered) {
+    if (sec.key === sectionKey) {
+      const blocks = sec.lyrics.replace(/\r\n?/g, "\n").split(/\n[ \t]*\n/);
+      for (let b = 0; b < Math.min(blockIndex, blocks.length); b++) {
+        const lines = blocks[b].split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
+        if (lines.length > 0) idx += chunkLines(lines, maxLines).length;
+      }
+      return idx;
+    }
+    idx += sectionSlides(sec, maxLines).length;
+  }
+  return 0;
+}

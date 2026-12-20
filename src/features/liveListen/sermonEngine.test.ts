@@ -271,3 +271,147 @@ test("focuses search from scripture cues and keeps searching consecutive paraphr
   assert.equal(latest[0]?.chapter, 31);
   assert.equal(latest[0]?.verse, 29);
 });
+
+test("resolves split 'book of <Book>' cues across finalized utterances via pendingBook", () => {
+  let latest: DetectedPassage[] = [];
+  const engine = new SermonEngine({
+    onDetections: (items) => {
+      latest = items;
+    },
+  });
+
+  // Active scripture is John 3:16; preacher introduces Jude, pauses, then says verse 24.
+  engine.setContext({ activeRef: { book: "John", chapter: 3, verse: 16 } });
+  engine.ingestTranscript({ text: "Turn to the book of Jude.", isFinal: true, nowMs: 1_000 });
+  assert.equal(latest.length, 0);
+
+  engine.ingestTranscript({ text: "Let's look at verse 24.", isFinal: true, nowMs: 4_000 });
+  assert.equal(latest[0]?.book, "Jude");
+  assert.equal(latest[0]?.chapter, 1);
+  assert.equal(latest[0]?.verse, 24);
+});
+
+test("keeps Revelation 10 anchor across unchanged live context and supports cross-book history return", () => {
+  let latest: DetectedPassage[] = [];
+  const engine = new SermonEngine({
+    onDetections: (items) => {
+      latest = items;
+    },
+  });
+
+  // Live screen stays on John 3:16 the whole time (e.g. Notification-First or Preview-First)
+  engine.setContext({ activeRef: { book: "John", chapter: 3, verse: 16 } });
+  engine.ingestTranscript({ text: "Let's go to Revelation 10.", isFinal: true, nowMs: 1_000 });
+  assert.equal(latest[0]?.book, "Revelation");
+  assert.equal(latest[0]?.chapter, 10);
+  assert.equal(latest[0]?.verse, 1);
+
+  // Host re-syncs unchanged Live currentRef (John 3:16) — must NOT overwrite Revelation 10 anchor
+  engine.setContext({ activeRef: { book: "John", chapter: 3, verse: 16 } });
+
+  engine.ingestTranscript({ text: "Verse 8.", isFinal: true, nowMs: 5_000 });
+  assert.equal(latest[0]?.book, "Revelation");
+  assert.equal(latest[0]?.chapter, 10);
+  assert.equal(latest[0]?.verse, 8);
+
+  engine.ingestTranscript({ text: "Let's go back to verse 1.", isFinal: true, nowMs: 9_000 });
+  assert.equal(latest[0]?.book, "Revelation");
+  assert.equal(latest[0]?.chapter, 10);
+  assert.equal(latest[0]?.verse, 1);
+
+  // Visit another book, then return to the previous verse via history
+  engine.ingestTranscript({ text: "Look at Romans 8:28.", isFinal: true, nowMs: 12_000 });
+  assert.equal(latest[0]?.book, "Romans");
+  assert.equal(latest[0]?.verse, 28);
+
+  engine.ingestTranscript({ text: "Let's go back to the previous verse.", isFinal: true, nowMs: 16_000 });
+  assert.equal(latest[0]?.book, "Revelation");
+  assert.equal(latest[0]?.chapter, 10);
+  assert.equal(latest[0]?.verse, 1);
+});
+
+test("suppresses conversational storytelling and uncued related guesses while keeping cued paraphrases and matches", async () => {
+  const detections: DetectedPassage[] = [];
+  const quoteCalls: Array<{ phrase: string; cued?: boolean }> = [];
+  const aiCalls: Array<{ window: string; cued?: boolean }> = [];
+
+  const engine = new SermonEngine({
+    localQuoteSearch: async (phrase, opts) => {
+      quoteCalls.push({ phrase, cued: opts?.cued });
+      return [
+        {
+          book: "Luke",
+          chapter: 24,
+          verse: 14,
+          text: "And they talked together of all these things which had happened.",
+        },
+      ];
+    },
+    sermonAiDetect: async (req) => {
+      aiCalls.push({ window: req.transcriptWindow, cued: req.cued });
+      if (/bride is not ready/i.test(req.transcriptWindow)) {
+        return {
+          intent: "hint",
+          supersedesPrevious: false,
+          hintSummary: "Wedding parable",
+          hits: [{ book: "Matthew", chapter: 22, verse: 8, confidence: "related" }],
+        };
+      }
+      if (/spirit of fear/i.test(req.transcriptWindow)) {
+        return {
+          intent: "paraphrase",
+          supersedesPrevious: false,
+          hintSummary: "Spirit of power and love",
+          hits: [{ book: "2 Timothy", chapter: 1, verse: 7, confidence: "match" }],
+        };
+      }
+      if (/write the vision down/i.test(req.transcriptWindow)) {
+        return {
+          intent: "hint",
+          supersedesPrevious: false,
+          hintSummary: "Write the vision",
+          hits: [{ book: "Habakkuk", chapter: 2, verse: 2, confidence: "related" }],
+        };
+      }
+      return { intent: "none", supersedesPrevious: false, hits: [] };
+    },
+    onDetections: (items) => {
+      detections.splice(0, detections.length, ...items);
+    },
+  });
+
+  // 1. Conversational preaching / slide navigation / dreams must produce 0 false detections
+  engine.ingestTranscript({
+    text: "Next slide. Brother Brown said, that was me watching eastward Did you follow me, say amen?",
+    isFinal: true,
+    nowMs: 1_000,
+  });
+  engine.ingestTranscript({
+    text: "I mean, is about a wedding The bride is not ready.",
+    isFinal: true,
+    nowMs: 5_000,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(quoteCalls.every((c) => c.cued === false));
+  assert.equal(detections.length, 0);
+
+  // 2. Uncued direct match paraphrase STILL triggers
+  engine.ingestTranscript({
+    text: "God has not given us the spirit of fear, but of power and of love and of a sound mind.",
+    isFinal: true,
+    nowMs: 10_000,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(detections[0]?.book, "2 Timothy");
+  assert.equal(detections[0]?.verse, 7);
+
+  // 3. Cued paraphrase surfaces both exact and related candidates
+  engine.ingestTranscript({
+    text: "Remember when the Lord tells you to write the vision down clearly",
+    isFinal: true,
+    nowMs: 16_000,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(detections[0]?.book, "Habakkuk");
+  assert.equal(detections[0]?.verse, 2);
+});

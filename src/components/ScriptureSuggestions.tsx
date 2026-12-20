@@ -3,6 +3,8 @@ interface Props {
   suggestions: string[];
   /** The resolved "Book ch:v" line shown when there are no completions to pick. */
   previewText: string | null;
+  /** Out-of-bounds chapter or verse error message (replaces previewText). */
+  errorText?: string | null;
   showDropdown: boolean;
   /** False while Space wouldn't accept the first suggestion (e.g. only a number typed). */
   spaceAccepts?: boolean;
@@ -11,9 +13,23 @@ interface Props {
   onPick: (book: string) => void;
 }
 
-/** The dropdown under a verse-reference input: book completions, or the resolved reference. */
-export default function ScriptureSuggestions({ suggestions, previewText, showDropdown, onPick, spaceAccepts = true, openUp = false }: Props) {
+/** The dropdown under a verse-reference input: book completions, validation error, or resolved reference. */
+export default function ScriptureSuggestions({
+  suggestions, previewText, errorText = null, showDropdown, onPick, spaceAccepts = true, openUp = false,
+}: Props) {
   const posCls = openUp ? "bottom-full mb-1" : "top-full mt-1";
+
+  if (errorText) {
+    return (
+      <div
+        role="status"
+        className={`absolute ${posCls} left-0 right-0 z-[200] px-3 py-1.5 flex items-center gap-2 glass rounded-2xl border border-error/40`}
+      >
+        <span className="material-symbols-outlined text-[14px] text-error shrink-0">error_outline</span>
+        <span className="font-body-ui text-body-ui text-error truncate">{errorText}</span>
+      </div>
+    );
+  }
 
   if (showDropdown) {
     return (

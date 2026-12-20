@@ -5,15 +5,30 @@ import {
   computeRms,
   createRollingAudioBuffer,
   createVadAccumulator,
+  decodeBase64Float32,
+  decodeBase64Int16,
   DEFAULT_MAX_RECORDING_MS,
   downsampleTo16kPcm,
   extractChannel,
+  formatOmtDeviceId,
+  isOmtDeviceId,
+  parseOmtDeviceAddress,
+  removeDcOffset,
   splitPcmFrames,
   TARGET_SAMPLE_RATE,
 } from "./audioCapture.ts";
-import { buildDeepgramUrl, parseDeepgramMessage } from "./sttClient.ts";
+import { createAudioMonitorBuffer, resampleFloatPcm } from "./audioMonitor.ts";
+import {
+  buildDeepgramUrl,
+  deepgramAuthSubprotocol,
+  parseDeepgramMessage,
+} from "./sttClient.ts";
 import { buildEngineContextMessage, parseEngineServerMessage } from "./engineClient.ts";
-import { filterQuoteSearchResults, loadSavedLiveListenPrefs } from "./liveListenStore.ts";
+import {
+  filterQuoteSearchResults,
+  loadSavedLiveListenPrefs,
+  resolveQuoteSearchModules,
+} from "./liveListenStore.ts";
 
 test("extractChannel picks left, right, or mono mix cleanly", () => {
   const left = new Float32Array([0.75, 0.5]);
@@ -24,6 +39,14 @@ test("extractChannel picks left, right, or mono mix cleanly", () => {
   const mixed = Array.from(extractChannel(left, right, "mix"));
   assert.ok(Math.abs(mixed[0] - 0.5) < 1e-6);
   assert.ok(Math.abs(mixed[1] - 0.25) < 1e-6);
+});
+
+test("removeDcOffset strips constant bias without changing AC signal", () => {
+  const biased = new Float32Array([0.06, 0.04, 0.06, 0.04]);
+  const clean = removeDcOffset(biased);
+  assert.ok(Math.abs(computeRms(clean) - 0.01) < 1e-6);
+  const zeroMean = new Float32Array([0.02, -0.02, 0.02, -0.02]);
+  assert.equal(removeDcOffset(zeroMean), zeroMean);
 });
 
 test("downsampleTo16kPcm converts 48kHz buffers at 3:1 ratio", () => {
@@ -60,6 +83,8 @@ test("createVadAccumulator buffers speech with pre-roll and flushes on silence",
 });
 
 test("buildDeepgramUrl sets Nova-3 parameters and caps keyterms", () => {
+  assert.equal(deepgramAuthSubprotocol("eyJhbGciOi.payload.sig"), "bearer");
+  assert.equal(deepgramAuthSubprotocol("dg_raw_api_key_hex"), "token");
   const url = buildDeepgramUrl(["John", "Habakkuk", "Song of Solomon"]);
   const parsed = new URL(url);
   assert.equal(parsed.protocol, "wss:");
@@ -124,6 +149,23 @@ test("filterQuoteSearchResults requires at least 4 overlapping content words", (
   ]);
   assert.equal(proverbHits.length, 1);
   assert.equal(proverbHits[0].book, "Proverbs");
+
+  // Uncued casual speech with 1 rare overlapping word must not fire a false quote match
+  const casualHits = filterQuoteSearchResults(
+    "And then sister we have discussed this",
+    [
+      {
+        module_id: "KJV",
+        book: "Luke",
+        chapter: 24,
+        verse: 14,
+        text: "And they discussed together all things.",
+        highlights: [],
+      },
+    ],
+    false,
+  );
+  assert.equal(casualHits.length, 0);
   assert.equal(proverbHits[0].verse, 29);
 });
 
@@ -167,6 +209,20 @@ test("createRollingAudioBuffer keeps up to 10s of chronological PCM and loads sa
   assert.equal(prefs.channelMode, "mix");
   assert.equal(prefs.followAlong, true);
   assert.equal(prefs.smartListen, false);
+  assert.equal(prefs.detectionMode, "notify");
+  assert.deepEqual(prefs.searchModules, []);
+  assert.equal(prefs.omtManualAddress, "");
+  assert.equal(prefs.monitorVolume, 0.8);
+
+  assert.deepEqual(resolveQuoteSearchModules("KJV", []), ["KJV"]);
+  assert.deepEqual(resolveQuoteSearchModules("NIV", ["KJV", "NIV", "WEB", "KJV"]), ["NIV", "KJV", "WEB"]);
+
+  const crossBibleHits = filterQuoteSearchResults("for God so loved the world that he gave his only", [
+    { module_id: "KJV", book: "John", chapter: 3, verse: 16, text: "For God so loved the world, that he gave his only begotten Son", highlights: [] },
+    { module_id: "WEB", book: "John", chapter: 3, verse: 16, text: "For God so loved the world, that he gave his one and only Son", highlights: [] },
+  ]);
+  assert.equal(crossBibleHits.length, 1);
+  assert.equal(crossBibleHits[0].book, "John");
 
   const backlog = new Int16Array(10_000).fill(4000);
   assert.ok(computePcm16Rms(backlog) > 0.1);
@@ -175,4 +231,52 @@ test("createRollingAudioBuffer keeps up to 10s of chronological PCM and loads sa
   assert.equal(slices.length, 3);
   assert.equal(slices[0].length, 4096);
   assert.equal(slices[2].length, 10_000 - 8192);
+});
+
+test("OMT device ID helpers, base64 PCM decoding, and audio monitor buffer work", () => {
+  const id = formatOmtDeviceId("STUDIO-PC (Mix)");
+  assert.equal(id, "omt:STUDIO-PC (Mix)");
+  assert.equal(isOmtDeviceId(id), true);
+  assert.equal(isOmtDeviceId("default"), false);
+  assert.equal(parseOmtDeviceAddress(id), "STUDIO-PC (Mix)");
+  assert.equal(parseOmtDeviceAddress("omt:   "), null);
+
+  // Little-endian Int16 [1000, -1000]
+  const i16Bytes = new Uint8Array(4);
+  new DataView(i16Bytes.buffer).setInt16(0, 1000, true);
+  new DataView(i16Bytes.buffer).setInt16(2, -1000, true);
+  const i16B64 = Buffer.from(i16Bytes).toString("base64");
+  assert.deepEqual(Array.from(decodeBase64Int16(i16B64)), [1000, -1000]);
+
+  // Little-endian Float32 [0.25, -0.5]
+  const f32Bytes = new Uint8Array(8);
+  new DataView(f32Bytes.buffer).setFloat32(0, 0.25, true);
+  new DataView(f32Bytes.buffer).setFloat32(4, -0.5, true);
+  const f32B64 = Buffer.from(f32Bytes).toString("base64");
+  const decodedF32 = decodeBase64Float32(f32B64);
+  assert.ok(Math.abs(decodedF32[0] - 0.25) < 1e-6);
+  assert.ok(Math.abs(decodedF32[1] + 0.5) < 1e-6);
+
+  // Resample 44.1kHz -> 48kHz preserves approximate length ratio
+  const src = new Float32Array(441).fill(0.5);
+  const resampled = resampleFloatPcm(src, 44_100, 48_000);
+  assert.equal(resampled.length, 480);
+
+  // Monitor ring buffer prebuffers, plays, and caps overflow latency
+  const buf = createAudioMonitorBuffer(1000, {
+    prebufferMs: 20, // 20 samples
+    targetBufferMs: 40, // 40 samples
+    maxBufferMs: 80, // 80 samples
+  });
+  buf.push(new Float32Array(10).fill(0.5), 1000);
+  const out = new Float32Array(15);
+  assert.equal(buf.read(out), 0); // Not primed yet (< 20 samples)
+
+  buf.push(new Float32Array(20).fill(0.5), 1000);
+  assert.equal(buf.read(out), 15);
+  assert.ok(Math.abs(out[0] - 0.5) < 1e-6);
+
+  // Pushing more than maxBufferMs trims down to targetBufferMs
+  buf.push(new Float32Array(100).fill(0.25), 1000);
+  assert.ok(buf.bufferedSamples() <= 80);
 });

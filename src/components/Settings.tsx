@@ -14,13 +14,16 @@ import { checkForUpdate, downloadAndInstall, getVersion } from "../lib/updater";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { ACCENTS, isAccentId } from "../lib/accents";
 import { CONSOLE_PRESET_OPTIONS, compactnessLabel, presetForCompactness } from "../lib/consoleDensity";
+import { CONSOLE_MODULES, availableModuleIds } from "../lib/consoleLayout";
 import { useDialogA11y } from "../hooks/useDialogA11y";
 import AccountPanel from "./account/AccountPanel";
 import TransferPanel from "../features/transfer/TransferPanel";
 import { useAccountStore } from "../store/accountStore";
+import { useEntitlementStore } from "../features/entitlements";
 import { TourReplayButtons } from "../features/onboarding";
-import { useAudioStore } from "../features/audio";
+import { formatAudioError, useAudioStore } from "../features/audio";
 import { LiveListenSettings } from "../features/liveListen";
+import ErrorBoundary from "./ErrorBoundary";
 
 const EXIT_MS = 180;
 
@@ -63,6 +66,8 @@ const FONTS: { id: DisplayPrefs["fontFamily"]; label: string }[] = [
 export default function Settings() {
   const accountStatus = useAccountStore((s) => s.status);
   const planId = useAccountStore((s) => s.summary?.plan);
+  const entitlementPlan = useEntitlementStore((s) => s.plan);
+  const openPricing = useEntitlementStore((s) => s.openPricing);
   const [active, setActive] = useState("account");
   const [appVersion, setAppVersion] = useState("");
   const {
@@ -76,6 +81,12 @@ export default function Settings() {
     workspace, setWorkspace, setView,
     consoleCompactness, setConsoleCompactness,
     splitConsoleColumns, setSplitConsoleColumns,
+    consoleSlots, addConsoleModule, removeConsoleModule,
+    consoleModuleFill, setConsoleModuleFill,
+    consoleModuleAlign, setConsoleModuleAlign,
+    consoleMergeAskListen, setConsoleMergeAskListen,
+    consoleEditMode, setConsoleEditMode,
+    resetConsoleLayout,
   } = useAppStore();
 
   const [prefs, setPrefs] = useState<Preferences>(DEFAULT_PREFS);
@@ -201,7 +212,9 @@ export default function Settings() {
   ].filter((n) => n.show);
   const current = nav.some((n) => n.id === active) ? active : nav[0].id;
   const currentLabel = nav.find((n) => n.id === current)?.label ?? "Settings";
-  const planLabel = `${(planId ?? "free").charAt(0).toUpperCase()}${(planId ?? "free").slice(1)} Plan`;
+  const effectivePlan = entitlementPlan || planId || "free";
+  const planLabel = `${effectivePlan.charAt(0).toUpperCase()}${effectivePlan.slice(1)} Plan`;
+  const isFreePlan = effectivePlan.toLowerCase() === "free";
 
   return createPortal(
     <ActiveSectionContext.Provider value={current}>
@@ -268,13 +281,25 @@ export default function Settings() {
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">explore</span>
               Replay the tour
             </button>
-            <button
-              onClick={() => accountStatus !== "unavailable" && setActive("account")}
-              className="w-full rounded-xl border border-outline-variant px-3 py-2 text-left font-body-ui text-[13px] font-semibold text-on-surface hover:bg-surface-container-low transition-colors"
-              title="View your plan"
-            >
-              {planLabel}
-            </button>
+            <div className="w-full flex items-center justify-between gap-2 rounded-2xl border border-outline-variant bg-surface-container-low/50 px-3 py-2">
+              <button
+                type="button"
+                onClick={() => accountStatus !== "unavailable" && setActive("account")}
+                className="text-left font-body-ui text-[13px] font-semibold text-on-surface hover:text-primary transition-colors truncate"
+                title="View your plan"
+              >
+                {planLabel}
+              </button>
+              {isFreePlan && accountStatus !== "unavailable" && (
+                <button
+                  type="button"
+                  onClick={openPricing}
+                  className="rounded-full bg-on-surface text-surface px-3 py-1 font-body-ui text-[11px] font-bold hover:opacity-90 transition-opacity shrink-0"
+                >
+                  Upgrade
+                </button>
+              )}
+            </div>
             {appVersion && <p className="text-center font-body-ui tabular-nums text-[12px] text-on-surface-variant">version {appVersion}</p>}
           </div>
         </nav>
@@ -519,7 +544,18 @@ export default function Settings() {
               </div>
             </SubRow>
             {workspace === "study" && (
-              <>
+              <ErrorBoundary
+                fallback={(reset) => (
+                  <SubRow
+                    label="KJV Audio"
+                    description="Audio settings couldn't be displayed right now."
+                  >
+                    <ChipButton active={false} onClick={reset}>
+                      Retry
+                    </ChipButton>
+                  </SubRow>
+                )}
+              >
                 <SubRow
                   label="KJV Audio edition"
                   description="Faith Comes By Hearing KJV — Normal (single voice) or Theatrical (dramatized with music & sound effects, as in Life Bible)."
@@ -572,7 +608,11 @@ export default function Settings() {
                             await api.downloadKjvAudioPack(audioStyle, scope);
                             setAudioCacheStats(await api.getKjvAudioCacheStats());
                           } catch (err) {
-                            setAudioPackError(err instanceof Error ? err.message : String(err));
+                            console.warn("[audio] pack download failed:", err);
+                            setAudioPackError(
+                              formatAudioError(err, { context: "download_pack" }) ??
+                                "Audio download didn't complete. Please try again.",
+                            );
                           } finally {
                             setAudioPackScope(null);
                           }
@@ -598,10 +638,17 @@ export default function Settings() {
                       onClick={async () => {
                         if (clearingAudioCache || audioPackScope || !audioCacheStats || audioCacheStats.file_count === 0) return;
                         setClearingAudioCache(true);
+                        setAudioPackError(null);
                         try {
                           await api.clearKjvAudioCache();
                           const next = await api.getKjvAudioCacheStats();
                           setAudioCacheStats(next);
+                        } catch (err) {
+                          console.warn("[audio] clear cache failed:", err);
+                          setAudioPackError(
+                            formatAudioError(err, { context: "clear_cache" }) ??
+                              "Couldn't clear the offline audio cache. Please try again.",
+                          );
                         } finally {
                           setClearingAudioCache(false);
                         }
@@ -611,7 +658,7 @@ export default function Settings() {
                     </ChipButton>
                   </div>
                 </SubRow>
-              </>
+              </ErrorBoundary>
             )}
           </Pane>
 
@@ -678,8 +725,8 @@ export default function Settings() {
             <SubRow
               label="Narrow-screen layout"
               description={splitConsoleColumns
-                ? "Keeps Schedule, Preview and Live side-by-side down to 660px (great for split-screen)."
-                : "Switches Schedule, Preview and Live into tabs below 880px so each pane has more width."}
+                ? "Keeps console modules side-by-side down to 660px (great for split-screen)."
+                : "Switches console modules into tabs below 880px so each pane has more width."}
             >
               <div className="flex gap-1.5 flex-wrap">
                 <ChipButton
@@ -693,6 +740,109 @@ export default function Settings() {
                   onClick={() => setSplitConsoleColumns(false)}
                 >
                   Tabbed when narrow
+                </ChipButton>
+              </div>
+            </SubRow>
+            <SubRow
+              label="Console module spacing"
+              description={consoleModuleFill === "fill"
+                ? "Active modules expand to fill empty slot space in each row."
+                : "Active modules keep their slot widths and align within remaining space."}
+            >
+              <div className="flex gap-1.5 flex-wrap">
+                <ChipButton
+                  active={consoleModuleFill === "fill"}
+                  onClick={() => setConsoleModuleFill("fill")}
+                >
+                  Fill space
+                </ChipButton>
+                <ChipButton
+                  active={consoleModuleFill === "fixed"}
+                  onClick={() => setConsoleModuleFill("fixed")}
+                >
+                  Fixed slots
+                </ChipButton>
+              </div>
+            </SubRow>
+            <SubRow
+              label="Console module alignment"
+              description={consoleModuleFill === "fill"
+                ? "Applies when Fixed slots is selected."
+                : "Aligns active modules inside open horizontal space."}
+            >
+              <SegmentedControl
+                ariaLabel="Console module alignment"
+                value={consoleModuleAlign}
+                onChange={setConsoleModuleAlign}
+                options={[
+                  { value: "left", title: "Align left", ariaLabel: "Align left", label: <span className="material-symbols-outlined text-[18px]">format_align_left</span> },
+                  { value: "center", title: "Align center", ariaLabel: "Align center", label: <span className="material-symbols-outlined text-[18px]">format_align_center</span> },
+                  { value: "right", title: "Align right", ariaLabel: "Align right", label: <span className="material-symbols-outlined text-[18px]">format_align_right</span> },
+                ]}
+                className={`gap-1.5 ${consoleModuleFill === "fill" ? "opacity-50" : ""}`}
+                itemClassName="p-1.5 rounded-md"
+              />
+            </SubRow>
+            <SubRow
+              label="Ask Scripture & Live Listen"
+              description={consoleMergeAskListen
+                ? "Combines Ask Scripture and Live Listen into one tabbed module slot."
+                : "Places Ask Scripture and Live Listen in separate slots so both stay visible at once."}
+            >
+              <div className="flex gap-1.5 flex-wrap">
+                <ChipButton
+                  active={!consoleMergeAskListen}
+                  onClick={() => setConsoleMergeAskListen(false)}
+                >
+                  Separated (2 slots)
+                </ChipButton>
+                <ChipButton
+                  active={consoleMergeAskListen}
+                  onClick={() => setConsoleMergeAskListen(true)}
+                >
+                  Merged (1 slot)
+                </ChipButton>
+              </div>
+            </SubRow>
+            <SubRow
+              label="Edit console modules"
+              description="Show drag handles and remove (×) buttons on Live Show modules so you can add, remove, and drag modules between the 6 slots (3 up, 3 down)."
+            >
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <Toggle value={consoleEditMode} onChange={setConsoleEditMode} />
+                <ChipButton
+                  active={false}
+                  onClick={() => {
+                    setConsoleEditMode(true);
+                    setSettingsOpen(false);
+                    if (workspace === "presentation") setView("live");
+                  }}
+                >
+                  <span className="material-symbols-outlined text-[14px] align-middle mr-1">grid_view</span>
+                  Arrange in Live Show
+                </ChipButton>
+              </div>
+            </SubRow>
+            <SubRow
+              label="Console modules (6 slots)"
+              description="Toggle which modules appear in the Live Show console. Enable Edit console modules above to drag and swap module positions directly."
+            >
+              <div className="flex gap-1.5 flex-wrap items-center">
+                {availableModuleIds(consoleMergeAskListen).map((id) => {
+                  const meta = CONSOLE_MODULES[id];
+                  const active = consoleSlots.includes(id);
+                  return (
+                    <ChipButton
+                      key={id}
+                      active={active}
+                      onClick={() => (active ? removeConsoleModule(id) : addConsoleModule(id))}
+                    >
+                      {meta.label}
+                    </ChipButton>
+                  );
+                })}
+                <ChipButton active={false} onClick={resetConsoleLayout}>
+                  Reset 3×2
                 </ChipButton>
               </div>
             </SubRow>
@@ -864,16 +1014,20 @@ function AccordionSection({
           <span className={`material-symbols-outlined text-secondary ${nested ? "text-[16px]" : "text-[18px]"}`}>{icon}</span>
           <span className={`text-on-surface font-medium ${nested ? "font-body-ui text-[13px]" : "font-body-ui text-body-ui"}`}>{label}</span>
         </div>
-        <span className={`material-symbols-outlined text-secondary transition-transform duration-200 ${open ? "rotate-180" : ""} ${nested ? "text-[16px]" : "text-[18px]"}`}>
+        <span
+          className={`material-symbols-outlined text-secondary motion-chevron ${nested ? "text-[16px]" : "text-[18px]"}`}
+          data-open={open}
+          aria-hidden="true"
+        >
           expand_more
         </span>
       </button>
 
-      {open && (
-        <div className={`divide-y divide-outline-variant ${nested ? "bg-surface-container-lowest" : "bg-surface"}`}>
+      <div className="motion-collapse" data-open={open} aria-hidden={!open}>
+        <div className={`motion-collapse-body divide-y divide-outline-variant ${nested ? "bg-surface-container-lowest" : "bg-surface"}`}>
           {children}
         </div>
-      )}
+      </div>
     </div>
   );
 }

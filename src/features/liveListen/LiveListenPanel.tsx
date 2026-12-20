@@ -1,9 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAssistantDock } from "../../components/aiSearch/assistantDockStore.ts";
-import { useLiveListenStore, type TranscriptHighlight } from "./liveListenStore.ts";
+import {
+  useLiveListenStore,
+  type DetectionMode,
+  type TranscriptHighlight,
+} from "./liveListenStore.ts";
 import { parseSpokenScripture } from "./spokenRefParser.ts";
 import type { DetectedPassage } from "./sermonEngine.ts";
-import type { ChannelMode } from "./audioCapture.ts";
+import {
+  formatOmtDeviceId,
+  isOmtDeviceId,
+  subscribeAudioDeviceChanges,
+  type ChannelMode,
+} from "./audioCapture.ts";
 import type { SttMode } from "./sttClient.ts";
 
 const COMMON_STRONGS_CUE_MAP: Record<string, string> = {
@@ -58,9 +67,11 @@ const FALLBACK_LOCAL_MODELS = [
   { id: "moonshine-tiny-streaming-en", label: "Moonshine Tiny Streaming", approx_mb: 45, downloaded: false, bytes: 0, kind: "moonshine", streaming: true },
   { id: "moonshine-base-en", label: "Moonshine Base", approx_mb: 141, downloaded: false, bytes: 0, kind: "moonshine", streaming: false },
   { id: "moonshine-tiny-en", label: "Moonshine Tiny", approx_mb: 44, downloaded: false, bytes: 0, kind: "moonshine", streaming: false },
+  { id: "nemotron-speech-streaming-en-0.6b-560ms", label: "NVIDIA Nemotron Streaming 0.6B (560ms)", approx_mb: 662, downloaded: false, bytes: 0, kind: "nemotron", streaming: true },
   { id: "tiny.en-q5_1", label: "Whisper Tiny", approx_mb: 32, downloaded: false, bytes: 0, kind: "whisper", streaming: false },
   { id: "base.en-q5_1", label: "Whisper Base", approx_mb: 60, downloaded: false, bytes: 0, kind: "whisper", streaming: false },
   { id: "small.en-q5_1", label: "Whisper Small", approx_mb: 190, downloaded: false, bytes: 0, kind: "whisper", streaming: false },
+  { id: "large-v3-turbo-q5_0", label: "Whisper Large-v3 Turbo", approx_mb: 574, downloaded: false, bytes: 0, kind: "whisper", streaming: false },
 ];
 
 export function LiveListenToggleButton() {
@@ -154,11 +165,20 @@ export function LiveListenPanel({
   const deviceId = useLiveListenStore((s) => s.deviceId);
   const devices = useLiveListenStore((s) => s.devices);
   const channelMode = useLiveListenStore((s) => s.channelMode);
-  const autoLive = useLiveListenStore((s) => s.autoLive);
+  const omtAvailable = useLiveListenStore((s) => s.omtAvailable);
+  const omtDownloadSupported = useLiveListenStore((s) => s.omtDownloadSupported);
+  const omtInstalling = useLiveListenStore((s) => s.omtInstalling);
+  const omtInstallProgress = useLiveListenStore((s) => s.omtInstallProgress);
+  const omtSources = useLiveListenStore((s) => s.omtSources);
+  const omtManualAddress = useLiveListenStore((s) => s.omtManualAddress);
+  const monitorEnabled = useLiveListenStore((s) => s.monitorEnabled);
+  const monitorVolume = useLiveListenStore((s) => s.monitorVolume);
+  const detectionMode = useLiveListenStore((s) => s.detectionMode);
   const followAlong = useLiveListenStore((s) => s.followAlong);
   const rmsLevel = useLiveListenStore((s) => s.rmsLevel);
   const transcriptEntries = useLiveListenStore((s) => s.transcriptEntries);
   const interimText = useLiveListenStore((s) => s.interimText);
+  const notificationItem = useLiveListenStore((s) => s.notificationItem);
   const strongsCue = useLiveListenStore((s) => s.strongsCue);
   const localSttStatus = useLiveListenStore((s) => s.localSttStatus);
   const downloadingModel = useLiveListenStore((s) => s.downloadingModel);
@@ -170,7 +190,11 @@ export function LiveListenPanel({
   const setSttMode = useLiveListenStore((s) => s.setSttMode);
   const setDeviceId = useLiveListenStore((s) => s.setDeviceId);
   const setChannelMode = useLiveListenStore((s) => s.setChannelMode);
-  const setAutoLive = useLiveListenStore((s) => s.setAutoLive);
+  const setMonitorEnabled = useLiveListenStore((s) => s.setMonitorEnabled);
+  const setMonitorVolume = useLiveListenStore((s) => s.setMonitorVolume);
+  const installOmtRuntime = useLiveListenStore((s) => s.installOmtRuntime);
+  const setDetectionMode = useLiveListenStore((s) => s.setDetectionMode);
+  const dismissNotification = useLiveListenStore((s) => s.dismissNotification);
   const setFollowAlong = useLiveListenStore((s) => s.setFollowAlong);
   const setSmartListen = useLiveListenStore((s) => s.setSmartListen);
   const start = useLiveListenStore((s) => s.start);
@@ -178,14 +202,19 @@ export function LiveListenPanel({
   const capture10sAndSearch = useLiveListenStore((s) => s.capture10sAndSearch);
   const togglePause = useLiveListenStore((s) => s.togglePause);
   const clearDetections = useLiveListenStore((s) => s.clearDetections);
+  const refreshDevices = useLiveListenStore((s) => s.refreshDevices);
   const downloadLocalModel = useLiveListenStore((s) => s.downloadLocalModel);
 
   useEffect(() => {
-    if (!embedded) return;
     const st = useLiveListenStore.getState();
-    void st.refreshDevices();
-    void st.refreshLocalSttStatus();
-    void st.armStandbyIfEnabled();
+    if (embedded) {
+      void st.refreshDevices(true);
+      void st.refreshLocalSttStatus();
+      void st.armStandbyIfEnabled();
+    }
+    return subscribeAudioDeviceChanges(() => {
+      void useLiveListenStore.getState().refreshDevices(true);
+    });
   }, [embedded]);
 
   if (!embedded && !panelOpen) return null;
@@ -202,6 +231,23 @@ export function LiveListenPanel({
   }, [listening]);
 
   const meterPct = Math.min(100, Math.round(rmsLevel * 450));
+  const activeEngineLabel =
+    activeProvider === "engine_hosted"
+      ? "Engine"
+      : activeProvider === "cloud"
+        ? "Cloud"
+        : activeProvider === "engine_local"
+          ? "Local Engine"
+          : localSttStatus?.nemotron_ready &&
+              localSttStatus?.model_id === "nemotron-speech-streaming-en-0.6b-560ms"
+            ? "Nemotron"
+            : localSttStatus?.moonshine_ready
+              ? "Moonshine"
+              : localSttStatus?.nemotron_ready
+                ? "Nemotron"
+                : activeProvider
+                  ? "Whisper"
+                  : null;
   const showLocalSetup =
     localSttStatus &&
     !localSttStatus.ready &&
@@ -284,7 +330,7 @@ export function LiveListenPanel({
       const slice = text.slice(h.start, h.end);
       const refLabel = formatRef(h.passage);
       const badge = sourceLabel(h.passage);
-      const strong = h.passage.confidence === "match";
+      const isSpokenRef = h.passage.source === "spoken_ref";
       const clickedAction = clickedHighlights[h.id];
 
       nodes.push(
@@ -315,15 +361,11 @@ export function LiveListenPanel({
             }
           }}
           title={`${refLabel} (${badge}) — Click once for Preview · Double-click for Live`}
-          className={`inline cursor-pointer select-none rounded px-1 py-px transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/70 ${
-            isInterim ? "italic " : ""
-          }${
-            clickedAction === "live"
-              ? "bg-emerald-600/35 dark:bg-emerald-500/45 text-emerald-950 dark:text-white border-b-2 border-emerald-700 dark:border-emerald-300 font-semibold"
-              : strong
-                ? "bg-emerald-500/25 dark:bg-emerald-500/30 text-emerald-950 dark:text-emerald-50 border-b-2 border-emerald-600 dark:border-emerald-400 font-medium hover:bg-emerald-500/40"
-                : "bg-emerald-500/18 dark:bg-emerald-500/22 text-emerald-950 dark:text-emerald-100 border-b border-dashed border-emerald-600/80 dark:border-emerald-400/80 hover:bg-emerald-500/30"
-          }${clickedAction === "preview" ? " ring-2 ring-emerald-600/60" : ""}`}
+          className={`inline cursor-pointer select-none rounded transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
+            isSpokenRef
+              ? `${isInterim ? "italic " : ""}border-b border-dotted border-primary/65 text-primary hover:bg-primary/10 px-0.5`
+              : "italic hover:underline decoration-on-surface-variant/60 underline-offset-2"
+          }${clickedAction === "live" ? " font-semibold underline decoration-primary" : clickedAction === "preview" ? " underline decoration-primary/70" : ""}`}
         >
           {slice}
         </span>,
@@ -357,12 +399,12 @@ export function LiveListenPanel({
     <div
       className={
         embedded
-          ? "flex-1 min-h-0 overflow-hidden px-3 py-2 flex flex-col gap-2"
+          ? "flex-1 min-h-0 overflow-hidden px-[var(--c-list-pad,12px)] py-[var(--c-list-pad,12px)] flex flex-col gap-[var(--c-list-gap,8px)]"
           : "shrink-0 border-b border-outline-variant/50 bg-surface-container-low/90 px-3 py-2 flex flex-col gap-1.5"
       }
     >
       {/* ── Primary Compact Bar ── */}
-      <div className="shrink-0 flex items-center gap-1.5">
+      <div className="shrink-0 flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           onClick={() => (listening ? void stop() : void start())}
@@ -398,24 +440,67 @@ export function LiveListenPanel({
           </button>
         )}
 
-        {(listening || standbyArmed) && (
+        {(listening || standbyArmed || monitorEnabled) && (
           <div
             className="w-10 h-1.5 rounded-full bg-surface-container-highest overflow-hidden border border-outline-variant/40 shrink-0"
             title={
-              standbyArmed && !listening
-                ? "Smart Listen sleep buffer level (active locally, 0 data sent until you click Listen)"
-                : paused
-                  ? "Muted"
-                  : "Microphone input level"
+              monitorEnabled && !listening
+                ? "Audio monitor signal level"
+                : standbyArmed && !listening
+                  ? "Smart Listen sleep buffer level (active locally, 0 data sent until you click Listen)"
+                  : paused
+                    ? "Muted"
+                    : isOmtDeviceId(deviceId)
+                      ? "OMT LAN input level"
+                      : "Microphone input level"
             }
           >
             <div
               className={`h-full transition-[width] duration-75 ${
-                paused ? "bg-amber-500/50" : "bg-emerald-500"
+                paused && !monitorEnabled ? "bg-amber-500/50" : "bg-emerald-500"
               }`}
-              style={{ width: `${!paused ? meterPct : 0}%` }}
+              style={{ width: `${!paused || monitorEnabled ? meterPct : 0}%` }}
             />
           </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void setMonitorEnabled(!monitorEnabled)}
+          className={`flex items-center gap-1 px-2 h-7 rounded-md border font-body-ui text-[11.5px] font-semibold transition-colors shrink-0 ${
+            monitorEnabled
+              ? "border-primary/50 bg-primary/12 text-primary"
+              : "border-outline-variant/60 ctl text-on-surface-variant hover:text-on-surface"
+          }`}
+          aria-pressed={monitorEnabled}
+          title={
+            monitorEnabled
+              ? "Audio monitoring ON — click to mute local playback"
+              : "Monitor incoming audio through your speakers or headphones"
+          }
+        >
+          <span className="material-symbols-outlined text-[14px]">
+            {monitorEnabled ? "headphones" : "headset_off"}
+          </span>
+          <span className="hidden sm:inline">Monitor</span>
+        </button>
+
+        {isOmtDeviceId(deviceId) && (
+          <span
+            className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-metadata-mono text-[10px] font-semibold uppercase shrink-0"
+            title="Receiving audio over LAN via Open Media Transport (OMT)"
+          >
+            OMT
+          </span>
+        )}
+
+        {listening && activeEngineLabel && (
+          <span
+            className="px-1.5 py-0.5 rounded bg-primary/10 text-primary font-metadata-mono text-[10px] font-semibold uppercase shrink-0"
+            title={`Active speech engine: ${activeEngineLabel}`}
+          >
+            {activeEngineLabel}
+          </span>
         )}
 
         <div className="ml-auto flex items-center gap-1 shrink-0">
@@ -446,7 +531,11 @@ export function LiveListenPanel({
           <button
             type="button"
             aria-expanded={showControls}
-            onClick={() => setShowControls((v) => !v)}
+            onClick={() => {
+              const next = !showControls;
+              setShowControls(next);
+              if (next) void refreshDevices(true);
+            }}
             className={`w-7 h-7 flex items-center justify-center rounded-md border transition-colors ${
               showControls
                 ? "border-primary/45 bg-primary/10 text-primary"
@@ -471,14 +560,11 @@ export function LiveListenPanel({
 
       {/* ── Collapsible Settings & Audio Controls ── */}
       <div
-        className="shrink-0 grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none"
-        style={{
-          gridTemplateRows: showControls ? "1fr" : "0fr",
-          opacity: showControls ? 1 : 0,
-        }}
+        className="shrink-0 motion-collapse"
+        data-open={showControls}
         aria-hidden={!showControls}
       >
-        <div className="overflow-hidden min-h-0">
+        <div className="motion-collapse-body">
           <div className="pt-1.5 pb-1 border-t border-outline-variant/50 max-h-[45vh] overflow-y-auto flex flex-wrap items-center gap-1.5">
             {listening && !recording10s && (
               <button
@@ -551,9 +637,11 @@ export function LiveListenPanel({
                     ? "Cloud"
                     : activeProvider === "engine_local"
                       ? "Local Engine"
-                      : localSttStatus?.moonshine_ready
-                        ? "Moonshine"
-                        : "Whisper"}
+                      : localSttStatus?.nemotron_ready
+                        ? "Nemotron"
+                        : localSttStatus?.moonshine_ready
+                          ? "Moonshine"
+                          : "Whisper"}
               </span>
             )}
 
@@ -566,12 +654,77 @@ export function LiveListenPanel({
               className="h-7 min-w-0 max-w-full flex-1 basis-32 px-2 rounded-md border border-outline-variant/60 bg-surface text-on-surface font-body-ui text-[11.5px] truncate disabled:opacity-60"
             >
               <option value="">Default Input</option>
-              {devices.map((d) => (
-                <option key={d.deviceId} value={d.deviceId}>
-                  {d.label}
-                </option>
-              ))}
+              {devices.length > 0 && (
+                <optgroup label="Microphones &amp; Soundboard">
+                  {devices.map((d) => (
+                    <option key={d.deviceId} value={d.deviceId}>
+                      {d.label}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {(omtSources.length > 0 || omtManualAddress) && (
+                <optgroup label="OMT Network Audio (LAN)">
+                  {omtSources.map((src) => (
+                    <option key={`omt:${src}`} value={formatOmtDeviceId(src)}>
+                      OMT: {src}
+                    </option>
+                  ))}
+                  {omtManualAddress && !omtSources.includes(omtManualAddress) && (
+                    <option value={formatOmtDeviceId(omtManualAddress)}>
+                      OMT: {omtManualAddress}
+                    </option>
+                  )}
+                </optgroup>
+              )}
             </select>
+
+            <button
+              type="button"
+              tabIndex={showControls ? 0 : -1}
+              disabled={listening}
+              onClick={() => void refreshDevices(true, true)}
+              className="w-7 h-7 flex items-center justify-center rounded-md border border-outline-variant/60 ctl text-on-surface-variant hover:text-on-surface disabled:opacity-50 shrink-0"
+              title="Refresh microphones and OMT LAN audio sources"
+              aria-label="Refresh audio inputs"
+            >
+              <span className="material-symbols-outlined text-[15px]">refresh</span>
+            </button>
+
+            {!omtAvailable && omtDownloadSupported && (
+              <button
+                type="button"
+                tabIndex={showControls ? 0 : -1}
+                disabled={omtInstalling}
+                onClick={() => void installOmtRuntime()}
+                className="flex items-center gap-1 px-2 h-7 rounded-md border border-outline-variant/60 ctl text-on-surface-variant hover:text-on-surface font-body-ui text-[11px] font-semibold disabled:opacity-50 shrink-0"
+                title="Download and enable Open Media Transport (OMT) LAN audio receiving"
+              >
+                <span className="material-symbols-outlined text-[14px]">lan</span>
+                <span>
+                  {omtInstalling
+                    ? `OMT ${omtInstallProgress?.percent ?? 0}%`
+                    : "Enable OMT"}
+                </span>
+              </button>
+            )}
+
+            <label
+              className="flex items-center gap-1.5 px-2 h-7 rounded-md border border-outline-variant/60 bg-surface text-on-surface-variant font-body-ui text-[11px] shrink-0"
+              title="Audio monitor playback volume"
+            >
+              <span className="material-symbols-outlined text-[14px]">volume_up</span>
+              <input
+                type="range"
+                tabIndex={showControls ? 0 : -1}
+                min={0}
+                max={100}
+                value={Math.round(monitorVolume * 100)}
+                onChange={(e) => setMonitorVolume(Number(e.target.value) / 100)}
+                aria-label="Monitor volume"
+                className="w-16 accent-primary cursor-pointer"
+              />
+            </label>
 
             <select
               aria-label="Soundboard channel"
@@ -600,28 +753,27 @@ export function LiveListenPanel({
               Follow
             </button>
 
-            <button
-              type="button"
+            <select
+              aria-label="Verse detection action"
               tabIndex={showControls ? 0 : -1}
-              onClick={() => setAutoLive(!autoLive)}
-              className={`px-2 h-7 rounded-md border font-body-ui text-[11.5px] font-semibold transition-colors ${
-                autoLive
-                  ? "border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                  : "border-outline-variant/60 ctl text-on-surface-variant"
-              }`}
-              title="When OFF, matches go to Preview first. Turn ON to send strong matches straight to Live."
+              value={detectionMode}
+              onChange={(e) => setDetectionMode(e.target.value as DetectionMode)}
+              className="h-7 px-2 rounded-md border border-outline-variant/60 bg-surface text-on-surface font-body-ui text-[11.5px]"
+              title="Notification First shows an alert without moving screens. Preview First stages matches in Preview. Auto-Live sends verified matches live."
             >
-              {autoLive ? "Auto-Live ON" : "Preview-First"}
-            </button>
-
-            {providerNote && !error && (
-              <p className="w-full text-[11px] font-body-ui text-on-surface-variant leading-snug pt-0.5">
-                {providerNote}
-              </p>
-            )}
+              <option value="notify">Notify First</option>
+              <option value="preview">Preview First</option>
+              <option value="auto_live">Auto-Live ON</option>
+            </select>
           </div>
         </div>
       </div>
+
+      {providerNote && !error && (
+        <p className="shrink-0 text-[11px] font-body-ui text-on-surface-variant leading-snug px-0.5">
+          {providerNote}
+        </p>
+      )}
 
       {/* ── Error Banner ── */}
       {error && (
@@ -673,7 +825,52 @@ export function LiveListenPanel({
         );
       })()}
 
-      {/* ── Live Transcript with Clickable Inline Highlights ── */}
+      {/* ── Non-intrusive Scripture Notification Banner (Notification-First default) ── */}
+      {notificationItem && detectionMode === "notify" && (
+        <div className="shrink-0 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-primary/40 bg-primary/10 text-on-surface font-body-ui text-[12px]">
+          <div className="min-w-0 flex items-center gap-1.5">
+            <span className="material-symbols-outlined text-[15px] text-primary shrink-0">
+              notifications_active
+            </span>
+            <span className="font-bold truncate">{formatRef(notificationItem)}</span>
+            <span className="px-1.5 py-px rounded bg-surface/80 text-on-surface-variant text-[10.5px] font-medium shrink-0">
+              {sourceLabel(notificationItem)}
+            </span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                onPreview(notificationItem);
+                dismissNotification();
+              }}
+              className="px-2 py-0.5 rounded bg-surface border border-outline-variant/70 hover:border-primary/60 text-[11px] font-semibold text-on-surface"
+            >
+              Preview
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onGoLive(notificationItem);
+                dismissNotification();
+              }}
+              className="px-2 py-0.5 rounded btn-primary text-[11px] font-semibold"
+            >
+              Go Live
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss verse notification"
+              onClick={dismissNotification}
+              className="p-0.5 rounded text-on-surface-variant hover:text-on-surface"
+            >
+              <span className="material-symbols-outlined text-[14px]">close</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Live Transcript with Italics for Read Scripture ── */}
       {(embedded || listening || transcriptEntries.length > 0 || interimText || strongsCue) && (
         <div className={embedded ? "flex-1 min-h-0 flex flex-col gap-1.5" : "flex flex-col gap-1.5"}>
           <div
@@ -687,8 +884,8 @@ export function LiveListenPanel({
             {transcriptEntries.length === 0 && !interimText ? (
               <p className="text-[12.5px] font-body-reading italic text-on-surface-variant/75">
                 {listening
-                  ? "Listening for speech… Detected verse phrases will highlight in green here."
-                  : "Press Start Listening to transcribe speech and highlight detected verses."}
+                  ? "Listening for speech… Read Scripture appears in italics here."
+                  : "Press Start Listening to transcribe speech and italicize read Scripture."}
               </p>
             ) : (
               <>

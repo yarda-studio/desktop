@@ -7,7 +7,60 @@
  * computes RMS meter levels, and segments speech bursts for offline Whisper.
  */
 
+import { listen } from "@tauri-apps/api/event";
+import { api, type OmtAudioFramePayload } from "../../lib/tauri.ts";
+
 export type ChannelMode = "mix" | "left" | "right";
+
+export const OMT_DEVICE_PREFIX = "omt:";
+
+export function isOmtDeviceId(deviceId?: string | null): boolean {
+  return Boolean(deviceId && deviceId.startsWith(OMT_DEVICE_PREFIX));
+}
+
+export function formatOmtDeviceId(address: string): string {
+  return `${OMT_DEVICE_PREFIX}${address.trim()}`;
+}
+
+export function parseOmtDeviceAddress(deviceId?: string | null): string | null {
+  if (!deviceId || !deviceId.startsWith(OMT_DEVICE_PREFIX)) return null;
+  const addr = deviceId.slice(OMT_DEVICE_PREFIX.length).trim();
+  return addr || null;
+}
+
+export function decodeBase64Bytes(b64: string): Uint8Array {
+  if (!b64) return new Uint8Array(0);
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function decodeBase64Int16(b64: string): Int16Array {
+  const bytes = decodeBase64Bytes(b64);
+  const count = Math.floor(bytes.byteLength / 2);
+  if (count === 0) return new Int16Array(0);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, count * 2);
+  const out = new Int16Array(count);
+  for (let i = 0; i < count; i += 1) {
+    out[i] = view.getInt16(i * 2, true);
+  }
+  return out;
+}
+
+export function decodeBase64Float32(b64: string): Float32Array {
+  const bytes = decodeBase64Bytes(b64);
+  const count = Math.floor(bytes.byteLength / 4);
+  if (count === 0) return new Float32Array(0);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, count * 4);
+  const out = new Float32Array(count);
+  for (let i = 0; i < count; i += 1) {
+    out[i] = view.getFloat32(i * 4, true);
+  }
+  return out;
+}
 
 export interface AudioInputDevice {
   deviceId: string;
@@ -26,6 +79,21 @@ export function extractChannel(
   const out = new Float32Array(left.length);
   for (let i = 0; i < left.length; i += 1) {
     out[i] = 0.5 * (left[i] + right[i]);
+  }
+  return out;
+}
+
+export function removeDcOffset(samples: Float32Array): Float32Array {
+  if (samples.length === 0) return samples;
+  let sum = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    sum += samples[i];
+  }
+  const mean = sum / samples.length;
+  if (Math.abs(mean) <= 1e-4) return samples;
+  const out = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i += 1) {
+    out[i] = samples[i] - mean;
   }
   return out;
 }
@@ -254,22 +322,57 @@ export function createVadAccumulator(opts: VadAccumulatorOptions): VadAccumulato
   };
 }
 
-export async function listAudioInputs(): Promise<AudioInputDevice[]> {
+export async function listAudioInputs(
+  requestAccessIfUnlabeled = false,
+  forceRefreshStream = false,
+): Promise<AudioInputDevice[]> {
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) {
     return [];
   }
-  const devices = await navigator.mediaDevices.enumerateDevices();
-  return devices
-    .filter((d) => d.kind === "audioinput")
-    .map((d, index) => ({
-      deviceId: d.deviceId,
-      label: d.label.trim() || `Microphone ${index + 1}`,
-    }));
+
+  const readDevices = async () => {
+    const raw = await navigator.mediaDevices.enumerateDevices();
+    return raw.filter((d) => d.kind === "audioinput");
+  };
+
+  let inputs = await readDevices();
+  const needsPermissionPrime =
+    typeof navigator.mediaDevices.getUserMedia === "function" &&
+    (forceRefreshStream ||
+      (requestAccessIfUnlabeled && (inputs.length <= 1 || inputs.every((d) => !d.label.trim()))));
+
+  if (needsPermissionPrime) {
+    try {
+      const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      tempStream.getTracks().forEach((t) => t.stop());
+      inputs = await readDevices();
+    } catch {
+      // Permission denied or device busy; keep whatever enumerateDevices returned.
+    }
+  }
+
+  return inputs.map((d, index) => ({
+    deviceId: d.deviceId,
+    label: d.label.trim() || `Microphone ${index + 1}`,
+  }));
+}
+
+export function subscribeAudioDeviceChanges(onChange: () => void): () => void {
+  if (typeof navigator === "undefined" || !navigator.mediaDevices) {
+    return () => {};
+  }
+  const md = navigator.mediaDevices;
+  if (typeof md.addEventListener === "function") {
+    md.addEventListener("devicechange", onChange);
+    return () => md.removeEventListener("devicechange", onChange);
+  }
+  return () => {};
 }
 
 export interface AudioCaptureCallbacks {
   onPcmFrame: (pcm: Int16Array, rms: number) => void;
   onSpeechSegment?: (samples: Int16Array) => void;
+  onMonitorAudio?: (samples: Float32Array, sampleRate: number) => void;
   onLevel?: (rms: number) => void;
   onError?: (message: string) => void;
 }
@@ -280,21 +383,122 @@ export interface StartAudioCaptureOptions extends AudioCaptureCallbacks {
   paused?: boolean;
   /** When true, records strictly into the 10s RAM ring buffer ("sleep" standby) without forwarding frames. */
   standby?: boolean;
+  monitorEnabled?: boolean;
 }
 
 export interface AudioCaptureSession {
   setChannelMode(mode: ChannelMode): void;
   setPaused(paused: boolean): void;
   setStandby(standby: boolean): void;
+  setMonitorEnabled(enabled: boolean): void;
   clearRollingBuffer(): void;
   getRecentAudio(maxMs?: number): Int16Array;
   flushVad(force?: boolean): void;
   stop(): Promise<void>;
 }
 
+async function startOmtAudioCapture(
+  address: string,
+  opts: StartAudioCaptureOptions,
+): Promise<AudioCaptureSession> {
+  let channelMode: ChannelMode = opts.channelMode ?? "mix";
+  let paused = Boolean(opts.paused);
+  let standby = Boolean(opts.standby);
+  let monitorEnabled = Boolean(opts.monitorEnabled);
+
+  const vad = opts.onSpeechSegment
+    ? createVadAccumulator({ onSegment: opts.onSpeechSegment })
+    : null;
+  const rolling = createRollingAudioBuffer(DEFAULT_MAX_RECORDING_MS);
+
+  let stopped = false;
+  const unlisten = await listen<OmtAudioFramePayload>("omt-audio-frame", (event) => {
+    if (stopped) return;
+    const payload = event.payload;
+    if (!payload) return;
+
+    if (monitorEnabled && payload.monitor_f32_b64 && opts.onMonitorAudio) {
+      const monitorSamples = decodeBase64Float32(payload.monitor_f32_b64);
+      if (monitorSamples.length > 0) {
+        opts.onMonitorAudio(monitorSamples, payload.sample_rate);
+      }
+    }
+
+    if (paused) {
+      opts.onLevel?.(0);
+      return;
+    }
+
+    opts.onLevel?.(payload.rms);
+    const pcm = decodeBase64Int16(payload.pcm16_b64);
+    if (pcm.length === 0) return;
+
+    rolling.push(pcm);
+    if (!standby) {
+      opts.onPcmFrame(pcm, payload.rms);
+      vad?.push(pcm, payload.rms);
+    }
+  });
+
+  try {
+    await api.omtStartReceive(address, channelMode, monitorEnabled);
+  } catch (err) {
+    unlisten();
+    throw err;
+  }
+
+  return {
+    setChannelMode(mode) {
+      channelMode = mode;
+      void api.omtSetChannelMode(mode).catch(() => {});
+    },
+    setPaused(nextPaused) {
+      if (nextPaused && !paused) {
+        vad?.flush();
+        rolling.clear();
+        opts.onLevel?.(0);
+      }
+      paused = nextPaused;
+    },
+    setStandby(nextStandby) {
+      if (nextStandby && !standby) {
+        vad?.reset();
+      }
+      standby = nextStandby;
+    },
+    setMonitorEnabled(enabled) {
+      monitorEnabled = enabled;
+      void api.omtSetMonitorEnabled(enabled).catch(() => {});
+    },
+    clearRollingBuffer() {
+      rolling.clear();
+    },
+    getRecentAudio(maxMs = DEFAULT_MAX_RECORDING_MS) {
+      return rolling.snapshot(maxMs);
+    },
+    flushVad(force = true) {
+      vad?.flush(force);
+    },
+    async stop() {
+      if (stopped) return;
+      stopped = true;
+      if (!standby) {
+        vad?.flush();
+      }
+      unlisten();
+      await api.omtStopReceive().catch(() => {});
+    },
+  };
+}
+
 export async function startAudioCapture(
   opts: StartAudioCaptureOptions,
 ): Promise<AudioCaptureSession> {
+  const omtAddress = parseOmtDeviceAddress(opts.deviceId);
+  if (omtAddress) {
+    return startOmtAudioCapture(omtAddress, opts);
+  }
+
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
     throw new Error("Audio capture isn't supported in this window.");
   }
@@ -302,16 +506,27 @@ export async function startAudioCapture(
   let channelMode: ChannelMode = opts.channelMode ?? "mix";
   let paused = Boolean(opts.paused);
   let standby = Boolean(opts.standby);
+  let monitorEnabled = Boolean(opts.monitorEnabled);
 
-  const audioConstraints: MediaTrackConstraints = {
+  const buildConstraints = (deviceId?: string): MediaTrackConstraints => ({
     echoCancellation: false,
     noiseSuppression: false,
     autoGainControl: false,
     channelCount: { ideal: 2 },
-    ...(opts.deviceId ? { deviceId: { exact: opts.deviceId } } : {}),
-  };
+    ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+  });
 
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: buildConstraints(opts.deviceId) });
+  } catch (err) {
+    const name = err instanceof DOMException ? err.name : "";
+    if (opts.deviceId && (name === "OverconstrainedError" || name === "NotFoundError")) {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: buildConstraints(undefined) });
+    } else {
+      throw err;
+    }
+  }
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -338,13 +553,16 @@ export async function startAudioCapture(
   const rolling = createRollingAudioBuffer(DEFAULT_MAX_RECORDING_MS);
 
   processor.onaudioprocess = (event) => {
+    const left = event.inputBuffer.getChannelData(0);
+    const right = event.inputBuffer.numberOfChannels > 1 ? event.inputBuffer.getChannelData(1) : null;
+    const mono = removeDcOffset(extractChannel(left, right, channelMode));
+    if (monitorEnabled && opts.onMonitorAudio) {
+      opts.onMonitorAudio(mono, ctx.sampleRate);
+    }
     if (paused) {
       opts.onLevel?.(0);
       return;
     }
-    const left = event.inputBuffer.getChannelData(0);
-    const right = event.inputBuffer.numberOfChannels > 1 ? event.inputBuffer.getChannelData(1) : null;
-    const mono = extractChannel(left, right, channelMode);
     const rms = computeRms(mono);
     opts.onLevel?.(rms);
     const pcm = downsampleTo16kPcm(mono, ctx.sampleRate);
@@ -377,6 +595,9 @@ export async function startAudioCapture(
         vad?.reset();
       }
       standby = nextStandby;
+    },
+    setMonitorEnabled(enabled) {
+      monitorEnabled = enabled;
     },
     clearRollingBuffer() {
       rolling.clear();

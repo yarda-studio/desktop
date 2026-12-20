@@ -20,6 +20,13 @@ interface Props {
   resetLabel?: string;
   /** Called once when a crash is caught, e.g. to drop the state that caused it. */
   onError?: (error: Error) => void;
+  /**
+   * Optional custom fallback UI (or render function receiving `reset()` to clear
+   * the boundary's error state and retry rendering `children`).
+   */
+  fallback?: ReactNode | ((reset: () => void) => ReactNode);
+  /** Hide raw error details in the default full-screen/view fallback. */
+  hideDetails?: boolean;
 }
 
 interface State {
@@ -49,8 +56,18 @@ export default class ErrorBoundary extends Component<Props, State> {
     this.props.onError?.(error);
   }
 
+  private handleReset = () => {
+    this.setState({ error: null });
+    this.props.onReset?.();
+  };
+
   render() {
     if (this.state.error) {
+      if (this.props.fallback !== undefined) {
+        return typeof this.props.fallback === "function"
+          ? this.props.fallback(this.handleReset)
+          : this.props.fallback;
+      }
       if (this.props.compact) {
         return (
           <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[100] flex items-center gap-2 px-4 py-2.5 rounded-md bg-error-container text-on-error-container shadow-lg max-w-sm">
@@ -74,19 +91,21 @@ export default class ErrorBoundary extends Component<Props, State> {
             </p>
           </div>
           <button
-            onClick={scoped ? this.props.onReset : () => window.location.reload()}
+            onClick={scoped ? this.handleReset : () => window.location.reload()}
             className="px-4 py-2 rounded-md font-body-ui text-sm btn-primary"
           >
             {scoped ? this.props.resetLabel ?? "Go back" : "Reload"}
           </button>
-          <details className="mt-2 max-w-lg">
-            <summary className="font-metadata-mono text-[12px] text-on-surface-variant cursor-pointer">
-              Error details
-            </summary>
-            <pre className="font-metadata-mono text-[12px] text-on-surface-variant whitespace-pre-wrap mt-1">
-              {this.state.error.message}
-            </pre>
-          </details>
+          {!this.props.hideDetails && (
+            <details className="mt-2 max-w-lg">
+              <summary className="font-metadata-mono text-[12px] text-on-surface-variant cursor-pointer">
+                Error details
+              </summary>
+              <pre className="font-metadata-mono text-[12px] text-on-surface-variant whitespace-pre-wrap mt-1">
+                {this.state.error.message}
+              </pre>
+            </details>
+          )}
         </div>
       );
     }

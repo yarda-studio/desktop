@@ -151,6 +151,7 @@ const PresentationSearchBar = forwardRef<PresentationSearchBarHandle, Props>(fun
   }
 
   function reset() {
+    nav.clearError();
     setValue("");
     setResults([]);
     setOpen(false);
@@ -237,49 +238,55 @@ const PresentationSearchBar = forwardRef<PresentationSearchBarHandle, Props>(fun
       <SearchHistoryMenu entries={searchHistory} onPick={runHistory} onClear={clearSearchHistory} />
 
       <div className="relative flex-1 min-w-[110px]">
-        <span className={`material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 !text-[16px] pointer-events-none select-none ${route.kind === "ask" ? "text-primary" : "text-on-surface-variant"}`}>
-          {ui.icon}
-        </span>
-        <input
-          ref={inputRef}
-          className={`w-full pl-9 ${ui.label ? "pr-24" : "pr-8"} py-0.5 h-7 focus:outline-none text-[13px] font-body-ui transition-colors placeholder:text-on-surface-variant field rounded-lg`}
-          placeholder={forPlatform(`Verse (jn 3:16), word, or ${ASK_PREFIX} ask (Ctrl+K)`)}
-          value={value}
-          onChange={(e) => {
-            // "ot/" or "john,romans/" typed: lift the scope out of the text into a filter.
-            const scoped = parseScopedQuery(e.target.value.trimStart());
-            if (scoped) {
-              addFilter(scoped.scope);
-              setValue(scoped.text);
-            } else {
-              setValue(e.target.value);
-            }
-            setRect(inputRef.current?.getBoundingClientRect() ?? null);
-            setOpen(true);
-          }}
-          onKeyDown={onKeyDown}
-          onFocus={() => { setRect(inputRef.current?.getBoundingClientRect() ?? null); setOpen(true); }}
-          onBlur={() => setTimeout(() => setOpen(false), 150)}
-          spellCheck={false}
-          autoComplete="off"
-        />
-        {ui.label && (
-          <span className={`absolute right-9 top-1/2 -translate-y-1/2 font-body-ui font-medium text-[12px] pointer-events-none select-none ${route.kind === "ask" ? "text-primary" : "text-on-surface-variant"}`}>
-            {ui.label}
+        <div
+          className={`relative ${nav.shaking ? "motion-shake" : ""}`}
+          onAnimationEnd={nav.clearShake}
+        >
+          <span className={`material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 !text-[16px] pointer-events-none select-none ${nav.hasError ? "text-error" : route.kind === "ask" ? "text-primary" : "text-on-surface-variant"}`}>
+            {ui.icon}
           </span>
-        )}
+          <input
+            ref={inputRef}
+            aria-invalid={nav.hasError || undefined}
+            className={`w-full pl-9 ${ui.label ? "pr-24" : "pr-8"} py-0.5 h-7 focus:outline-none text-[13px] font-body-ui transition-colors placeholder:text-on-surface-variant field ${nav.hasError ? "field-error" : ""} rounded-lg`}
+            placeholder={forPlatform(`Verse (jn 3:16), word, or ${ASK_PREFIX} ask (Ctrl+K)`)}
+            value={value}
+            onChange={(e) => {
+              // "ot/" or "john,romans/" typed: lift the scope out of the text into a filter.
+              const scoped = parseScopedQuery(e.target.value.trimStart());
+              if (scoped) {
+                addFilter(scoped.scope);
+                setValue(scoped.text);
+              } else {
+                setValue(e.target.value);
+              }
+              setRect(inputRef.current?.getBoundingClientRect() ?? null);
+              setOpen(true);
+            }}
+            onKeyDown={onKeyDown}
+            onFocus={() => { setRect(inputRef.current?.getBoundingClientRect() ?? null); setOpen(true); }}
+            onBlur={() => setTimeout(() => setOpen(false), 150)}
+            spellCheck={false}
+            autoComplete="off"
+          />
+          {ui.label && (
+            <span className={`absolute right-9 top-1/2 -translate-y-1/2 font-body-ui font-medium text-[12px] pointer-events-none select-none ${nav.hasError ? "text-error" : route.kind === "ask" ? "text-primary" : "text-on-surface-variant"}`}>
+              {ui.label}
+            </span>
+          )}
 
-        <SearchScopeMenu
-          filters={filters}
-          onToggle={toggleFilter}
-          onRemove={(f) => setFilters(filters.filter((x) => !sameScope(x, f)))}
-          onClear={() => { setFilters([]); inputRef.current?.focus(); }}
-          open={menuOpen}
-          onOpenChange={setMenuOpen}
-          recent={recentScopes}
-          wholeWord={wholeWord}
-          onWholeWordChange={setWholeWord}
-        />
+          <SearchScopeMenu
+            filters={filters}
+            onToggle={toggleFilter}
+            onRemove={(f) => setFilters(filters.filter((x) => !sameScope(x, f)))}
+            onClear={() => { setFilters([]); inputRef.current?.focus(); }}
+            open={menuOpen}
+            onOpenChange={setMenuOpen}
+            recent={recentScopes}
+            wholeWord={wholeWord}
+            onWholeWordChange={setWholeWord}
+          />
+        </div>
 
         {showCandidates && (
           <div className={`absolute ${openUp ? "bottom-full mb-1" : "top-full mt-1"} left-0 right-0 z-[200] glass rounded-2xl py-1 font-body-ui text-body-ui`}>
@@ -306,6 +313,7 @@ const PresentationSearchBar = forwardRef<PresentationSearchBarHandle, Props>(fun
           <ScriptureSuggestions
             suggestions={nav.suggestions}
             previewText={nav.previewText}
+            errorText={nav.errorText}
             showDropdown={nav.showDropdown}
             spaceAccepts={nav.spaceAccepts}
             openUp={openUp}

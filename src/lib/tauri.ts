@@ -215,7 +215,7 @@ export interface LocalSttModelSummary {
   approx_mb: number;
   downloaded: boolean;
   bytes: number;
-  kind?: "moonshine" | "whisper" | string;
+  kind?: "moonshine" | "nemotron" | "whisper" | string;
   streaming?: boolean;
 }
 
@@ -230,6 +230,7 @@ export interface LocalSttStatus {
   sidecar_running?: boolean;
   sidecar_ws_url?: string | null;
   moonshine_ready?: boolean;
+  nemotron_ready?: boolean;
   moonshine_lib_path?: string | null;
   moonshine_platform_supported?: boolean;
   moonshine_runtime_version?: string | null;
@@ -251,6 +252,42 @@ export interface LocalSttDownloadProgress {
 export interface LocalTranscriptChunk {
   text: string;
   is_final: boolean;
+}
+
+export interface OmtStatus {
+  supported: boolean;
+  available: boolean;
+  download_supported: boolean;
+  runtime_path: string | null;
+  active: boolean;
+  source: string;
+  sample_rate: number;
+  channels: number;
+  frames_received: number;
+  error: string | null;
+}
+
+export interface OmtDiscoveryResult {
+  available: boolean;
+  sources: string[];
+  error: string | null;
+}
+
+export interface OmtAudioFramePayload {
+  source: string;
+  sample_rate: number;
+  channels: number;
+  rms: number;
+  pcm16_b64: string;
+  monitor_f32_b64: string | null;
+}
+
+export interface OmtRuntimeDownloadProgress {
+  status: string;
+  phase: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
 }
 
 export interface LocalSermonMlStatus {
@@ -716,6 +753,9 @@ export const api = {
   stopLocalEngineSidecar: () =>
     invoke<void>("stop_local_engine_sidecar"),
 
+  prewarmLocalStt: () =>
+    invoke<void>("prewarm_local_stt"),
+
   startLocalMoonshineStream: () =>
     invoke<void>("start_local_moonshine_stream"),
 
@@ -741,9 +781,31 @@ export const api = {
   updateLocalMoonshineRuntime: () =>
     invoke<LocalSttStatus>("update_local_moonshine_runtime"),
 
-  classifyLocalSermonTranscript: (transcript: string, forceAi?: boolean) =>
+  classifyLocalSermonTranscript: (transcript: string, forceAi?: boolean, cued?: boolean) =>
     invoke<LocalSermonClassification>("classify_local_sermon_transcript", {
       transcript,
       forceAi: forceAi ?? null,
+      cued: cued ?? null,
     }),
+
+  omtStatus: () => invoke<OmtStatus>("omt_status"),
+
+  omtDiscoverSources: () => invoke<OmtDiscoveryResult>("omt_discover_sources"),
+
+  omtInstallRuntime: () => invoke<OmtStatus>("omt_install_runtime"),
+
+  omtStartReceive: (address: string, channelMode?: string, monitorEnabled?: boolean) =>
+    invoke<OmtStatus>("omt_start_receive", {
+      address,
+      channelMode: channelMode ?? null,
+      monitorEnabled: monitorEnabled ?? null,
+    }),
+
+  omtStopReceive: () => invoke<OmtStatus>("omt_stop_receive"),
+
+  omtSetChannelMode: (channelMode: string) =>
+    invoke<void>("omt_set_channel_mode", { channelMode }),
+
+  omtSetMonitorEnabled: (enabled: boolean) =>
+    invoke<void>("omt_set_monitor_enabled", { enabled }),
 };

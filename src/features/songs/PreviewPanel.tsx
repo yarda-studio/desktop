@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import OutputPreview from "../../components/OutputPreview";
 import { columnLayoutClasses } from "../../lib/consoleDensity";
 import { useAppStore } from "../../store/app";
+import GroupedSlideList from "./GroupedSlideList";
 import { useSongsLive, previewSlides } from "./liveStore";
 import OutputStrip from "./OutputStrip";
 import { useSongPresentState } from "./useSongOutput";
@@ -45,31 +46,13 @@ export default function PreviewPanel({ stage, className = "flex" }: { stage: { w
             {previewSong ? "This song has no lyrics yet." : "Select a scheduled song to preview its slides."}
           </p>
         )}
-        {slides.map((s, i) => {
-          const active = i === index;
-          return (
-            <div
-              key={i}
-              role="button"
-              tabIndex={0}
-              onClick={() => setPreviewIndex(i)}
-              onDoubleClick={() => goLive(i)}
-              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setPreviewIndex(i); } }}
-              title="Click to preview • Double-click to send live"
-              className={`flex items-start gap-[var(--c-card-gap,10px)] px-[var(--c-card-px,12px)] py-[var(--c-card-py,8px)] rounded-lg border transition-colors cursor-pointer select-none ${
-                active ? "row-selected border-primary/40" : "border-outline-variant/50 hover:bg-surface-container-low"
-              }`}
-            >
-              <span className={`font-metadata-mono text-[11px] shrink-0 mt-0.5 ${active ? "text-primary font-bold" : "text-on-surface-variant"}`}>{i + 1}</span>
-              <div className="min-w-0 flex-1">
-                <p className={`font-body-ui text-[length:var(--c-card-title,12px)] font-bold ${active ? "text-primary" : "text-on-surface"}`}>
-                  {s.label}{s.parts > 1 ? ` (${s.part}/${s.parts})` : ""}
-                </p>
-                <p className="font-body-ui text-[length:var(--c-card-text,13px)] leading-snug text-on-surface mt-0.5 whitespace-pre-line">{s.text}</p>
-              </div>
-            </div>
-          );
-        })}
+        <GroupedSlideList
+          slides={slides}
+          activeIndex={index}
+          onSelect={setPreviewIndex}
+          onDoubleClick={(i) => goLive(i)}
+          itemTitle="Click to preview • Double-click to send live"
+        />
       </div>
 
       <OutputStrip

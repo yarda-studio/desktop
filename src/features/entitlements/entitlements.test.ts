@@ -2,8 +2,14 @@ import { test, describe } from "node:test";
 import * as assert from "node:assert/strict";
 import { planName } from "../../components/account/planName.ts";
 import { useEntitlementStore } from "./entitlementStore.ts";
-import { FREE_ENTITLEMENTS } from "./api.ts";
-import { formatTierPrice, PRICING_TIERS, teamMonthlyPoolForSeats } from "./pricing.ts";
+import { formatLicenseError, FREE_ENTITLEMENTS } from "./api.ts";
+import {
+  annualSavingsAmount,
+  formatTierPrice,
+  maxAnnualSavingsPercent,
+  PRICING_TIERS,
+  teamMonthlyPoolForSeats,
+} from "./pricing.ts";
 
 describe("Entitlements feature unit tests", () => {
   test("planName formats plans properly", () => {
@@ -84,5 +90,31 @@ describe("Entitlements feature unit tests", () => {
 
     assert.equal(useEntitlementStore.getState().has("sync"), true);
     assert.equal(useEntitlementStore.getState().has("shared_library"), true);
+  });
+
+  test("pricing modal state toggles via openPricing and closePricing", () => {
+    const store = useEntitlementStore.getState();
+    assert.equal(store.pricingOpen, false);
+    store.openPricing();
+    assert.equal(useEntitlementStore.getState().pricingOpen, true);
+    store.closePricing();
+    assert.equal(useEntitlementStore.getState().pricingOpen, false);
+  });
+
+  test("annualSavingsAmount and maxAnnualSavingsPercent compute yearly savings", () => {
+    const pro = PRICING_TIERS.find((t) => t.id === "pro")!;
+    const team5 = PRICING_TIERS.find((t) => t.id === "team_5")!;
+    assert.equal(annualSavingsAmount(pro, "USD"), 20);
+    assert.equal(annualSavingsAmount(pro, "NGN"), 20_000);
+    assert.equal(annualSavingsAmount(team5, "USD"), 50);
+    assert.equal(annualSavingsAmount(team5, "NGN"), 60_000);
+    assert.equal(maxAnnualSavingsPercent(), 17);
+  });
+
+  test("formatLicenseError maps RPC error tokens to user-friendly messages", () => {
+    assert.match(formatLicenseError(new Error("invalid_license")), /wasn't found/i);
+    assert.match(formatLicenseError("license_expired"), /expired/i);
+    assert.match(formatLicenseError("license_already_redeemed"), /already been redeemed/i);
+    assert.match(formatLicenseError("not_authenticated"), /sign in/i);
   });
 });

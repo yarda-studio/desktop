@@ -156,6 +156,124 @@ fn is_hex6(s: &str) -> bool {
     s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn parse_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let h = hex.trim().strip_prefix('#')?;
+    if !is_hex6(h) {
+        return None;
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+fn relative_luminance(hex: &str) -> Option<f64> {
+    let (r, g, b) = parse_rgb(hex)?;
+    let lin = |c: u8| -> f64 {
+        let v = c as f64 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Some(0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b))
+}
+
+fn contrast_ratio(a: &str, b: &str) -> Option<f64> {
+    let la = relative_luminance(a)?;
+    let lb = relative_luminance(b)?;
+    Some((la.max(lb) + 0.05) / (la.min(lb) + 0.05))
+}
+
+/// Pick `#ffffff` on dark backgrounds or `#000000` on light backgrounds when no
+/// explicit text color is given or when the given color has insufficient contrast.
+pub(crate) fn pick_contrast_text(bg_hex: &str, candidate: Option<&str>) -> String {
+    let Some(bg_lum) = relative_luminance(bg_hex) else {
+        return candidate.unwrap_or("#ffffff").to_string();
+    };
+    let auto = if bg_lum > 0.179 { "#000000" } else { "#ffffff" };
+    match candidate {
+        Some(c) => match contrast_ratio(c, bg_hex) {
+            Some(ratio) if ratio >= 2.5 => c.to_string(),
+            Some(_) => auto.to_string(),
+            None => auto.to_string(),
+        },
+        None => auto.to_string(),
+    }
+}
+
+fn parse_theme_colors(xml: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut in_scheme = false;
+    let mut current_slot: Option<String> = None;
+
+    while let Ok(ev) = reader.read_event_into(&mut buf) {
+        match ev {
+            Event::Start(e) => {
+                let local = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                if local == "clrScheme" {
+                    in_scheme = true;
+                } else if in_scheme && current_slot.is_none() {
+                    current_slot = Some(local);
+                } else if in_scheme && current_slot.is_some() && (local == "srgbClr" || local == "sysClr") {
+                    let val = attr_val(&e, &["lastClr"]).or_else(|| attr_val(&e, &["val"]));
+                    if let (Some(slot), Some(hex)) = (current_slot.as_ref(), val) {
+                        if is_hex6(&hex) {
+                            map.insert(slot.to_ascii_lowercase(), format!("#{}", hex.to_ascii_lowercase()));
+                        }
+                    }
+                }
+            }
+            Event::Empty(e) if in_scheme && current_slot.is_some() => {
+                let local = e.local_name();
+                if local.as_ref() == b"srgbClr" || local.as_ref() == b"sysClr" {
+                    let val = attr_val(&e, &["lastClr"]).or_else(|| attr_val(&e, &["val"]));
+                    if let (Some(slot), Some(hex)) = (current_slot.as_ref(), val) {
+                        if is_hex6(&hex) {
+                            map.insert(slot.to_ascii_lowercase(), format!("#{}", hex.to_ascii_lowercase()));
+                        }
+                    }
+                }
+            }
+            Event::End(e) => {
+                let local = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                if local == "clrScheme" {
+                    in_scheme = false;
+                    current_slot = None;
+                } else if current_slot.as_deref() == Some(local.as_str()) {
+                    current_slot = None;
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    map
+}
+
+fn resolve_scheme_color(val: &str, theme_colors: &HashMap<String, String>) -> Option<String> {
+    let lower = val.to_ascii_lowercase();
+    let key = match lower.as_str() {
+        "tx1" => "dk1",
+        "bg1" => "lt1",
+        "tx2" => "dk2",
+        "bg2" => "lt2",
+        other => other,
+    };
+    if let Some(hex) = theme_colors.get(key) {
+        return Some(hex.clone());
+    }
+    match key {
+        "dk1" | "dk2" => Some("#000000".into()),
+        "lt1" | "lt2" => Some("#ffffff".into()),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct ParsedShape {
     x: f64,
@@ -175,6 +293,7 @@ fn parse_slide_xml<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     slide_xml: &str,
     slide_rels: &HashMap<String, String>,
+    theme_colors: &HashMap<String, String>,
     (slide_cx, slide_cy): (f64, f64),
     page_idx: usize,
 ) -> SlidePage {
@@ -278,6 +397,17 @@ fn parse_slide_xml<R: Read + std::io::Seek>(
                             }
                         }
                     }
+                    b"schemeClr" => {
+                        if let Some(val) = attr_val(&e, &["val"]) {
+                            if let Some(hex) = resolve_scheme_color(&val, theme_colors) {
+                                if in_bg && !in_sp && !in_pic {
+                                    background = hex;
+                                } else if in_rpr && cur.color_hex.is_none() {
+                                    cur.color_hex = Some(hex);
+                                }
+                            }
+                        }
+                    }
                     b"blip" if in_pic => {
                         if let Some(rid) = attr_val(&e, &["embed", "r:embed"]) {
                             pic_r_id = Some(rid);
@@ -344,6 +474,17 @@ fn parse_slide_xml<R: Read + std::io::Seek>(
                             }
                         }
                     }
+                    b"schemeClr" => {
+                        if let Some(val) = attr_val(&e, &["val"]) {
+                            if let Some(hex) = resolve_scheme_color(&val, theme_colors) {
+                                if in_bg && !in_sp && !in_pic {
+                                    background = hex;
+                                } else if in_rpr && cur.color_hex.is_none() {
+                                    cur.color_hex = Some(hex);
+                                }
+                            }
+                        }
+                    }
                     b"blip" if in_pic => {
                         if let Some(rid) = attr_val(&e, &["embed", "r:embed"]) {
                             pic_r_id = Some(rid);
@@ -402,7 +543,7 @@ fn parse_slide_xml<R: Read + std::io::Seek>(
                                 } else {
                                     52.0
                                 }),
-                                color: cur.color_hex.take().unwrap_or_else(|| "#ffffff".into()),
+                                color: cur.color_hex.take().unwrap_or_default(),
                                 align: cur.align.take().unwrap_or_else(|| "center".into()),
                                 bold: cur.bold.unwrap_or(is_first),
                                 auto_fit: true,
@@ -456,6 +597,21 @@ fn parse_slide_xml<R: Read + std::io::Seek>(
         buf.clear();
     }
 
+    for el in &mut elements {
+        if el.kind == "text" {
+            let candidate = if el.color.is_empty() {
+                None
+            } else {
+                Some(el.color.as_str())
+            };
+            el.color = if background.starts_with('#') {
+                pick_contrast_text(&background, candidate)
+            } else {
+                candidate.unwrap_or("#ffffff").to_string()
+            };
+        }
+    }
+
     SlidePage {
         id: format!("p{}", page_idx + 1),
         background,
@@ -466,6 +622,10 @@ fn parse_slide_xml<R: Read + std::io::Seek>(
 pub fn import_pptx_bytes(title: &str, bytes: &[u8]) -> Result<SlideDoc> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| AppError::Other(format!("Invalid .pptx file: {e}")))?;
+
+    let theme_colors = read_zip_string(&mut archive, "ppt/theme/theme1.xml")
+        .map(|xml| parse_theme_colors(&xml))
+        .unwrap_or_default();
 
     let pres_xml = read_zip_string(&mut archive, "ppt/presentation.xml")
         .ok_or_else(|| AppError::Other("Missing ppt/presentation.xml in deck.".into()))?;
@@ -515,6 +675,7 @@ pub fn import_pptx_bytes(title: &str, bytes: &[u8]) -> Result<SlideDoc> {
             &mut archive,
             &sxml,
             &srels,
+            &theme_colors,
             slide_size,
             idx,
         ));
@@ -620,11 +781,21 @@ mod tests {
         assert_eq!(doc.pages.len(), 2);
         assert_eq!(doc.pages[0].background, "#102030");
         assert_eq!(doc.pages[0].elements[0].text, "Welcome & Worship");
+        assert_eq!(doc.pages[0].elements[0].color, "#ffffff");
         assert_eq!(doc.pages[1].elements[0].kind, "image");
         assert!(doc.pages[1].elements[0]
             .image
             .as_deref()
             .unwrap()
             .starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn picks_contrasting_text_color_for_light_and_dark_slides() {
+        assert_eq!(pick_contrast_text("#ffffff", None), "#000000");
+        assert_eq!(pick_contrast_text("#f3f4f6", Some("#ffffff")), "#000000");
+        assert_eq!(pick_contrast_text("#000000", None), "#ffffff");
+        assert_eq!(pick_contrast_text("#111827", Some("#000000")), "#ffffff");
+        assert_eq!(pick_contrast_text("#102030", Some("#fbbf24")), "#fbbf24");
     }
 }

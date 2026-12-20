@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type LocalSttDownloadProgress } from "../../lib/tauri.ts";
-import { useLiveListenStore } from "./liveListenStore.ts";
+import { api, type InstalledModule, type LocalSttDownloadProgress, type LocalSttModelSummary } from "../../lib/tauri.ts";
+import { useAppStore } from "../../store/app.ts";
+import {
+  formatOmtDeviceId,
+  isOmtDeviceId,
+  subscribeAudioDeviceChanges,
+  type ChannelMode,
+} from "./audioCapture.ts";
+import { useLiveListenStore, type DetectionMode } from "./liveListenStore.ts";
 import type { SttMode } from "./sttClient.ts";
 
 type ModelFamilyTab = "streaming" | "normal";
@@ -37,6 +44,11 @@ const MODEL_COPY: Record<string, ModelPresentation> = {
     summary: "Minimal footprint sentence transcription for low-spec hardware",
     badge: "Compact",
   },
+  "nemotron-speech-streaming-en-0.6b-560ms": {
+    name: "NVIDIA Nemotron Streaming 0.6B",
+    summary: "600M-parameter FastConformer-RNNT streaming model via Sherpa-ONNX (560ms chunks)",
+    badge: "High Capacity",
+  },
   "tiny.en-q5_1": {
     name: "Whisper Tiny (EN)",
     summary: "Fastest Whisper CLI fallback for unsupported CPUs",
@@ -47,7 +59,12 @@ const MODEL_COPY: Record<string, ModelPresentation> = {
   },
   "small.en-q5_1": {
     name: "Whisper Small (EN)",
-    summary: "Highest accuracy Whisper CLI fallback",
+    summary: "Balanced offline Whisper CLI accuracy",
+  },
+  "large-v3-turbo-q5_0": {
+    name: "Whisper Large-v3 Turbo",
+    summary: "Highest offline accuracy for accents & church audio (requires whisper-cli)",
+    badge: "Best Accuracy",
   },
 };
 
@@ -111,8 +128,146 @@ function ModelDownloadFeedback({
   );
 }
 
+function OfflineModelCard({
+  model,
+  copy,
+  isActive,
+  downloadingModel,
+  downloadingModelId,
+  downloadProgress,
+  downloadErrorModelId,
+  error,
+  onSelectOrDownload,
+  formatTotal,
+  variant = "primary",
+  tabIndex,
+}: {
+  model: LocalSttModelSummary;
+  copy: ModelPresentation | undefined;
+  isActive: boolean;
+  downloadingModel: boolean;
+  downloadingModelId: string | null;
+  downloadProgress: LocalSttDownloadProgress | null;
+  downloadErrorModelId: string | null;
+  error: string | null;
+  onSelectOrDownload: (modelId: string) => void;
+  formatTotal: (bytes: number) => string;
+  variant?: "primary" | "advanced";
+  tabIndex?: number;
+}) {
+  const isThisDownloading = downloadingModel && downloadingModelId === model.id;
+  const activeProgress =
+    isThisDownloading && downloadProgress?.model_id === model.id ? downloadProgress : null;
+  const cardError = !downloadingModel && downloadErrorModelId === model.id ? error : null;
+  const pct = activeProgress?.percent ?? 0;
+
+  return (
+    <div
+      className={`flex flex-col gap-2 px-3.5 ${
+        variant === "primary" ? "py-2.5" : "py-2"
+      } rounded-xl border transition-colors ${
+        cardError
+          ? "border-red-500/45 bg-red-500/5"
+          : isActive && model.downloaded
+            ? "border-primary/40 bg-primary/5"
+            : variant === "primary"
+              ? "border-outline-variant/70 bg-surface-container-lowest"
+              : "border-outline-variant/60 bg-surface-container-lowest"
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className={`font-body-ui ${
+                variant === "primary" ? "text-[13px]" : "text-[12.5px]"
+              } font-semibold text-on-surface`}
+            >
+              {copy?.name ?? model.label}
+            </span>
+            {copy?.badge && (
+              <span className="px-1.5 py-0.5 rounded bg-surface-container text-on-surface-variant font-body-ui text-[10.5px] font-semibold">
+                {copy.badge}
+              </span>
+            )}
+            {isActive && model.downloaded && (
+              <span className="px-1.5 py-0.5 rounded bg-primary/15 text-primary font-body-ui text-[10.5px] font-bold">
+                Active
+              </span>
+            )}
+            {model.downloaded && (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-body-ui text-[10.5px] font-semibold">
+                Downloaded ({formatTotal(model.bytes)})
+              </span>
+            )}
+          </div>
+          <p
+            className={`font-body-ui ${
+              variant === "primary" ? "text-[12px]" : "text-[11.5px]"
+            } text-on-surface-variant mt-0.5`}
+          >
+            {copy?.summary ?? model.id} ·{" "}
+            <span className="font-metadata-mono text-[11px]">~{model.approx_mb} MB</span>
+          </p>
+        </div>
+
+        <button
+          type="button"
+          tabIndex={tabIndex}
+          disabled={downloadingModel}
+          onClick={() => onSelectOrDownload(model.id)}
+          className={`set-ctl shrink-0 disabled:opacity-50 ${
+            model.downloaded && isActive
+              ? "ctl text-on-surface-variant"
+              : model.downloaded
+                ? "ctl text-primary border border-primary/40"
+                : variant === "primary"
+                  ? "btn-primary"
+                  : "ctl text-on-surface"
+          }`}
+        >
+          {isThisDownloading
+            ? activeProgress?.status === "extracting"
+              ? "Installing..."
+              : activeProgress && activeProgress.total_bytes > 0
+                ? `${pct}%`
+                : "Starting..."
+            : cardError
+              ? "Retry"
+              : model.downloaded
+                ? isActive
+                  ? "Ready"
+                  : "Use Model"
+                : "Download"}
+        </button>
+      </div>
+
+      <ModelDownloadFeedback
+        downloading={isThisDownloading}
+        progress={activeProgress}
+        error={cardError}
+        formatTotal={formatTotal}
+      />
+    </div>
+  );
+}
+
 export function LiveListenSettings() {
   const sttMode = useLiveListenStore((s) => s.sttMode);
+  const deviceId = useLiveListenStore((s) => s.deviceId);
+  const devices = useLiveListenStore((s) => s.devices);
+  const channelMode = useLiveListenStore((s) => s.channelMode);
+  const omtAvailable = useLiveListenStore((s) => s.omtAvailable);
+  const omtDownloadSupported = useLiveListenStore((s) => s.omtDownloadSupported);
+  const omtInstalling = useLiveListenStore((s) => s.omtInstalling);
+  const omtInstallProgress = useLiveListenStore((s) => s.omtInstallProgress);
+  const omtSources = useLiveListenStore((s) => s.omtSources);
+  const omtManualAddress = useLiveListenStore((s) => s.omtManualAddress);
+  const omtError = useLiveListenStore((s) => s.omtError);
+  const monitorEnabled = useLiveListenStore((s) => s.monitorEnabled);
+  const monitorVolume = useLiveListenStore((s) => s.monitorVolume);
+  const rmsLevel = useLiveListenStore((s) => s.rmsLevel);
+  const detectionMode = useLiveListenStore((s) => s.detectionMode);
   const smartListen = useLiveListenStore((s) => s.smartListen);
   const standbyArmed = useLiveListenStore((s) => s.standbyArmed);
   const listening = useLiveListenStore((s) => s.listening);
@@ -128,7 +283,18 @@ export function LiveListenSettings() {
   const error = useLiveListenStore((s) => s.error);
 
   const setSttMode = useLiveListenStore((s) => s.setSttMode);
+  const setDeviceId = useLiveListenStore((s) => s.setDeviceId);
+  const setChannelMode = useLiveListenStore((s) => s.setChannelMode);
+  const setOmtManualAddress = useLiveListenStore((s) => s.setOmtManualAddress);
+  const setMonitorEnabled = useLiveListenStore((s) => s.setMonitorEnabled);
+  const setMonitorVolume = useLiveListenStore((s) => s.setMonitorVolume);
+  const installOmtRuntime = useLiveListenStore((s) => s.installOmtRuntime);
+  const refreshDevices = useLiveListenStore((s) => s.refreshDevices);
+  const setDetectionMode = useLiveListenStore((s) => s.setDetectionMode);
   const setSmartListen = useLiveListenStore((s) => s.setSmartListen);
+  const searchModules = useLiveListenStore((s) => s.searchModules);
+  const setSearchModules = useLiveListenStore((s) => s.setSearchModules);
+  const primaryModule = useAppStore((s) => s.primaryModule) || "KJV";
   const refreshLocalSttStatus = useLiveListenStore((s) => s.refreshLocalSttStatus);
   const downloadLocalModel = useLiveListenStore((s) => s.downloadLocalModel);
   const updateMoonshineRuntime = useLiveListenStore((s) => s.updateMoonshineRuntime);
@@ -137,6 +303,8 @@ export function LiveListenSettings() {
   const setLocalBinaryPath = useLiveListenStore((s) => s.setLocalBinaryPath);
 
   const [binaryDraft, setBinaryDraft] = useState("");
+  const [omtAddressDraft, setOmtAddressDraft] = useState(omtManualAddress);
+  const [installedBibles, setInstalledBibles] = useState<InstalledModule[]>([]);
   const [clearingCache, setClearingCache] = useState(false);
   const [modelTab, setModelTab] = useState<ModelFamilyTab>("streaming");
   const [tabInitialized, setTabInitialized] = useState(false);
@@ -183,8 +351,20 @@ export function LiveListenSettings() {
   }
 
   useEffect(() => {
+    void refreshDevices(true);
     void refreshLocalSttStatus();
-  }, [refreshLocalSttStatus]);
+    void api
+      .listInstalledModules()
+      .then((mods) => setInstalledBibles(mods.filter((m) => m.category === "Bible")))
+      .catch(() => {});
+    return subscribeAudioDeviceChanges(() => {
+      void useLiveListenStore.getState().refreshDevices(true);
+    });
+  }, [refreshDevices, refreshLocalSttStatus]);
+
+  useEffect(() => {
+    setOmtAddressDraft(omtManualAddress);
+  }, [omtManualAddress]);
 
   useEffect(() => {
     if (localSttStatus?.binary_path) {
@@ -198,15 +378,24 @@ export function LiveListenSettings() {
     { id: "moonshine-tiny-streaming-en", label: "Moonshine Tiny Streaming", approx_mb: 45, downloaded: false, bytes: 0, kind: "moonshine", streaming: true },
     { id: "moonshine-base-en", label: "Moonshine Base", approx_mb: 141, downloaded: false, bytes: 0, kind: "moonshine", streaming: false },
     { id: "moonshine-tiny-en", label: "Moonshine Tiny", approx_mb: 44, downloaded: false, bytes: 0, kind: "moonshine", streaming: false },
+    { id: "nemotron-speech-streaming-en-0.6b-560ms", label: "NVIDIA Nemotron Streaming 0.6B (560ms)", approx_mb: 662, downloaded: false, bytes: 0, kind: "nemotron", streaming: true },
     { id: "tiny.en-q5_1", label: "Whisper Tiny", approx_mb: 32, downloaded: false, bytes: 0, kind: "whisper", streaming: false },
     { id: "base.en-q5_1", label: "Whisper Base", approx_mb: 60, downloaded: false, bytes: 0, kind: "whisper", streaming: false },
     { id: "small.en-q5_1", label: "Whisper Small", approx_mb: 190, downloaded: false, bytes: 0, kind: "whisper", streaming: false },
+    { id: "large-v3-turbo-q5_0", label: "Whisper Large-v3 Turbo", approx_mb: 574, downloaded: false, bytes: 0, kind: "whisper", streaming: false },
   ];
 
   const moonshineModels = allModels.filter((m) => m.kind === "moonshine" || m.id.startsWith("moonshine-"));
   const streamingModels = moonshineModels.filter((m) => m.streaming);
   const normalModels = moonshineModels.filter((m) => !m.streaming);
-  const whisperModels = allModels.filter((m) => m.kind !== "moonshine" && !m.id.startsWith("moonshine-"));
+  const nemotronModels = allModels.filter((m) => m.kind === "nemotron" || m.id.startsWith("nemotron-"));
+  const whisperModels = allModels.filter(
+    (m) =>
+      m.kind !== "moonshine" &&
+      m.kind !== "nemotron" &&
+      !m.id.startsWith("moonshine-") &&
+      !m.id.startsWith("nemotron-"),
+  );
 
   // Snap the initial tab once to match whichever Moonshine model the user already has active/downloaded.
   useEffect(() => {
@@ -216,11 +405,16 @@ export function LiveListenSettings() {
     if (anyDownloaded) {
       setModelTab(anyDownloaded.streaming ? "streaming" : "normal");
     }
-    if (localSttStatus.moonshine_platform_supported === false || localSttStatus.binary_path || whisperModels.some((m) => m.downloaded)) {
+    if (
+      localSttStatus.moonshine_platform_supported === false ||
+      localSttStatus.binary_path ||
+      whisperModels.some((m) => m.downloaded) ||
+      nemotronModels.some((m) => m.downloaded)
+    ) {
       setAdvancedOpen(true);
     }
     setTabInitialized(true);
-  }, [tabInitialized, localSttStatus, moonshineModels, whisperModels]);
+  }, [tabInitialized, localSttStatus, moonshineModels, whisperModels, nemotronModels]);
 
   const downloadedBytes = allModels.reduce(
     (sum, m) => sum + (m.downloaded ? m.bytes : 0),
@@ -230,6 +424,16 @@ export function LiveListenSettings() {
   const visibleMoonshine = modelTab === "streaming" ? streamingModels : normalModels;
   const hasStreamingReady = streamingModels.some((m) => m.downloaded);
   const hasNormalReady = normalModels.some((m) => m.downloaded);
+  const extraBibles = installedBibles.filter((b) => b.id !== primaryModule);
+  const extraSelectedSet = new Set(searchModules);
+
+  function toggleExtraBible(moduleId: string) {
+    if (extraSelectedSet.has(moduleId)) {
+      setSearchModules(searchModules.filter((m) => m !== moduleId));
+    } else {
+      setSearchModules([...searchModules, moduleId]);
+    }
+  }
 
   return (
     <div className="divide-y divide-outline-variant">
@@ -255,6 +459,216 @@ export function LiveListenSettings() {
               onClick={() => setSttMode(opt.id)}
               className={`set-ctl disabled:opacity-50 ${
                 sttMode === opt.id ? "btn-primary" : "ctl text-on-surface-variant"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="set-row">
+        <div className="min-w-0 flex-1 basis-48 sm:basis-64">
+          <span className="set-title block">Audio input &amp; channel (Mic or OMT LAN)</span>
+          <p className="set-desc">
+            Select a microphone, soundboard, or OMT network audio source for Live Listen. Click Refresh to re-scan USB mics and LAN OMT senders.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0 max-w-full">
+          <select
+            aria-label="Audio input device"
+            value={deviceId}
+            disabled={listening}
+            onChange={(e) => setDeviceId(e.target.value)}
+            title={listening ? "Stop listening to switch audio input" : "Select microphone or OMT LAN source"}
+            className="h-8 min-w-[180px] max-w-[260px] px-2.5 rounded-lg border border-outline-variant/60 bg-surface text-on-surface font-body-ui text-[12px] truncate disabled:opacity-60"
+          >
+            <option value="">Default Input</option>
+            {devices.length > 0 && (
+              <optgroup label="Microphones &amp; Soundboard">
+                {devices.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>
+                    {d.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {(omtSources.length > 0 || omtManualAddress) && (
+              <optgroup label="OMT Network Audio (LAN)">
+                {omtSources.map((src) => (
+                  <option key={`omt:${src}`} value={formatOmtDeviceId(src)}>
+                    OMT: {src}
+                  </option>
+                ))}
+                {omtManualAddress && !omtSources.includes(omtManualAddress) && (
+                  <option value={formatOmtDeviceId(omtManualAddress)}>
+                    OMT: {omtManualAddress}
+                  </option>
+                )}
+              </optgroup>
+            )}
+          </select>
+
+          <select
+            aria-label="Soundboard channel"
+            value={channelMode}
+            onChange={(e) => setChannelMode(e.target.value as ChannelMode)}
+            className="h-8 px-2 rounded-lg border border-outline-variant/60 bg-surface text-on-surface font-body-ui text-[12px]"
+            title="Stereo split: pick Mix, Left, or Right channel"
+          >
+            <option value="mix">Mix</option>
+            <option value="left">Ch L</option>
+            <option value="right">Ch R</option>
+          </select>
+
+          <button
+            type="button"
+            disabled={listening}
+            onClick={() => void refreshDevices(true, true)}
+            className="set-ctl ctl text-on-surface-variant flex items-center gap-1 disabled:opacity-50"
+            title="Refresh connected microphones and OMT LAN sources"
+            aria-label="Refresh connected audio inputs"
+          >
+            <span className="material-symbols-outlined !text-[15px]">refresh</span>
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="set-row">
+        <div className="min-w-0 flex-1 basis-48 sm:basis-64">
+          <span className="set-title block">Audio monitoring</span>
+          <p className="set-desc">
+            Play the selected {isOmtDeviceId(deviceId) ? "OMT LAN feed" : "audio input"} through your local speakers or headphones independently of Speech-to-Text.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {(monitorEnabled || listening) && (
+            <div
+              className="w-16 h-2 rounded-full bg-surface-container-highest overflow-hidden border border-outline-variant/40"
+              title="Live input level"
+            >
+              <div
+                className="h-full bg-emerald-500 transition-[width] duration-75"
+                style={{ width: `${Math.min(100, Math.round(rmsLevel * 450))}%` }}
+              />
+            </div>
+          )}
+
+          <label className="flex items-center gap-1.5 font-body-ui text-[12px] text-on-surface-variant">
+            <span className="material-symbols-outlined !text-[16px]">volume_up</span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(monitorVolume * 100)}
+              onChange={(e) => setMonitorVolume(Number(e.target.value) / 100)}
+              aria-label="Audio monitor volume"
+              className="w-24 accent-primary cursor-pointer"
+            />
+            <span className="w-8 text-right tabular-nums text-[11px]">
+              {Math.round(monitorVolume * 100)}%
+            </span>
+          </label>
+
+          <button
+            type="button"
+            aria-pressed={monitorEnabled}
+            onClick={() => void setMonitorEnabled(!monitorEnabled)}
+            className={`set-ctl flex items-center gap-1.5 ${
+              monitorEnabled ? "btn-primary" : "ctl text-on-surface-variant"
+            }`}
+          >
+            <span className="material-symbols-outlined !text-[15px]">
+              {monitorEnabled ? "headphones" : "headset_off"}
+            </span>
+            <span>{monitorEnabled ? "Monitoring ON" : "Monitor"}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="px-4 sm:px-6 lg:px-8 py-4 flex flex-col gap-2.5 border-b border-outline-variant/50">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1 basis-56">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="set-title">OMT Network Audio (LAN)</span>
+              <span
+                className={`px-2 py-0.5 rounded font-body-ui text-[11px] font-semibold ${
+                  omtAvailable
+                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                    : "bg-surface-container-highest text-on-surface-variant"
+                }`}
+              >
+                {omtAvailable
+                  ? `${omtSources.length} source${omtSources.length === 1 ? "" : "s"} found`
+                  : "Runtime not installed"}
+              </span>
+            </div>
+            <p className="set-desc mt-0.5">
+              Receive low-latency audio from OBS, vMix, or another OMT sender on your LAN for Speech-to-Text and headphone monitoring.
+            </p>
+          </div>
+          {!omtAvailable && omtDownloadSupported && (
+            <button
+              type="button"
+              disabled={omtInstalling}
+              onClick={() => void installOmtRuntime()}
+              className="set-ctl btn-primary shrink-0 disabled:opacity-50"
+            >
+              {omtInstalling
+                ? `Installing (${omtInstallProgress?.percent ?? 0}%)...`
+                : "Install OMT Runtime"}
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            type="text"
+            value={omtAddressDraft}
+            onChange={(e) => setOmtAddressDraft(e.target.value)}
+            placeholder="Optional direct URL: omt://192.168.1.50:6400"
+            aria-label="Direct OMT sender URL"
+            disabled={listening}
+            className="h-8 flex-1 min-w-[210px] px-2.5 rounded-lg border border-outline-variant/60 bg-surface text-on-surface font-body-ui text-[12px] disabled:opacity-60"
+          />
+          <button
+            type="button"
+            disabled={listening}
+            onClick={() => setOmtManualAddress(omtAddressDraft)}
+            className="set-ctl ctl text-on-surface-variant disabled:opacity-50"
+          >
+            {omtAddressDraft.trim() ? "Use OMT URL" : "Clear URL"}
+          </button>
+        </div>
+
+        {omtError && !omtAvailable && (
+          <p className="font-body-ui text-[11.5px] text-on-surface-variant leading-snug">
+            {omtError}
+          </p>
+        )}
+      </div>
+
+      <div className="set-row">
+        <div className="min-w-0 flex-1 basis-48 sm:basis-64">
+          <span className="set-title block">When a verse is detected</span>
+          <p className="set-desc">
+            Notification First shows an alert without changing your screen. Preview First opens Preview automatically. Auto-Live sends verified matches straight to output.
+          </p>
+        </div>
+        <div className="flex gap-1.5 flex-wrap items-center shrink-0">
+          {([
+            { id: "notify", label: "Notification First" },
+            { id: "preview", label: "Preview First" },
+            { id: "auto_live", label: "Auto-Live" },
+          ] as { id: DetectionMode; label: string }[]).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={detectionMode === opt.id}
+              onClick={() => setDetectionMode(opt.id)}
+              className={`set-ctl ${
+                detectionMode === opt.id ? "btn-primary" : "ctl text-on-surface-variant"
               }`}
             >
               {opt.label}
@@ -291,6 +705,66 @@ export function LiveListenSettings() {
               }`}
             />
           </button>
+        </div>
+      </div>
+
+      {/* ── Selectable Bible Quote Search Scope ── */}
+      <div className="px-4 sm:px-6 lg:px-8 py-4 flex flex-col gap-2.5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1 basis-56">
+            <span className="set-title block">Bible Quote Search Scope</span>
+            <p className="set-desc mt-0.5">
+              Defaults to your active primary Bible (<span className="font-semibold text-on-surface">{primaryModule}</span>). Select extra installed Bibles below when a speaker reads from multiple translations — detected verses still display in {primaryModule}.
+            </p>
+          </div>
+          {extraBibles.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setSearchModules(
+                  searchModules.length >= extraBibles.length ? [] : extraBibles.map((b) => b.id),
+                )
+              }
+              className="set-ctl ctl text-on-surface-variant shrink-0"
+            >
+              {searchModules.length >= extraBibles.length
+                ? "Primary only"
+                : `Search all (${extraBibles.length + 1})`}
+            </button>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-primary/40 bg-primary/10 text-primary font-body-ui text-[12px] font-semibold">
+            <span>{primaryModule}</span>
+            <span className="text-[10.5px] opacity-80">Primary</span>
+          </span>
+          {extraBibles.map((bible) => {
+            const active = extraSelectedSet.has(bible.id);
+            return (
+              <button
+                key={bible.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => toggleExtraBible(bible.id)}
+                title={bible.name}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-body-ui text-[12px] transition-colors cursor-pointer ${
+                  active
+                    ? "border-primary bg-primary text-white font-semibold"
+                    : "border-outline-variant bg-surface-container-lowest text-on-surface-variant hover:text-on-surface"
+                }`}
+              >
+                <span>{bible.id}</span>
+                {bible.name && bible.name !== bible.id && (
+                  <span className="text-[10.5px] opacity-75 truncate max-w-[140px]">{bible.name}</span>
+                )}
+              </button>
+            );
+          })}
+          {extraBibles.length === 0 && (
+            <span className="font-body-ui text-[11.5px] text-on-surface-variant">
+              Install additional Bible modules to search across translations.
+            </span>
+          )}
         </div>
       </div>
 
@@ -384,90 +858,22 @@ export function LiveListenSettings() {
         )}
 
         <div className="grid gap-2">
-          {visibleMoonshine.map((model) => {
-            const copy = MODEL_COPY[model.id];
-            const isActive = localSttStatus?.model_id === model.id;
-            const isThisDownloading = downloadingModel && downloadingModelId === model.id;
-            const activeProgress = isThisDownloading && downloadProgress?.model_id === model.id ? downloadProgress : null;
-            const cardError = !downloadingModel && downloadErrorModelId === model.id ? error : null;
-            const title = copy?.name ?? model.label;
-            const summary = copy?.summary ?? model.id;
-            const pct = activeProgress?.percent ?? 0;
-            return (
-              <div
-                key={model.id}
-                className={`flex flex-col gap-2 px-3.5 py-2.5 rounded-xl border transition-colors ${
-                  cardError
-                    ? "border-red-500/45 bg-red-500/5"
-                    : isActive && model.downloaded
-                      ? "border-primary/40 bg-primary/5"
-                      : "border-outline-variant/70 bg-surface-container-lowest"
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-body-ui text-[13px] font-semibold text-on-surface">
-                        {title}
-                      </span>
-                      {copy?.badge && (
-                        <span className="px-1.5 py-0.5 rounded bg-surface-container text-on-surface-variant font-body-ui text-[10.5px] font-semibold">
-                          {copy.badge}
-                        </span>
-                      )}
-                      {isActive && model.downloaded && (
-                        <span className="px-1.5 py-0.5 rounded bg-primary/15 text-primary font-body-ui text-[10.5px] font-bold">
-                          Active
-                        </span>
-                      )}
-                      {model.downloaded && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-body-ui text-[10.5px] font-semibold">
-                          Downloaded ({formatBytesMb(model.bytes)})
-                        </span>
-                      )}
-                    </div>
-                    <p className="font-body-ui text-[12px] text-on-surface-variant mt-0.5">
-                      {summary} · <span className="font-metadata-mono text-[11px]">~{model.approx_mb} MB</span>
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={downloadingModel}
-                    onClick={() => void downloadLocalModel(model.id)}
-                    className={`set-ctl shrink-0 disabled:opacity-50 ${
-                      model.downloaded && isActive
-                        ? "ctl text-on-surface-variant"
-                        : model.downloaded
-                          ? "ctl text-primary border border-primary/40"
-                          : "btn-primary"
-                    }`}
-                  >
-                    {isThisDownloading
-                      ? activeProgress?.status === "extracting"
-                        ? "Installing..."
-                        : activeProgress && activeProgress.total_bytes > 0
-                          ? `${pct}%`
-                          : "Starting..."
-                      : cardError
-                        ? "Retry"
-                        : model.downloaded
-                          ? isActive
-                            ? "Ready"
-                            : "Use Model"
-                          : "Download"}
-                  </button>
-                </div>
-
-                <ModelDownloadFeedback
-                  downloading={isThisDownloading}
-                  progress={activeProgress}
-                  error={cardError}
-                  formatTotal={formatDecimalMb}
-                />
-              </div>
-            );
-          })}
+          {visibleMoonshine.map((model) => (
+            <OfflineModelCard
+              key={model.id}
+              model={model}
+              copy={MODEL_COPY[model.id]}
+              isActive={localSttStatus?.model_id === model.id}
+              downloadingModel={downloadingModel}
+              downloadingModelId={downloadingModelId}
+              downloadProgress={downloadProgress}
+              downloadErrorModelId={downloadErrorModelId}
+              error={error}
+              onSelectOrDownload={(id) => void downloadLocalModel(id)}
+              formatTotal={formatDecimalMb}
+              variant="primary"
+            />
+          ))}
         </div>
 
         {/* ── Step 2: Optional Paraphrase Add-On ── */}
@@ -550,7 +956,7 @@ export function LiveListenSettings() {
         </div>
       </div>
 
-      {/* ── Advanced: Optional External Whisper CLI Fallback (Smooth Transition) ── */}
+      {/* ── Advanced: NVIDIA Nemotron & External Whisper CLI Fallbacks ── */}
       <div ref={advancedSectionRef} className="px-4 sm:px-6 lg:px-8 py-3">
         <button
           type="button"
@@ -558,11 +964,10 @@ export function LiveListenSettings() {
           onClick={toggleAdvanced}
           className="w-full flex items-center justify-between gap-2 py-1 text-left font-body-ui text-[12.5px] font-semibold text-on-surface-variant hover:text-on-surface transition-colors"
         >
-          <span>Advanced: External Whisper fallback models (only if Moonshine is unsupported)</span>
+          <span>Advanced: NVIDIA Nemotron Streaming &amp; Whisper fallback models</span>
           <span
-            className={`material-symbols-outlined text-[18px] shrink-0 transition-transform duration-200 ease-out ${
-              advancedOpen ? "rotate-180" : ""
-            }`}
+            className="material-symbols-outlined text-[18px] shrink-0 motion-chevron"
+            data-open={advancedOpen}
             aria-hidden="true"
           >
             expand_more
@@ -570,91 +975,67 @@ export function LiveListenSettings() {
         </button>
 
         <div
-          className="grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none"
-          style={{
-            gridTemplateRows: advancedOpen ? "1fr" : "0fr",
-            opacity: advancedOpen ? 1 : 0,
-          }}
+          className="motion-collapse"
+          data-open={advancedOpen}
           aria-hidden={!advancedOpen}
         >
-          <div className="overflow-hidden min-h-0">
-            <div className="pt-3 space-y-3">
-              <div className="grid gap-2">
-                {whisperModels.map((model) => {
-                  const copy = MODEL_COPY[model.id];
-                  const isActive = localSttStatus?.model_id === model.id;
-                  const isThisDownloading = downloadingModel && downloadingModelId === model.id;
-                  const activeProgress =
-                    isThisDownloading && downloadProgress?.model_id === model.id ? downloadProgress : null;
-                  const cardError = !downloadingModel && downloadErrorModelId === model.id ? error : null;
-                  const pct = activeProgress?.percent ?? 0;
-                  return (
-                    <div
-                      key={model.id}
-                      className={`flex flex-col gap-2 px-3.5 py-2 rounded-xl border ${
-                        cardError
-                          ? "border-red-500/45 bg-red-500/5"
-                          : "border-outline-variant/60 bg-surface-container-lowest"
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-body-ui text-[12.5px] font-semibold text-on-surface">
-                              {copy?.name ?? model.label}
-                            </span>
-                            {isActive && model.downloaded && (
-                              <span className="px-1.5 py-0.5 rounded bg-primary/15 text-primary font-body-ui text-[10.5px] font-bold">
-                                Active
-                              </span>
-                            )}
-                            {model.downloaded && (
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-body-ui text-[10.5px] font-semibold">
-                                Downloaded ({formatBytesMb(model.bytes)})
-                              </span>
-                            )}
-                          </div>
-                          <p className="font-body-ui text-[11.5px] text-on-surface-variant mt-0.5">
-                            {copy?.summary ?? model.id} · <span className="font-metadata-mono text-[10.5px]">~{model.approx_mb} MB</span>
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          tabIndex={advancedOpen ? 0 : -1}
-                          disabled={downloadingModel}
-                          onClick={() => void downloadLocalModel(model.id)}
-                          className={`set-ctl shrink-0 disabled:opacity-50 ${
-                            model.downloaded && isActive
-                              ? "ctl text-on-surface-variant"
-                              : model.downloaded
-                                ? "ctl text-primary border border-primary/40"
-                                : "ctl text-on-surface"
-                          }`}
-                        >
-                          {isThisDownloading
-                            ? activeProgress && activeProgress.total_bytes > 0
-                              ? `${pct}%`
-                              : "Starting..."
-                            : cardError
-                              ? "Retry"
-                              : model.downloaded
-                                ? isActive
-                                  ? "Ready"
-                                  : "Use Model"
-                                : "Download"}
-                        </button>
-                      </div>
-
-                      <ModelDownloadFeedback
-                        downloading={isThisDownloading}
-                        progress={activeProgress}
-                        error={cardError}
-                        formatTotal={formatBytesMb}
+          <div className="motion-collapse-body">
+            <div className="pt-3 space-y-4">
+              {nemotronModels.length > 0 && (
+                <div className="space-y-2">
+                  <div>
+                    <span className="font-body-ui text-[12px] font-semibold text-on-surface block">
+                      NVIDIA Nemotron Streaming (Experimental · Desktop CPU)
+                    </span>
+                    <p className="font-body-ui text-[11.5px] text-on-surface-variant">
+                      Higher-parameter streaming transducer (~662 MB INT8 via Sherpa-ONNX). Heavier on CPU &amp; RAM than Moonshine.
+                    </p>
+                  </div>
+                  <div className="grid gap-2">
+                    {nemotronModels.map((model) => (
+                      <OfflineModelCard
+                        key={model.id}
+                        model={model}
+                        copy={MODEL_COPY[model.id]}
+                        isActive={localSttStatus?.model_id === model.id}
+                        downloadingModel={downloadingModel}
+                        downloadingModelId={downloadingModelId}
+                        downloadProgress={downloadProgress}
+                        downloadErrorModelId={downloadErrorModelId}
+                        error={error}
+                        onSelectOrDownload={(id) => void downloadLocalModel(id)}
+                        formatTotal={formatDecimalMb}
+                        variant="advanced"
+                        tabIndex={advancedOpen ? 0 : -1}
                       />
-                    </div>
-                  );
-                })}
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <span className="font-body-ui text-[12px] font-semibold text-on-surface block">
+                  External Whisper fallback models (<code className="font-metadata-mono">whisper-cli</code>)
+                </span>
+                <div className="grid gap-2">
+                  {whisperModels.map((model) => (
+                    <OfflineModelCard
+                      key={model.id}
+                      model={model}
+                      copy={MODEL_COPY[model.id]}
+                      isActive={localSttStatus?.model_id === model.id}
+                      downloadingModel={downloadingModel}
+                      downloadingModelId={downloadingModelId}
+                      downloadProgress={downloadProgress}
+                      downloadErrorModelId={downloadErrorModelId}
+                      error={error}
+                      onSelectOrDownload={(id) => void downloadLocalModel(id)}
+                      formatTotal={formatBytesMb}
+                      variant="advanced"
+                      tabIndex={advancedOpen ? 0 : -1}
+                    />
+                  ))}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

@@ -1,6 +1,7 @@
 import { columnLayoutClasses } from "../../lib/consoleDensity";
 import { useAppStore } from "../../store/app";
 import OutputPreview from "../../components/OutputPreview";
+import GroupedSlideList from "./GroupedSlideList";
 import { useSongsLive } from "./liveStore";
 import OutputStrip from "./OutputStrip";
 import { liveSlidePayload, useSongPresentState } from "./useSongOutput";
@@ -46,29 +47,14 @@ export default function LivePanel({ width, stage, className = "flex" }: { width:
           </div>
         )}
         {!live && <p className="p-3 text-center font-body-ui text-[12px] text-on-surface-variant">Nothing live. Send a slide from Preview.</p>}
-        {live?.slides.map((s, i) => {
-          const active = i === live.index;
-          return (
-            <div
-              key={i}
-              role="button"
-              tabIndex={0}
-              onClick={() => setLiveIndex(i)}
-              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setLiveIndex(i); } }}
-              className={`flex items-start gap-[var(--c-card-gap,10px)] px-[var(--c-card-px,12px)] py-[var(--c-card-py,8px)] rounded-lg border transition-colors cursor-pointer select-none ${
-                active ? "row-selected border-primary/30" : "border-outline-variant/60 hover:bg-surface-container-low"
-              } ${overridden ? "opacity-50" : ""}`}
-            >
-              <span className={`font-metadata-mono text-[11px] shrink-0 mt-0.5 ${active ? "text-primary font-bold" : "text-on-surface-variant"}`}>{i + 1}</span>
-              <div className="min-w-0">
-                <p className={`font-body-ui text-[length:var(--c-card-title,12px)] font-bold ${active ? "text-primary" : "text-on-surface"}`}>
-                  {s.label}{s.parts > 1 ? ` (${s.part}/${s.parts})` : ""}
-                </p>
-                <p className="font-body-ui text-[length:var(--c-card-text,13px)] leading-snug text-on-surface mt-0.5 whitespace-pre-line">{s.text}</p>
-              </div>
-            </div>
-          );
-        })}
+        {live && (
+          <GroupedSlideList
+            slides={live.slides}
+            activeIndex={live.index}
+            onSelect={setLiveIndex}
+            dimmed={overridden}
+          />
+        )}
       </div>
 
       <OutputStrip

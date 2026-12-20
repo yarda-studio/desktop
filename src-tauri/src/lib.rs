@@ -4,6 +4,7 @@ mod db;
 mod markup;
 mod modules;
 mod ndi;
+mod omt;
 mod plan;
 mod remote;
 mod slides;
@@ -69,6 +70,10 @@ pub fn run() {
 
             // NDI output is off until the operator switches it on.
             app.manage(commands::NdiState::default());
+
+            // OMT audio receiver: optional LAN sound input for Live Listen & monitoring.
+            omt::set_runtime_dir(data_dir.join("omt"));
+            app.manage(commands::OmtState::default());
 
             // Phone remote: off unless the operator turned it on last time.
             let remote = remote::RemoteServer::load(&data_dir);
@@ -194,6 +199,7 @@ pub fn run() {
             commands::set_local_stt_binary_path,
             commands::clear_local_stt_cache,
             commands::transcribe_local_audio_pcm,
+            commands::prewarm_local_stt,
             commands::start_local_moonshine_stream,
             commands::push_local_moonshine_audio,
             commands::stop_local_moonshine_stream,
@@ -223,9 +229,15 @@ pub fn run() {
             commands::save_song,
             commands::delete_song,
             commands::parse_song_import,
+            commands::parse_pptx_song_bytes,
             commands::import_songs,
             commands::get_song_schedule,
             commands::set_song_schedule,
+            commands::songs_sync_get_cursor,
+            commands::songs_sync_pending,
+            commands::songs_sync_mark_clean,
+            commands::songs_sync_apply_remote,
+            commands::replace_org_songs,
             commands::add_note,
             commands::update_note,
             commands::delete_note,
@@ -258,6 +270,13 @@ pub fn run() {
             commands::ndi_status,
             commands::ndi_start,
             commands::ndi_stop,
+            commands::omt_status,
+            commands::omt_discover_sources,
+            commands::omt_install_runtime,
+            commands::omt_start_receive,
+            commands::omt_stop_receive,
+            commands::omt_set_channel_mode,
+            commands::omt_set_monitor_enabled,
             commands::export_backup_to_file,
             commands::import_backup_from_file,
             commands::list_slides,
@@ -306,6 +325,7 @@ pub fn run() {
         ) {
             commands::stop_local_engine_sidecar();
             let _ = commands::stop_moonshine_stream_inner(app_handle);
+            app_handle.state::<commands::OmtState>().stop();
             window_state::persist_on_exit(app_handle);
         }
     });

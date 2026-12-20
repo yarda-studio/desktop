@@ -84,3 +84,56 @@ test("returns exact matched phrase and character span in original transcript", (
   });
   assert.equal(rel.matchedText, "next verse");
 });
+
+test("handles 'book of <Book>' and short filler gaps before chapter or verse", () => {
+  const jude = parseSpokenScripture("Turn to the book of Jude, let's look at verse 24");
+  assert.deepEqual(jude.ref, { book: "Jude", chapter: 1, verse: 24, endVerse: undefined });
+
+  const judeRange = parseSpokenScripture("Turn to the book of Jude verses 24 to 25");
+  assert.deepEqual(judeRange.ref, { book: "Jude", chapter: 1, verse: 24, endVerse: 25 });
+
+  const romans = parseSpokenScripture("Open to Romans, let's look at chapter 8 verses 28 to 30");
+  assert.deepEqual(romans.ref, { book: "Romans", chapter: 8, verse: 28, endVerse: 30 });
+
+  const cueOnly = parseSpokenScripture("Turn to the book of Jude.");
+  assert.equal(cueOnly.ref, null);
+  assert.equal(cueOnly.mentionedBook, "Jude");
+});
+
+test("resolves 'vs', 'go back to verse 1', standalone chapter jumps, and history return cues", () => {
+  const rev8 = { book: "Revelation", chapter: 10, verse: 8 };
+  assert.deepEqual(parseSpokenScripture("let's go back to verse 1", rev8).ref, {
+    book: "Revelation",
+    chapter: 10,
+    verse: 1,
+    endVerse: undefined,
+  });
+  assert.deepEqual(parseSpokenScripture("now look at vs 8", rev8).ref, {
+    book: "Revelation",
+    chapter: 10,
+    verse: 8,
+    endVerse: undefined,
+  });
+  assert.deepEqual(parseSpokenScripture("let's look at chapter 11 verse 3", rev8).ref, {
+    book: "Revelation",
+    chapter: 11,
+    verse: 3,
+    endVerse: undefined,
+  });
+
+  const backToPrev = parseSpokenScripture(
+    "Let's go back to the previous verse",
+    { book: "John", chapter: 3, verse: 16 },
+    [{ book: "John", chapter: 3, verse: 16 }, rev8],
+  );
+  assert.deepEqual(backToPrev.ref, rev8);
+
+  // Person names after titles must not arm pendingBook
+  const sisEzekiel = parseSpokenScripture("And then, sister Ezekiel, we've discussed all this in details.");
+  assert.equal(sisEzekiel.ref, null);
+  assert.equal(sisEzekiel.mentionedBook, null);
+
+  const broMark = parseSpokenScripture("and here is brother Mark again at a location at the West.");
+  assert.equal(broMark.ref, null);
+  assert.equal(broMark.mentionedBook, null);
+});

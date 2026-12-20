@@ -1,13 +1,50 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useAccountStore } from "../../store/accountStore";
-import { useEntitlementStore } from "../../features/entitlements";
+import { redeemLicenseKey, useEntitlementStore } from "../../features/entitlements";
 import { OrgSwitcher, OrgSettingsPanel } from "../../features/orgs";
+import { useOrgStore } from "../../features/orgs/orgStore";
 import { SyncStatusPill, BackupsPanel } from "../../features/sync";
 import { SharedLibraryPanel } from "../../features/sharedLibrary";
 import ErrorBoundary from "../ErrorBoundary";
 import AccountDetails from "./AccountDetails";
-import PlanComparisonSection from "./PlanComparisonSection";
 import { planName } from "./planName";
+
+/** Shared license key redemption form used for Free accounts and optional key replacement on paid accounts. */
+function LicenseKeyForm({
+  value,
+  onChange,
+  onSubmit,
+  activating,
+  className = "",
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  onSubmit: (e: React.FormEvent) => void;
+  activating: boolean;
+  className?: string;
+}) {
+  return (
+    <form onSubmit={onSubmit} className={`flex flex-wrap items-center gap-2.5 ${className}`}>
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="XXXX - XXXX - XXXX - XXXX"
+        aria-label="License key"
+        autoCapitalize="characters"
+        spellCheck={false}
+        className="field flex-1 min-w-[220px] rounded-xl px-4 py-2.5 font-metadata-mono text-[13px] tracking-wider uppercase text-on-surface placeholder:text-on-surface-variant/60 outline-none"
+      />
+      <button
+        type="submit"
+        disabled={activating || !value.trim()}
+        className="btn-primary rounded-xl px-4 py-2.5 font-body-ui text-[13px] font-bold shrink-0 disabled:opacity-40"
+      >
+        {activating ? "Activating…" : "Activate license"}
+      </button>
+    </form>
+  );
+}
 
 /** One line on the Account page: a title and description on the left, the value or action on the right. */
 function Row({ title, description, children }: { title: string; description?: string; children?: ReactNode }) {
@@ -24,12 +61,18 @@ function Row({ title, description, children }: { title: string; description?: st
 
 function AccountPanelContent() {
   const { status, email, summary, refreshSummary, openModal } = useAccountStore();
-  const { entitlements, refresh: refreshEntitlements, openCheckout, openPortal } = useEntitlementStore();
+  const { entitlements, refresh: refreshEntitlements, openPricing, openPortal } = useEntitlementStore();
+  const currentOrgId = useOrgStore((s) => s.currentOrgId);
+  const setOrgSettingsOpen = useOrgStore((s) => s.setSettingsOpen);
   const signedIn = status === "signedIn";
 
-  const [upgrading, setUpgrading] = useState(false);
   const [openingPortal, setOpeningPortal] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [licenseInput, setLicenseInput] = useState("");
+  const [activatingLicense, setActivatingLicense] = useState(false);
+  const [licenseStatus, setLicenseStatus] = useState<{ kind: "success" | "error"; message: string } | null>(null);
+  const [showKeyEntry, setShowKeyEntry] = useState(false);
+  const [copiedKey, setCopiedKey] = useState(false);
 
   useEffect(() => {
     if (signedIn) {
@@ -57,15 +100,59 @@ function AccountPanelContent() {
     ? `${syncMbUsed} MB of ${entitlements.sync_storage_mb} MB used`
     : "Not included on Free plan";
 
-  async function handleUpgrade(targetPlan: "pro" | "team" = "pro") {
-    setUpgrading(true);
+  const ownerOrg = entitlements.orgs.find((o) => o.role === "owner") ?? null;
+  const activeLicense = entitlements.active_license;
+
+  async function handleCopyKey(code: string) {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedKey(true);
+      window.setTimeout(() => setCopiedKey(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  }
+
+  async function handleActivateLicense(e: React.FormEvent) {
+    e.preventDefault();
+    const code = licenseInput.trim();
+    if (!code) {
+      setLicenseStatus({ kind: "error", message: "Enter a license key first." });
+      return;
+    }
+    if (!signedIn) {
+      setLicenseStatus({ kind: "error", message: "Sign in first to activate your license key." });
+      openModal();
+      return;
+    }
+
+    setActivatingLicense(true);
+    setLicenseStatus(null);
     setActionError(null);
     try {
-      await openCheckout(targetPlan);
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Couldn't open checkout.");
+      const result = await redeemLicenseKey(code, ownerOrg?.id ?? null);
+      setLicenseInput("");
+      setShowKeyEntry(false);
+      await Promise.all([refreshEntitlements(), refreshSummary()]);
+      if (result.org_id) {
+        useOrgStore.getState().setCurrentOrgId(result.org_id);
+        await useOrgStore.getState().refreshOrg();
+      }
+      const activatedLabel =
+        result.license_type === "pro_free"
+          ? "Yarda Pro"
+          : `Yarda Team (${result.seats} ${result.seats === 1 ? "seat" : "seats"})`;
+      setLicenseStatus({
+        kind: "success",
+        message: `License activated — ${activatedLabel} is now active.`,
+      });
+    } catch (err) {
+      setLicenseStatus({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Couldn't activate license key.",
+      });
     } finally {
-      setUpgrading(false);
+      setActivatingLicense(false);
     }
   }
 
@@ -91,7 +178,7 @@ function AccountPanelContent() {
           </div>
         </>
       ) : (
-        <Row title="Account" description="Sign in to use Ask Scripture and Cloud Sync. New accounts are created automatically.">
+        <Row title="Account" description="Sign in to connect to your church or sync across devices. New accounts are created automatically.">
           <div className="flex items-center gap-2">
             <button onClick={openModal} className="ghost rounded-lg px-3 py-2 font-body-ui text-[13px] font-semibold text-on-surface">Sign up</button>
             <button onClick={openModal} className="btn-primary rounded-lg px-4 py-2 font-body-ui text-[13px] font-bold">Sign in</button>
@@ -100,31 +187,171 @@ function AccountPanelContent() {
       )}
 
       <Row title="Current plan" description={signedIn ? planSourceText : "Your active subscription plan"}>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <span className="font-body-ui text-[13px] font-semibold text-on-surface">
             {planName(activePlan)}
           </span>
-          {signedIn && (
-            isPaid ? (
-              <button
-                onClick={handleManageBilling}
-                disabled={openingPortal}
-                className="ctl rounded-lg px-3 py-1 font-body-ui text-[12px] font-medium"
-              >
-                {openingPortal ? "Opening…" : "Manage billing"}
-              </button>
-            ) : (
-              <button
-                onClick={() => handleUpgrade("pro")}
-                disabled={upgrading}
-                className="btn-primary rounded-lg px-3.5 py-1 font-body-ui text-[12px] font-bold"
-              >
-                {upgrading ? "Opening…" : "Upgrade"}
-              </button>
-            )
+          {isPaid && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 font-body-ui text-[11px] font-semibold">
+              Active
+            </span>
+          )}
+          {isPaid && signedIn ? (
+            <button
+              onClick={handleManageBilling}
+              disabled={openingPortal}
+              className="ctl rounded-lg px-3 py-1 font-body-ui text-[12px] font-medium"
+            >
+              {openingPortal ? "Opening…" : "Manage billing"}
+            </button>
+          ) : (
+            <button
+              onClick={openPricing}
+              className="btn-primary rounded-lg px-3.5 py-1 font-body-ui text-[12px] font-bold"
+            >
+              Upgrade
+            </button>
           )}
         </div>
       </Row>
+
+      <div className="px-8 py-5 space-y-3">
+        {isPaid && signedIn ? (
+          <>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="set-title">{activeLicense ? "License key" : "Active subscription"}</p>
+                <p className="set-desc">
+                  {activeLicense
+                    ? `Active on ${planName(activePlan)}${
+                        activeLicense.valid_until
+                          ? ` · Valid until ${new Date(activeLicense.valid_until).toLocaleDateString()}`
+                          : ""
+                      }`
+                    : `Your ${planName(activePlan)} plan is active (${planSourceText.toLowerCase()}).`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowKeyEntry((prev) => !prev);
+                  setLicenseStatus(null);
+                }}
+                className="ghost rounded-lg px-2.5 py-1 font-body-ui text-[12px] font-medium text-on-surface-variant hover:text-on-surface"
+              >
+                {showKeyEntry ? "Cancel" : activeLicense ? "Use another key" : "Redeem a key"}
+              </button>
+            </div>
+
+            {activeLicense ? (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-outline-variant bg-surface-container-low/60 px-4 py-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="inline-flex items-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 font-body-ui text-[11px] font-semibold shrink-0">
+                    Active
+                  </span>
+                  <code className="font-metadata-mono text-[13px] font-semibold tracking-wider text-on-surface truncate">
+                    {activeLicense.code}
+                  </code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopyKey(activeLicense.code)}
+                  className="ctl rounded-lg px-2.5 py-1 font-body-ui text-[12px] font-medium shrink-0 inline-flex items-center gap-1"
+                >
+                  <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                    {copiedKey ? "check" : "content_copy"}
+                  </span>
+                  {copiedKey ? "Copied" : "Copy"}
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-outline-variant bg-surface-container-low/60 px-4 py-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="inline-flex items-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 font-body-ui text-[11px] font-semibold shrink-0">
+                    Active
+                  </span>
+                  <span className="font-body-ui text-[13px] font-semibold text-on-surface">
+                    {planName(activePlan)}
+                  </span>
+                  <span className="font-body-ui text-[12px] text-on-surface-variant">
+                    · {planSourceText}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={openPricing}
+                  className="ctl rounded-lg px-2.5 py-1 font-body-ui text-[12px] font-medium shrink-0"
+                >
+                  View plans
+                </button>
+              </div>
+            )}
+
+            {showKeyEntry && (
+              <LicenseKeyForm
+                value={licenseInput}
+                onChange={(val) => {
+                  setLicenseInput(val);
+                  if (licenseStatus) setLicenseStatus(null);
+                }}
+                onSubmit={handleActivateLicense}
+                activating={activatingLicense}
+                className="pt-1"
+              />
+            )}
+
+            {licenseStatus && (
+              <p
+                role={licenseStatus.kind === "error" ? "alert" : "status"}
+                className={`font-body-ui text-[12px] font-medium ${
+                  licenseStatus.kind === "error" ? "text-error" : "text-emerald-500"
+                }`}
+              >
+                {licenseStatus.message}
+              </p>
+            )}
+          </>
+        ) : (
+          <>
+            <div>
+              <p className="set-title">License key</p>
+              <p className="set-desc">Enter license key to unlock all features</p>
+            </div>
+
+            <LicenseKeyForm
+              value={licenseInput}
+              onChange={(val) => {
+                setLicenseInput(val);
+                if (licenseStatus) setLicenseStatus(null);
+              }}
+              onSubmit={handleActivateLicense}
+              activating={activatingLicense}
+            />
+
+            {licenseStatus && (
+              <p
+                role={licenseStatus.kind === "error" ? "alert" : "status"}
+                className={`font-body-ui text-[12px] font-medium ${
+                  licenseStatus.kind === "error" ? "text-error" : "text-emerald-500"
+                }`}
+              >
+                {licenseStatus.message}
+              </p>
+            )}
+
+            <p className="font-body-ui text-[13px] text-on-surface-variant">
+              Don&apos;t have a license key?{" "}
+              <button
+                type="button"
+                onClick={openPricing}
+                className="text-primary underline underline-offset-2 font-medium hover:opacity-85 transition-opacity"
+              >
+                Get a license key
+              </button>
+            </p>
+          </>
+        )}
+      </div>
 
       <Row
         title="Ask Scripture usage"
@@ -151,8 +378,7 @@ function AccountPanelContent() {
           {signedIn && <SyncStatusPill />}
           {signedIn && entitlements.sync_storage_mb === 0 && (
             <button
-              onClick={() => handleUpgrade("pro")}
-              disabled={upgrading}
+              onClick={openPricing}
               className="ghost text-primary rounded-md px-2 py-0.5 font-body-ui text-[12px] font-semibold hover:underline"
             >
               Get Sync
@@ -169,7 +395,19 @@ function AccountPanelContent() {
 
       {signedIn && (
         <Row title="Teams & Organizations" description="Manage your worship teams, members, and shared library.">
-          <OrgSwitcher />
+          <div className="flex items-center gap-2">
+            <OrgSwitcher />
+            {entitlements.orgs.length > 0 && currentOrgId && (
+              <button
+                type="button"
+                onClick={() => setOrgSettingsOpen(true)}
+                className="ctl rounded-lg px-3 py-1 font-body-ui text-[12px] font-medium inline-flex items-center gap-1.5"
+              >
+                <span className="material-symbols-outlined !text-[15px]" aria-hidden="true">settings</span>
+                Team settings
+              </button>
+            )}
+          </div>
         </Row>
       )}
 
@@ -178,13 +416,6 @@ function AccountPanelContent() {
           {actionError}
         </div>
       )}
-
-      <PlanComparisonSection
-        signedIn={signedIn}
-        activePlan={activePlan}
-        onRequireSignIn={openModal}
-        onError={setActionError}
-      />
 
       <OrgSettingsPanel />
 

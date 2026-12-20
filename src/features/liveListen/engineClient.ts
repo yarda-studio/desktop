@@ -113,6 +113,8 @@ export async function fetchHostedEngineGrant(): Promise<EngineSessionGrant> {
       } catch {
         // Keep fallback message.
       }
+    } else if (/failed to send a request to the edge function/i.test(msg)) {
+      msg = "Hosted Sermon Engine isn't deployed on this Supabase project.";
     }
     throw new Error(msg);
   }

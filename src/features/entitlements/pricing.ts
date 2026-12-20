@@ -84,7 +84,7 @@ export const PRICING_TIERS: readonly PricingTier[] = [
     highlights: [
       "2,500 shared Ask Scripture searches / month across 10 seats",
       "Full Shared Library & team verse sharing",
-      "$4/seat (USD) · ₦5k/seat (NGN) volume savings",
+      "Volume savings per seat for multi-campus teams",
     ],
   },
 ];
@@ -97,18 +97,53 @@ export function formatTierPrice(
   const amount = tier.prices[currency][interval];
   if (amount <= 0) return "Free";
   const suffix = interval === "yearly" ? "/yr" : "/mo";
+  return `${formatMoney(amount, currency)}${suffix}`;
+}
+
+export function formatMoney(amount: number, currency: PricingCurrency): string {
   if (currency === "NGN") {
-    return `₦${amount.toLocaleString("en-NG")}${suffix}`;
+    return `₦${amount.toLocaleString("en-NG")}`;
   }
-  return `$${amount.toLocaleString("en-US")}${suffix}`;
+  return `$${amount.toLocaleString("en-US")}`;
+}
+
+export function annualSavingsAmount(
+  tier: PricingTier,
+  currency: PricingCurrency,
+): number {
+  const { monthly, yearly } = tier.prices[currency];
+  if (monthly <= 0 || yearly <= 0) return 0;
+  return Math.max(0, monthly * 12 - yearly);
+}
+
+export function maxAnnualSavingsPercent(): number {
+  let maxPct = 0;
+  for (const tier of PRICING_TIERS) {
+    for (const cur of ["USD", "NGN"] as const) {
+      const { monthly, yearly } = tier.prices[cur];
+      if (monthly > 0 && yearly > 0 && yearly < monthly * 12) {
+        const pct = Math.round(((monthly * 12 - yearly) / (monthly * 12)) * 100);
+        if (pct > maxPct) maxPct = pct;
+      }
+    }
+  }
+  return maxPct;
 }
 
 export function detectDefaultCurrency(): PricingCurrency {
   try {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (tz === "Africa/Lagos") return "NGN";
+    const opts = Intl.DateTimeFormat().resolvedOptions();
+    if (opts.timeZone === "Africa/Lagos") return "NGN";
+    if (typeof opts.locale === "string" && /-ng\b/i.test(opts.locale)) return "NGN";
   } catch {
     // Ignore when Intl is restricted
+  }
+  try {
+    if (typeof navigator !== "undefined" && Array.isArray(navigator.languages)) {
+      if (navigator.languages.some((lang) => /-ng\b/i.test(lang))) return "NGN";
+    }
+  } catch {
+    // Ignore when navigator is restricted
   }
   return "USD";
 }

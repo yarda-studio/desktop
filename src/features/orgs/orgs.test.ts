@@ -13,6 +13,7 @@ describe("Organizations feature unit tests", () => {
     assert.equal(formatOrgError(new Error("version_conflict")), ERROR_MESSAGES.version_conflict);
     assert.equal(formatOrgError(new Error("sync_not_included")), ERROR_MESSAGES.sync_not_included);
     assert.equal(formatOrgError(new Error("cannot_remove_owner")), ERROR_MESSAGES.cannot_remove_owner);
+    assert.equal(formatOrgError(new Error("active_subscription")), ERROR_MESSAGES.active_subscription);
     assert.equal(formatOrgError(new Error("some unmapped custom message")), "some unmapped custom message");
   });
 

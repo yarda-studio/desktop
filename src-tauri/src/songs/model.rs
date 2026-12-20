@@ -28,6 +28,18 @@ pub struct Song {
     pub favourite: bool,
     pub sections: Vec<SongSection>,
     pub updated_at: i64,
+    /// Personal cloud sync identity (`None` until assigned or for team songs).
+    pub sync_uuid: Option<String>,
+    /// Owning organization id when cached from Team Shared Library (`None` for personal songs).
+    pub org_id: Option<String>,
+    /// Remote `org_resources.id` when cached from Team Shared Library.
+    pub remote_id: Option<String>,
+    /// Remote `org_resources.version` for optimistic concurrency.
+    pub remote_version: i64,
+    /// Global catalog hymn id if copied from `yarda-studio/hymns`.
+    pub source_hymn_id: Option<String>,
+    /// Global catalog hymn hash if copied from `yarda-studio/hymns`.
+    pub source_hymn_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -40,6 +52,33 @@ pub struct SongSummary {
     pub tags: Vec<String>,
     pub favourite: bool,
     pub updated_at: i64,
+    pub org_id: Option<String>,
+    pub remote_id: Option<String>,
+    pub remote_version: i64,
+    pub source_hymn_id: Option<String>,
+    pub source_hymn_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct RemoteTeamSong {
+    pub remote_id: String,
+    pub title: String,
+    pub version: i64,
+    pub data: serde_json::Value,
+    pub updated_at: i64,
+}
+
+impl Default for RemoteTeamSong {
+    fn default() -> Self {
+        Self {
+            remote_id: String::new(),
+            title: String::new(),
+            version: 1,
+            data: serde_json::Value::Null,
+            updated_at: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

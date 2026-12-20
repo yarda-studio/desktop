@@ -1,6 +1,11 @@
 import type { CSSProperties } from "react";
 import ThemeBackdrop from "../../components/ThemeBackdrop";
 import type { SlideDocPayload } from "../../lib/presentation";
+import {
+  contrastingTextColor,
+  isLightBackground,
+  resolveThemeBackgroundHex,
+} from "../../lib/themeDraft";
 import type { PresentationTheme } from "../../lib/tauri";
 import FitText from "./FitText";
 import SlidePicture from "./SlidePicture";
@@ -42,6 +47,13 @@ export default function SlideStage({ slide, theme, stage }: {
   const scale = stage.h / 1080;
   const themed = slide.background === "theme";
   const font = FONT_FAMILY_CSS[theme?.font_family ?? "system"] ?? FONT_FAMILY_CSS.system;
+  const effectiveBgHex =
+    slide.background === "black"
+      ? "#000000"
+      : /^#[0-9a-f]{6}$/i.test(slide.background)
+        ? slide.background
+        : resolveThemeBackgroundHex(theme);
+  const lightBg = isLightBackground(effectiveBgHex);
 
   return (
     <div className="output-backdrop h-full w-full relative isolate overflow-hidden select-none" style={backdropStyle(slide.background, theme)}>
@@ -73,11 +85,11 @@ export default function SlideStage({ slide, theme, stage }: {
                 width: "100%",
                 lineHeight: 1.25,
                 textAlign: e.align,
-                color: e.color,
+                color: contrastingTextColor(effectiveBgHex, e.color, 2.5),
                 fontFamily: font,
                 fontWeight: e.bold ? 700 : 400,
                 fontVariantNumeric: "tabular-nums",
-                textShadow: themed && theme?.text_shadow ? "0 2px 12px rgba(0,0,0,.75)" : undefined,
+                textShadow: themed && theme?.text_shadow && !lightBg ? "0 2px 12px rgba(0,0,0,.75)" : undefined,
               }}
             />
           </div>

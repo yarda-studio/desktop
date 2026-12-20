@@ -3,6 +3,7 @@ import { getSupabase } from "../../lib/supabase.ts";
 import { useEntitlementStore } from "../entitlements/entitlementStore.ts";
 import {
   createOrganization,
+  deleteOrganization,
   updateOrganization,
   createOrgInvite,
   revokeOrgInvite,
@@ -46,7 +47,8 @@ interface OrgState {
   refreshOrg: () => Promise<void>;
 
   createOrg: (name: string) => Promise<string>;
-  updateOrg: (name?: string, quotaMode?: "per_seat" | "pooled") => Promise<void>;
+  deleteOrg: (orgId?: string) => Promise<void>;
+  updateOrg: (name?: string, quotaMode?: "per_seat" | "pooled", autoShareSongs?: boolean) => Promise<void>;
   inviteMember: (options: { email?: string; role?: "admin" | "member" | "viewer"; maxUses?: number; expiresHours?: number }) => Promise<string>;
   revokeInvite: (inviteId: string) => Promise<void>;
   joinOrg: (token: string) => Promise<string>;
@@ -128,14 +130,44 @@ export const useOrgStore = create<OrgState>()((set, get) => ({
     }
   },
 
-  updateOrg: async (name, quotaMode) => {
+  updateOrg: async (name, quotaMode, autoShareSongs) => {
     const orgId = get().currentOrgId;
     if (!orgId) return;
     set({ loading: true, error: null });
     try {
-      await updateOrganization(orgId, name, quotaMode);
+      await updateOrganization(orgId, name, quotaMode, autoShareSongs);
       await get().refreshOrg();
       await useEntitlementStore.getState().refresh();
+    } catch (e) {
+      const errMsg = formatOrgError(e);
+      set({ loading: false, error: errMsg });
+      throw new Error(errMsg);
+    }
+  },
+
+  deleteOrg: async (targetOrgId) => {
+    const orgId = targetOrgId ?? get().currentOrgId;
+    if (!orgId) return;
+    set({ loading: true, error: null });
+    try {
+      await deleteOrganization(orgId);
+      await useEntitlementStore.getState().refresh();
+      const remaining = useEntitlementStore.getState().orgs;
+      const nextId = remaining[0]?.id ?? null;
+      set({
+        settingsOpen: false,
+        inviteOpen: false,
+        currentOrgId: nextId,
+        activeOrg: null,
+        members: [],
+        invites: [],
+        auditLogs: [],
+        billing: null,
+        loading: false,
+      });
+      if (nextId) {
+        await get().refreshOrg();
+      }
     } catch (e) {
       const errMsg = formatOrgError(e);
       set({ loading: false, error: errMsg });

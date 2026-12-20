@@ -7,6 +7,7 @@ export {
   attachDetectionsToEntries,
   type LiveListenHandlers,
   type LiveListenState,
+  type DetectionMode,
   type TranscriptEntry,
   type TranscriptHighlight,
 } from "./liveListenStore.ts";

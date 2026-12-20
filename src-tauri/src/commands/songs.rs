@@ -1,12 +1,16 @@
-use crate::songs::{foreign, import, ImportSummary, Song, SongStore, SongSummary};
-use crate::types::AppError;
+use crate::songs::{foreign, import, ImportSummary, RemoteTeamSong, Song, SongStore, SongSummary};
+use crate::types::{AppError, CleanRecordKey, DirtySyncRecord, RemoteSyncRecord};
 use tauri::State;
 
 type Result<T> = std::result::Result<T, AppError>;
 
 #[tauri::command]
-pub fn list_songs(query: Option<String>, store: State<SongStore>) -> Result<Vec<SongSummary>> {
-    store.db()?.list(query.as_deref())
+pub fn list_songs(
+    query: Option<String>,
+    org_id: Option<String>,
+    store: State<SongStore>,
+) -> Result<Vec<SongSummary>> {
+    store.db()?.list_with_org(query.as_deref(), org_id.as_deref())
 }
 
 #[tauri::command]
@@ -28,6 +32,16 @@ pub fn delete_song(id: i64, store: State<SongStore>) -> Result<()> {
 #[tauri::command]
 pub fn parse_song_import(file_name: String, content: String) -> Result<Vec<Song>> {
     import::parse_song_file(&file_name, &content)
+}
+
+/// Parse a PowerPoint (`.pptx`) file's bytes into a song without saving.
+#[tauri::command]
+pub fn parse_pptx_song_bytes(file_name: String, bytes: Vec<u8>) -> Result<Vec<Song>> {
+    let stem = std::path::Path::new(&file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&file_name);
+    foreign::pptx::parse_pptx_bytes(stem, &bytes)
 }
 
 /// Read songs from files and folders picked in the Import dialog (OpenSong,
@@ -53,4 +67,36 @@ pub fn get_song_schedule(store: State<SongStore>) -> Result<Vec<SongSummary>> {
 #[tauri::command]
 pub fn set_song_schedule(ids: Vec<i64>, store: State<SongStore>) -> Result<()> {
     store.db()?.set_schedule(&ids)
+}
+
+#[tauri::command]
+pub fn songs_sync_get_cursor(store: State<SongStore>) -> Result<i64> {
+    store.db()?.sync_get_cursor()
+}
+
+#[tauri::command]
+pub fn songs_sync_pending(limit: usize, store: State<SongStore>) -> Result<Vec<DirtySyncRecord>> {
+    store.db()?.sync_pending(limit)
+}
+
+#[tauri::command]
+pub fn songs_sync_mark_clean(items: Vec<CleanRecordKey>, store: State<SongStore>) -> Result<()> {
+    store.db()?.sync_mark_clean(&items)
+}
+
+#[tauri::command]
+pub fn songs_sync_apply_remote(
+    records: Vec<RemoteSyncRecord>,
+    store: State<SongStore>,
+) -> Result<bool> {
+    store.db()?.sync_apply_remote(&records)
+}
+
+#[tauri::command]
+pub fn replace_org_songs(
+    org_id: String,
+    items: Vec<RemoteTeamSong>,
+    store: State<SongStore>,
+) -> Result<bool> {
+    store.db()?.replace_org_songs(&org_id, &items)
 }

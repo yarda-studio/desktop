@@ -14,8 +14,11 @@ interface EntitlementState {
   entitlements: Entitlements;
   loading: boolean;
   error: string | null;
+  pricingOpen: boolean;
 
   // Actions
+  openPricing: () => void;
+  closePricing: () => void;
   refresh: () => Promise<void>;
   has: (feature: string) => boolean;
   openCheckout: (
@@ -38,9 +41,13 @@ export const useEntitlementStore = create<EntitlementState>()((set, get) => ({
   entitlements: FREE_ENTITLEMENTS,
   loading: false,
   error: null,
+  pricingOpen: false,
   plan: "free",
   source: "personal",
   orgs: [],
+
+  openPricing: () => set({ pricingOpen: true }),
+  closePricing: () => set({ pricingOpen: false }),
 
   has: (feature: string) => {
     return Boolean(get().entitlements.features?.[feature]);

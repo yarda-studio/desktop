@@ -1,0 +1,143 @@
+import { test, describe } from "node:test";
+import * as assert from "node:assert/strict";
+import {
+  globalHymnToSong,
+  searchGlobalHymns,
+  syncCatalogWithTransport,
+  type CachedCatalog,
+  type CatalogTransport,
+  type GlobalHymn,
+} from "./globalHymnsLogic.ts";
+
+const sampleHymn = (overrides: Partial<GlobalHymn> = {}): GlobalHymn => ({
+  id: "amazing-grace",
+  hash: "abc123",
+  title: "Amazing Grace",
+  first_line: "Amazing grace! how sweet the sound",
+  authors: [{ name: "John Newton", role: "words", born: 1725, died: 1807 }],
+  copyright: "Public domain",
+  sections: [
+    { key: "v1", label: "Verse 1", lines: ["Amazing grace! how sweet the sound", "That saved a wretch like me!"] },
+  ],
+  arrangement: ["v1"],
+  tags: ["grace"],
+  ...overrides,
+});
+
+describe("globalHymns", () => {
+  test("syncCatalogWithTransport skips download when manifest version matches", async () => {
+    let catalogCalls = 0;
+    const transport: CatalogTransport = {
+      fetchManifest: async () => ({ format: 1, version: "v1", generated_at: "2026-12-16T00:00:00Z", count: 1 }),
+      fetchCatalog: async () => {
+        catalogCalls++;
+        return { format: 1, version: "v1", generated_at: "2026-12-16T00:00:00Z", hymns: [] };
+      },
+    };
+    const cached: CachedCatalog = {
+      version: "v1",
+      generated_at: "2026-12-15T00:00:00Z",
+      checked_at: 1000,
+      hymns: [sampleHymn()],
+    };
+
+    // Within 24h without force -> skipped
+    const skipped = await syncCatalogWithTransport(transport, cached, { now: 2000 });
+    assert.equal(skipped.status, "skipped");
+    assert.equal(catalogCalls, 0);
+
+    // Forced check with matching version -> unchanged, updates checked_at
+    const unchanged = await syncCatalogWithTransport(transport, cached, { force: true, now: 3000 });
+    assert.equal(unchanged.status, "unchanged");
+    assert.equal(unchanged.cache.checked_at, 3000);
+    assert.equal(catalogCalls, 0);
+  });
+
+  test("syncCatalogWithTransport downloads catalog when version changes", async () => {
+    const hymn = sampleHymn();
+    const transport: CatalogTransport = {
+      fetchManifest: async () => ({ format: 1, version: "v2", generated_at: "2026-12-16T01:00:00Z", count: 1 }),
+      fetchCatalog: async () => ({ format: 1, version: "v2", generated_at: "2026-12-16T01:00:00Z", hymns: [hymn] }),
+    };
+
+    const res = await syncCatalogWithTransport(transport, null, { now: 5000 });
+    assert.equal(res.status, "updated");
+    assert.equal(res.cache.version, "v2");
+    assert.equal(res.cache.hymns.length, 1);
+  });
+
+  test("globalHymnToSong handles optional provenance cleanly", () => {
+    const minimal = sampleHymn({ authors: [], first_published: undefined, text_source: undefined });
+    const song = globalHymnToSong(minimal, "Sunday");
+    assert.equal(song.title, "Amazing Grace");
+    assert.equal(song.author, "");
+    assert.equal(song.notes, "");
+    assert.equal(song.source_hymn_id, "amazing-grace");
+    assert.equal(song.source_hymn_hash, "abc123");
+
+    const partialPub = sampleHymn({ first_published: { year: 1779 }, text_source: { title: "Olney Hymns" } });
+    const song2 = globalHymnToSong(partialPub, "Sunday");
+    assert.ok(song2.notes.includes("First published: (1779)"));
+    assert.ok(song2.notes.includes("Text source: Olney Hymns"));
+  });
+
+  test("syncCatalogWithTransport never skips when cached catalog is empty", async () => {
+    let catalogCalls = 0;
+    const hymn = sampleHymn();
+    const transport: CatalogTransport = {
+      fetchManifest: async () => ({ format: 1, version: "v1", generated_at: "2026-12-16T00:00:00Z", count: 1 }),
+      fetchCatalog: async () => {
+        catalogCalls++;
+        return { format: 1, version: "v1", generated_at: "2026-12-16T00:00:00Z", hymns: [hymn] };
+      },
+    };
+    const emptyCached: CachedCatalog = {
+      version: "v1",
+      generated_at: "2026-12-15T00:00:00Z",
+      checked_at: 1000,
+      hymns: [],
+    };
+
+    const res = await syncCatalogWithTransport(transport, emptyCached, { now: 2000 });
+    assert.equal(res.status, "updated");
+    assert.equal(res.cache.hymns.length, 1);
+    assert.equal(catalogCalls, 1);
+  });
+
+  test("searchGlobalHymns matches across title, author, and lyrics with fuzzy tolerance and title ranking", () => {
+    const hymns = [
+      sampleHymn({
+        id: "disgrace-in-verse",
+        title: "A Song of Praise",
+        first_line: "Praise the Lord forever",
+        authors: [],
+        sections: [{ key: "v1", label: "Verse 1", lines: ["God's grace has saved us all today"] }],
+      }),
+      sampleHymn(),
+      sampleHymn({
+        id: "holy",
+        title: "Holy, Holy, Holy",
+        first_line: "Holy, holy, holy! Lord God Almighty!",
+        authors: [],
+        tags: ["worship"],
+        sections: [{ key: "v1", label: "Verse 1", lines: ["Holy, holy, holy! Lord God Almighty!"] }],
+      }),
+    ];
+    assert.equal(searchGlobalHymns(hymns, "newton").length, 1);
+    assert.equal(searchGlobalHymns(hymns, "wretch").length, 1);
+    assert.equal(searchGlobalHymns(hymns, "holy").length, 1);
+
+    // Fuzzy typos in title and lyrics
+    assert.equal(searchGlobalHymns(hymns, "amzing grace")[0]?.id, "amazing-grace");
+    assert.equal(searchGlobalHymns(hymns, "saved a wrech")[0]?.id, "amazing-grace");
+    assert.equal(searchGlobalHymns(hymns, "lord almigty")[0]?.id, "holy");
+
+    // Apostrophe & punctuation normalization ("God's" -> "gods")
+    assert.equal(searchGlobalHymns(hymns, "gods grace")[0]?.id, "disgrace-in-verse");
+
+    // Title match outranks lyric-only match
+    const graceHits = searchGlobalHymns(hymns, "grace");
+    assert.equal(graceHits.length, 2);
+    assert.equal(graceHits[0].id, "amazing-grace");
+  });
+});

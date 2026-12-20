@@ -71,19 +71,95 @@ export function boxesOverlap(theme: PresentationThemeInput) {
     && theme.verse_box_y + theme.verse_box_height > theme.reference_box_y;
 }
 
+function parseHexRgb(hex: string): [number, number, number] | null {
+  const match = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(hex.trim());
+  if (!match) return null;
+  const raw = match[1].length === 3 ? match[1].split("").map((part) => part + part).join("") : match[1];
+  return [
+    parseInt(raw.slice(0, 2), 16),
+    parseInt(raw.slice(2, 4), 16),
+    parseInt(raw.slice(4, 6), 16),
+  ];
+}
+
+export function relativeLuminance(hex: string): number | null {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return null;
+  const channels = rgb
+    .map((v) => v / 255)
+    .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
 export function contrastRatio(a: string, b: string) {
-  const luminance = (hex: string) => {
-    const match = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(hex.trim());
-    if (!match) return null;
-    const raw = match[1].length === 3 ? match[1].split("").map((part) => part + part).join("") : match[1];
-    const channels = [0, 2, 4]
-      .map((index) => parseInt(raw.slice(index, index + 2), 16) / 255)
-      .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
-    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-  };
-  const first = luminance(a);
-  const second = luminance(b);
+  const first = relativeLuminance(a);
+  const second = relativeLuminance(b);
   return first === null || second === null ? null : (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+
+/** True when a hex background colour is light enough that black text reads best. */
+export function isLightBackground(bgHex: string): boolean {
+  const lum = relativeLuminance(bgHex);
+  return lum !== null && lum > 0.179;
+}
+
+/**
+ * Derive a representative hex colour for a presentation theme's backdrop,
+ * factoring in gradient stops and image/video dim overlay toward black.
+ */
+export function resolveThemeBackgroundHex(theme: {
+  background_color?: string | null;
+  background_gradient?: string | null;
+  background_image?: string | null;
+  background_video?: string | null;
+  background_image_dim?: number | null;
+} | null | undefined): string {
+  let base = theme?.background_color?.trim() || "#000000";
+  const grad = theme?.background_gradient?.trim();
+  if (grad) {
+    const stops = grad.match(/#(?:[\da-f]{6}|[\da-f]{3})\b/gi) ?? [];
+    const rgbs = stops.map(parseHexRgb).filter((c): c is [number, number, number] => c !== null);
+    if (rgbs.length > 0) {
+      const avg = rgbs.reduce<[number, number, number]>(
+        (acc, [r, g, b]) => [acc[0] + r / rgbs.length, acc[1] + g / rgbs.length, acc[2] + b / rgbs.length],
+        [0, 0, 0],
+      );
+      base = `#${avg.map((c) => Math.round(c).toString(16).padStart(2, "0")).join("")}`;
+    }
+  }
+  const hasMedia = Boolean(theme?.background_image || theme?.background_video);
+  const dim = Math.min(1, Math.max(0, theme?.background_image_dim ?? 0));
+  if (hasMedia && dim > 0) {
+    const rgb = parseHexRgb(base);
+    if (rgb) {
+      const darkened = rgb.map((c) => Math.round(c * (1 - dim)).toString(16).padStart(2, "0")).join("");
+      return `#${darkened}`;
+    }
+  }
+  return parseHexRgb(base) ? base : "#000000";
+}
+
+/**
+ * Pick a readable text colour for `bgHex`: preserves `preferred` if it meets
+ * `minRatio` contrast, otherwise returns `#000000` on light or `#ffffff` on dark.
+ */
+export function contrastingTextColor(
+  bgHex: string,
+  preferred?: string | null,
+  minRatio = 3,
+): string {
+  const auto = isLightBackground(bgHex) ? "#000000" : "#ffffff";
+  if (preferred) {
+    const ratio = contrastRatio(preferred, bgHex);
+    if (ratio !== null && ratio >= minRatio) {
+      return preferred;
+    }
+  }
+  return auto;
+}
+
+export function contrastingMutedColor(bgHex: string): string {
+  return isLightBackground(bgHex) ? "rgba(0,0,0,0.65)" : "rgba(255,255,255,0.65)";
 }
 
 /** Readability warnings shown under the inspector — pure, so it's testable. */

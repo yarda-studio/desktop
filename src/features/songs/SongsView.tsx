@@ -13,6 +13,7 @@ import SongEditorDialog from "./SongEditorDialog";
 import SongList from "./SongList";
 import { useSongsLive } from "./liveStore";
 import { useSongsStore } from "./songsStore";
+import { useGlobalHymnsStore } from "./globalHymns";
 import { useSongOutput } from "./useSongOutput";
 
 /**
@@ -49,7 +50,10 @@ export default function SongsView() {
 
   useSongOutput();
 
-  useEffect(() => { void useSongsLive.getState().load(); }, []);
+  useEffect(() => {
+    void useSongsLive.getState().load();
+    void useGlobalHymnsStore.getState().syncCatalog();
+  }, []);
   // The library changed (edit, delete, import): refresh scheduled titles and the preview.
   useEffect(() => { void useSongsLive.getState().syncWithLibrary(); }, [songs]);
 

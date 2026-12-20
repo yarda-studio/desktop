@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export function Field({ label, value, onChange, className = "", multiline }: {
   label: string; value: string; onChange: (v: string) => void; className?: string; multiline?: boolean;
@@ -18,6 +18,14 @@ export function Field({ label, value, onChange, className = "", multiline }: {
 export function TagsField({ tags, onChange }: { tags: string[]; onChange: (t: string[]) => void }) {
   // Edited as raw text so typing a comma doesn't get eaten mid-word.
   const [raw, setRaw] = useState(tags.join(", "));
+  const joined = tags.join(", ");
+  useEffect(() => {
+    const parsedRaw = raw.split(",").map((t) => t.trim()).filter(Boolean).join(", ");
+    if (parsedRaw !== joined) {
+      setRaw(joined);
+    }
+  }, [joined]); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
     <Field
       label="Collections (comma separated)"

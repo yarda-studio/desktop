@@ -1,5 +1,11 @@
 import type { SongSlidePayload } from "../../lib/presentation";
 import ThemeBackdrop from "../../components/ThemeBackdrop";
+import {
+  contrastingMutedColor,
+  contrastingTextColor,
+  isLightBackground,
+  resolveThemeBackgroundHex,
+} from "../../lib/themeDraft";
 import type { PresentationTheme } from "../../lib/tauri";
 
 const FONT_FAMILY_CSS: Record<string, string> = {
@@ -31,6 +37,10 @@ export default function SongSlideStage({ slide, theme, stage }: {
 
   const image = theme?.background_image;
   const dim = theme?.background_image_dim ?? 0;
+  const effectiveBgHex = resolveThemeBackgroundHex(theme);
+  const textColor = contrastingTextColor(effectiveBgHex, theme?.text_color ?? "#ffffff");
+  const mutedColor = contrastingMutedColor(effectiveBgHex);
+  const lightBg = isLightBackground(effectiveBgHex);
   const backdrop: React.CSSProperties = image
     ? {
         backgroundColor: theme?.background_color || "#000000",
@@ -50,10 +60,10 @@ export default function SongSlideStage({ slide, theme, stage }: {
             fontSize,
             lineHeight: 1.3,
             textAlign: (theme?.text_align as React.CSSProperties["textAlign"]) ?? "center",
-            color: theme?.text_color ?? "#ffffff",
+            color: textColor,
             fontFamily: FONT_FAMILY_CSS[theme?.font_family ?? "system"] ?? FONT_FAMILY_CSS.system,
             fontWeight: theme?.text_font_weight ?? 700,
-            textShadow: theme?.text_shadow ? "0 2px 12px rgba(0,0,0,.75)" : undefined,
+            textShadow: theme?.text_shadow && !lightBg ? "0 2px 12px rgba(0,0,0,.75)" : undefined,
           }}
         >
           {slide.text}
@@ -62,7 +72,7 @@ export default function SongSlideStage({ slide, theme, stage }: {
       {slide.copyright && (
         <p
           className="absolute bottom-0 inset-x-0 m-0 truncate text-center"
-          style={{ fontSize: Math.max(10, stage.h * 0.022), padding: `${stage.h * 0.012}px ${stage.w * 0.03}px`, color: "rgba(255,255,255,0.65)" }}
+          style={{ fontSize: Math.max(10, stage.h * 0.022), padding: `${stage.h * 0.012}px ${stage.w * 0.03}px`, color: mutedColor }}
         >
           {slide.copyright}
         </p>
