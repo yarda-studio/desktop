@@ -68,7 +68,10 @@ pub fn discover_sources() -> Result<Vec<String>> {
         if p.is_null() {
             continue;
         }
-        let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().trim().to_string();
+        let s = unsafe { CStr::from_ptr(p) }
+            .to_string_lossy()
+            .trim()
+            .to_string();
         if !s.is_empty() && !sources.contains(&s) {
             sources.push(s);
         }
@@ -155,9 +158,7 @@ impl OmtAudioReceiver {
                     let mut batch_channels: u32 = 0;
                     let mut frames_count: u64 = 0;
 
-                    let flush_batch = |batch: &mut Vec<f32>,
-                                       sample_rate: u32,
-                                       channels: u32| {
+                    let flush_batch = |batch: &mut Vec<f32>, sample_rate: u32, channels: u32| {
                         if batch.is_empty() || sample_rate == 0 {
                             batch.clear();
                             return;
@@ -170,7 +171,8 @@ impl OmtAudioReceiver {
                         for s in &pcm16 {
                             pcm_bytes.extend_from_slice(&s.to_le_bytes());
                         }
-                        let pcm16_b64 = base64::engine::general_purpose::STANDARD.encode(&pcm_bytes);
+                        let pcm16_b64 =
+                            base64::engine::general_purpose::STANDARD.encode(&pcm_bytes);
 
                         let monitor_f32_b64 = if monitor_enabled.load(Ordering::Relaxed) {
                             let mut f32_bytes = Vec::with_capacity(batch.len() * 4);
@@ -205,7 +207,8 @@ impl OmtAudioReceiver {
                             continue;
                         }
                         let frame = unsafe { &*frame_ptr };
-                        if frame.frame_type != OMT_FRAME_TYPE_AUDIO || frame.codec != OMT_CODEC_FPA1 {
+                        if frame.frame_type != OMT_FRAME_TYPE_AUDIO || frame.codec != OMT_CODEC_FPA1
+                        {
                             continue;
                         }
                         if frame.sample_rate <= 0
@@ -246,7 +249,7 @@ impl OmtAudioReceiver {
                         batch.extend_from_slice(&mono);
 
                         frames_count += 1;
-                        if frames_count == 1 || frames_count % 25 == 0 {
+                        if frames_count == 1 || frames_count.is_multiple_of(25) {
                             let mut st = status.lock().unwrap_or_else(|p| p.into_inner());
                             st.sample_rate = sr;
                             st.channels = ch as u32;

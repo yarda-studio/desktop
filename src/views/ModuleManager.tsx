@@ -47,8 +47,9 @@ function Badge({ children, tone }: { children: React.ReactNode; tone?: "gold" | 
   return <span className={`inline-flex items-center font-metadata-mono text-[11px] px-1.5 py-0.5 rounded border ${cls}`}>{children}</span>;
 }
 
-export default function ModuleManager() {
-  const { setHasModules, setPrimaryModule, setStrongsSource, setSelectedStrongs, setView } = useAppStore();
+export default function ModuleManager({ onClose }: { onClose?: () => void } = {}) {
+  const { setHasModules, primaryModule, setPrimaryModule, setStrongsSource, setSelectedStrongs, setView, workspace } = useAppStore();
+  const presenting = workspace === "presentation";
   const [available, setAvailable] = useState<ModuleInfo[]>([]);
   const [installed, setInstalled] = useState<ModuleInfo[]>([]);
   const [tab, setTab] = useState<"available" | "installed">("available");
@@ -73,7 +74,12 @@ export default function ModuleManager() {
       const lang = getLexiconLanguage(match);
       setSelectedStrongs(lang === "H" ? "H7225" : "G2048");
     }
-    setView("reading");
+    if (presenting) {
+      if (onClose) onClose();
+      else setView("live");
+    } else {
+      setView("reading");
+    }
   }
 
   useEffect(() => {
@@ -209,7 +215,7 @@ export default function ModuleManager() {
 
   return (
     <div className="flex flex-1 overflow-hidden">
-      <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-background">
+      <main className={`flex-1 min-w-0 flex flex-col overflow-hidden ${onClose ? "bg-transparent" : "bg-background"}`}>
         {/* Hero header */}
         <header className="shrink-0 px-4 lg:px-8 pt-6 pb-4">
           <div className="max-w-6xl mx-auto flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
@@ -223,6 +229,17 @@ export default function ModuleManager() {
               <Stat icon="check_circle" tone="ok" value={installedCount} label="installed" />
               <Stat icon="cloud_download" value={availableAll.filter((m) => !m.installed).length} label="available" />
               {activeDownloads > 0 && <Stat icon="sync" tone="busy" value={activeDownloads} label="in progress" />}
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="ctl ml-1 rounded-lg p-1.5 text-on-surface-variant hover:text-on-surface"
+                  aria-label="Close Module Library"
+                  title="Close (Esc)"
+                >
+                  <span className="material-symbols-outlined text-[20px] leading-none block">close</span>
+                </button>
+              )}
             </div>
           </div>
         </header>
@@ -413,15 +430,31 @@ export default function ModuleManager() {
                             </button>
                           </div>
                         ) : isDone && m.category === "Bible" ? (
-                          <button
-                            type="button"
-                            onClick={() => { setPrimaryModule(m.id); setView("reading"); }}
-                            className="ctl px-3 py-1.5 rounded-md font-body-ui text-[13px] font-medium text-primary hover:bg-primary/10 transition-colors inline-flex items-center gap-1.5"
-                            title={`Open ${m.name} in reader`}
-                          >
-                            <span className="material-symbols-outlined text-[16px]">menu_book</span>
-                            Read
-                          </button>
+                          presenting ? (
+                            <button
+                              type="button"
+                              onClick={() => { setPrimaryModule(m.id); onClose ? onClose() : setView("live"); }}
+                              className={`ctl px-3 py-1.5 rounded-md font-body-ui text-[13px] font-medium transition-colors inline-flex items-center gap-1.5 ${
+                                primaryModule === m.id ? "ctl-active text-primary" : "text-primary hover:bg-primary/10"
+                              }`}
+                              title={`Use ${m.name} in Live Show`}
+                            >
+                              <span className="material-symbols-outlined text-[16px]">
+                                {primaryModule === m.id ? "check_circle" : "live_tv"}
+                              </span>
+                              {primaryModule === m.id ? "Active" : "Use"}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => { setPrimaryModule(m.id); setView("reading"); }}
+                              className="ctl px-3 py-1.5 rounded-md font-body-ui text-[13px] font-medium text-primary hover:bg-primary/10 transition-colors inline-flex items-center gap-1.5"
+                              title={`Open ${m.name} in reader`}
+                            >
+                              <span className="material-symbols-outlined text-[16px]">menu_book</span>
+                              Read
+                            </button>
+                          )
                         ) : (
                         <button
                           disabled={isDone || isInstalling}

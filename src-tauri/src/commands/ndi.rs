@@ -27,7 +27,7 @@ pub struct NdiStatus {
 
 /// A source name people can see on the network: trimmed, no control
 /// characters, not too long, and never empty.
-fn clean_name(name: Option<&str>) -> String {
+pub(crate) fn clean_name(name: Option<&str>) -> String {
     let cleaned: String = name
         .unwrap_or("")
         .chars()
@@ -76,6 +76,20 @@ pub async fn ndi_status(state: State<'_, NdiState>) -> Result<NdiStatus, String>
     Ok(status_of(&state))
 }
 
+fn not_open_error(app: &AppHandle) -> crate::types::AppError {
+    use std::sync::atomic::Ordering;
+    use tauri::Manager;
+
+    let virtual_on = app
+        .try_state::<super::presentation::VirtualOutputMode>()
+        .is_some_and(|m| m.0.load(Ordering::Relaxed));
+    crate::types::AppError::Other(if virtual_on {
+        "Live output isn't active yet. Click LIVE in the top bar first.".into()
+    } else {
+        "The presentation window isn't open. Open it from the top bar first.".into()
+    })
+}
+
 /// The presentation window's number, which is what the capture is asked for.
 /// AppKit wants the window touched on the main thread, so it is read there.
 #[cfg(target_os = "macos")]
@@ -83,11 +97,9 @@ fn presentation_window_number(app: &AppHandle) -> Result<u32, crate::types::AppE
     use crate::types::AppError;
     use tauri::Manager;
 
-    let window = app.get_webview_window("presentation").ok_or_else(|| {
-        AppError::Other(
-            "The presentation window isn't open. Open it from the top bar first.".into(),
-        )
-    })?;
+    let window = app
+        .get_webview_window("presentation")
+        .ok_or_else(|| not_open_error(app))?;
     let (tx, rx) = std::sync::mpsc::channel();
     app.run_on_main_thread(move || {
         let number = window.ns_window().ok().map(|ptr| {
@@ -106,12 +118,59 @@ fn presentation_window_number(app: &AppHandle) -> Result<u32, crate::types::AppE
     }
 }
 
+#[cfg(target_os = "macos")]
+fn capture_hidden_presentation(
+    app: &AppHandle,
+) -> std::result::Result<capture::Frame, crate::types::AppError> {
+    use crate::types::AppError;
+    use tauri::Manager;
+
+    let window = app
+        .get_webview_window("presentation")
+        .ok_or_else(|| not_open_error(app))?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let tx_err = tx.clone();
+    app.run_on_main_thread(move || {
+        if window
+            .with_webview(move |wv| unsafe {
+                capture::snapshot_wk_webview(wv.inner(), tx);
+            })
+            .is_err()
+        {
+            let _ = tx_err.try_send(Err(AppError::Other(
+                "The presentation webview can't be captured right now.".into(),
+            )));
+        }
+    })
+    .map_err(|e| AppError::Other(e.to_string()))?;
+
+    match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+        Ok(res) => res,
+        Err(_) => Err(AppError::Other(
+            "Timed out waiting for a snapshot from the hidden presentation view.".into(),
+        )),
+    }
+}
+
 /// What the output thread calls for each frame. The window's number is looked
 /// up again whenever a capture fails, so closing and reopening the window is survived.
+/// When VirtualOutputMode is enabled on macOS, snapshots are pulled directly from
+/// the hidden WKWebView instead of CGWindowListCreateImage.
 #[cfg(target_os = "macos")]
-fn grabber(app: AppHandle) -> ndi::output::Grab {
+pub(crate) fn grabber(app: AppHandle) -> ndi::output::Grab {
+    use std::sync::atomic::Ordering;
+    use tauri::Manager;
+
     let mut number: Option<u32> = None;
     Box::new(move || {
+        if app
+            .state::<super::presentation::VirtualOutputMode>()
+            .0
+            .load(Ordering::Relaxed)
+        {
+            number = None;
+            return capture_hidden_presentation(&app);
+        }
         let id = match number {
             Some(id) => id,
             None => {
@@ -129,11 +188,9 @@ fn presentation_window_hwnd(app: &AppHandle) -> Result<isize, crate::types::AppE
     use crate::types::AppError;
     use tauri::Manager;
 
-    let window = app.get_webview_window("presentation").ok_or_else(|| {
-        AppError::Other(
-            "The presentation window isn't open. Open it from the top bar first.".into(),
-        )
-    })?;
+    let window = app
+        .get_webview_window("presentation")
+        .ok_or_else(|| not_open_error(app))?;
     let hwnd = window.hwnd().map_err(|_| {
         AppError::Other("The presentation window isn't ready to be captured.".into())
     })?;
@@ -147,7 +204,7 @@ fn presentation_window_hwnd(app: &AppHandle) -> Result<isize, crate::types::AppE
 }
 
 #[cfg(target_os = "windows")]
-fn grabber(app: AppHandle) -> ndi::output::Grab {
+pub(crate) fn grabber(app: AppHandle) -> ndi::output::Grab {
     let mut cached_hwnd: Option<isize> = None;
     Box::new(move || {
         let hwnd = match cached_hwnd {
@@ -163,7 +220,7 @@ fn grabber(app: AppHandle) -> ndi::output::Grab {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn grabber(_app: AppHandle) -> ndi::output::Grab {
+pub(crate) fn grabber(_app: AppHandle) -> ndi::output::Grab {
     Box::new(|| capture::capture_window(0))
 }
 
@@ -217,6 +274,6 @@ mod tests {
         let s = status_of(&state);
         assert!(!s.running);
         assert_eq!((s.frames, s.connections), (0, 0));
-        assert_eq!(s.supported, cfg!(target_os = "macos"));
+        assert_eq!(s.supported, capture::SUPPORTED);
     }
 }

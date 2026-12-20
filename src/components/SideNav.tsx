@@ -21,12 +21,9 @@ const NAV_ITEMS: Record<View, NavItem> = {
   slides:     { id: "slides",    icon: "slideshow",     label: "Slides" },
 };
 
-// Study mode is the personal-study experience only — Live Show and
-// Customize (presentation themes) don't exist there at all, not just
-// reordered lower. Choosing Presentation adds them on top of everything
-// Study already has (see Preferences.workspace, src-tauri/src/types.rs).
+// Study mode navigation items — Presentation mode uses PresentationTopBar instead
+// and never mounts SideNav.
 const STUDY_ORDER: View[] = ["reading", "bookmarks", "search", "history", "modules", "notes"];
-const PRESENTATION_ORDER: View[] = ["live", "reading", "customize", "search", "modules", "bookmarks", "notes", "history"];
 
 /** Screens that show the side navigation. App.tsx reserves RAIL_WIDTH_PX on the left for them. */
 export const SIDE_NAV_VIEWS: readonly View[] = ["reading", "modules", "search", "history", "bookmarks", "notes"];
@@ -54,8 +51,8 @@ function NavHighlight({ box }: { box: IndicatorBox }) {
  * the window, so it always meets the top bar exactly whatever height the bar is.
  */
 export default function SideNav() {
-  const { view, setView, workspace } = useAppStore();
-  const items = (workspace === "presentation" ? PRESENTATION_ORDER : STUDY_ORDER).map((id) => NAV_ITEMS[id]);
+  const { view, setView } = useAppStore();
+  const items = STUDY_ORDER.map((id) => NAV_ITEMS[id]);
   const listRef = useRef<HTMLDivElement>(null);
   const box = useSlidingIndicator(listRef, view);
 

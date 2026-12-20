@@ -273,6 +273,18 @@ export interface OmtDiscoveryResult {
   error: string | null;
 }
 
+export interface OmtSendStatus {
+  supported: boolean;
+  available: boolean;
+  download_supported: boolean;
+  running: boolean;
+  name: string;
+  address: string;
+  connections: number;
+  frames: number;
+  error: string | null;
+}
+
 export interface OmtAudioFramePayload {
   source: string;
   sample_rate: number;
@@ -625,6 +637,12 @@ export const api = {
   closePresentationWindow: () =>
     invoke<void>("close_presentation_window"),
 
+  getVirtualOutputMode: () =>
+    invoke<boolean>("get_virtual_output_mode"),
+
+  setVirtualOutputMode: (enabled: boolean) =>
+    invoke<void>("set_virtual_output_mode", { enabled }),
+
   listSearchHistory: () =>
     invoke<SearchHistoryEntry[]>("list_search_history"),
 
@@ -808,4 +826,11 @@ export const api = {
 
   omtSetMonitorEnabled: (enabled: boolean) =>
     invoke<void>("omt_set_monitor_enabled", { enabled }),
+
+  omtSendStatus: () => invoke<OmtSendStatus>("omt_send_status"),
+
+  omtSendStart: (name?: string) =>
+    invoke<OmtSendStatus>("omt_send_start", { name: name ?? null }),
+
+  omtSendStop: () => invoke<OmtSendStatus>("omt_send_stop"),
 };

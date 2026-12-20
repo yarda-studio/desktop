@@ -1,7 +1,7 @@
 //! Dynamic discovery and loading of the Open Media Transport (`libomt`) shared library,
 //! plus optional one-click download of the official prebuilt binaries into app data.
 
-use super::ffi::{OmtMediaFrame, OmtReceive};
+use super::ffi::{OmtMediaFrame, OmtReceive, OmtSend};
 use crate::types::{AppError, Result};
 use libloading::Library;
 use once_cell::sync::Lazy;
@@ -18,8 +18,14 @@ type DiscoveryGetAddressesFn = unsafe extern "C" fn(*mut c_int) -> *mut *const c
 type ReceiveCreateFn = unsafe extern "C" fn(*const c_char, c_int, c_int, c_int) -> OmtReceive;
 type ReceiveDestroyFn = unsafe extern "C" fn(OmtReceive);
 type ReceiveFn = unsafe extern "C" fn(OmtReceive, c_int, c_int) -> *mut OmtMediaFrame;
+type SendCreateFn = unsafe extern "C" fn(*const c_char, c_int) -> OmtSend;
+type SendDestroyFn = unsafe extern "C" fn(OmtSend);
+type SendFn = unsafe extern "C" fn(OmtSend, *mut OmtMediaFrame) -> c_int;
+type SendConnectionsFn = unsafe extern "C" fn(OmtSend) -> c_int;
+type SendGetAddressFn = unsafe extern "C" fn(OmtSend, *mut c_char, c_int) -> c_int;
 type SetLoggingFilenameFn = unsafe extern "C" fn(*const c_char);
 
+#[allow(dead_code)] // send_* symbols are loaded for a future sender; receive-only today.
 pub struct Runtime {
     /// Kept loaded after `libomt` is unloaded on exit; `libvmx` is pre-loaded on
     /// Windows/macOS when sitting beside `libomt` in the app-data runtime folder.
@@ -32,6 +38,11 @@ pub struct Runtime {
     pub(super) receive_create: ReceiveCreateFn,
     pub(super) receive_destroy: ReceiveDestroyFn,
     pub(super) receive: ReceiveFn,
+    pub(super) send_create: SendCreateFn,
+    pub(super) send_destroy: SendDestroyFn,
+    pub(super) send: SendFn,
+    pub(super) send_connections: SendConnectionsFn,
+    pub(super) send_getaddress: SendGetAddressFn,
 }
 
 // `libomt` exports thread-safe C functions (with caller synchronization around
@@ -162,7 +173,9 @@ impl Runtime {
 
     fn from_library(lib: Library, vmx_lib: Option<Library>, path: PathBuf) -> Result<Self> {
         unsafe {
-            if let Ok(set_log) = Self::find::<SetLoggingFilenameFn>(&lib, b"omt_setloggingfilename\0") {
+            if let Ok(set_log) =
+                Self::find::<SetLoggingFilenameFn>(&lib, b"omt_setloggingfilename\0")
+            {
                 // Keep OMT from creating unsolicited ~/.OMT/logs files unless the user enables them.
                 set_log(std::ptr::null());
             }
@@ -171,6 +184,11 @@ impl Runtime {
                 receive_create: Self::find(&lib, b"omt_receive_create\0")?,
                 receive_destroy: Self::find(&lib, b"omt_receive_destroy\0")?,
                 receive: Self::find(&lib, b"omt_receive\0")?,
+                send_create: Self::find(&lib, b"omt_send_create\0")?,
+                send_destroy: Self::find(&lib, b"omt_send_destroy\0")?,
+                send: Self::find(&lib, b"omt_send\0")?,
+                send_connections: Self::find(&lib, b"omt_send_connections\0")?,
+                send_getaddress: Self::find(&lib, b"omt_send_getaddress\0")?,
                 lib,
                 vmx_lib,
                 path,
@@ -180,9 +198,7 @@ impl Runtime {
 
     unsafe fn find<T: Copy>(lib: &Library, symbol: &[u8]) -> Result<T> {
         lib.get::<T>(symbol).map(|sym| *sym).map_err(|e| {
-            AppError::Other(format!(
-                "The installed OMT runtime is incompatible ({e})."
-            ))
+            AppError::Other(format!("The installed OMT runtime is incompatible ({e})."))
         })
     }
 }
@@ -205,7 +221,10 @@ pub fn clear_cached_runtime() {
 fn zip_entries_for_platform() -> Option<(&'static str, &'static str)> {
     #[cfg(target_os = "macos")]
     {
-        Some(("Libraries/MacOS/libomt.dylib", "Libraries/MacOS/libvmx.dylib"))
+        Some((
+            "Libraries/MacOS/libomt.dylib",
+            "Libraries/MacOS/libvmx.dylib",
+        ))
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
@@ -213,7 +232,10 @@ fn zip_entries_for_platform() -> Option<(&'static str, &'static str)> {
     }
     #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
     {
-        Some(("Libraries/Winarm64/libomt.dll", "Libraries/Winarm64/libvmx.dll"))
+        Some((
+            "Libraries/Winarm64/libomt.dll",
+            "Libraries/Winarm64/libvmx.dll",
+        ))
     }
     #[cfg(not(any(
         target_os = "macos",
@@ -234,9 +256,9 @@ fn extract_zip_entry(
     entry_name: &str,
     dest_path: &Path,
 ) -> Result<()> {
-    let mut entry = archive.by_name(entry_name).map_err(|e| {
-        AppError::Other(format!("OMT archive missing {entry_name}: {e}"))
-    })?;
+    let mut entry = archive
+        .by_name(entry_name)
+        .map_err(|e| AppError::Other(format!("OMT archive missing {entry_name}: {e}")))?;
     let tmp = dest_path.with_extension("tmp");
     {
         let out_file = std::fs::File::create(&tmp)?;
@@ -313,8 +335,8 @@ pub fn install_runtime(app: &AppHandle, target_dir: &Path) -> Result<PathBuf> {
             }
             writer.write_all(&buf[..n])?;
             downloaded += n as u64;
-            let pct = if total_bytes > 0 {
-                ((downloaded.saturating_mul(90)) / total_bytes).min(90) as u8
+            let pct = if let Some(p) = downloaded.saturating_mul(90).checked_div(total_bytes) {
+                p.min(90) as u8
             } else {
                 0
             };
@@ -342,10 +364,10 @@ pub fn install_runtime(app: &AppHandle, target_dir: &Path) -> Result<PathBuf> {
         Ok(())
     })();
 
-    if download_res.is_err() {
+    if let Err(e) = download_res {
         let _ = std::fs::remove_file(&zip_tmp);
         let _ = std::fs::remove_file(&zip_path);
-        return Err(download_res.unwrap_err());
+        return Err(e);
     }
 
     emit_progress(

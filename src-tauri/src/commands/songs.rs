@@ -10,7 +10,9 @@ pub fn list_songs(
     org_id: Option<String>,
     store: State<SongStore>,
 ) -> Result<Vec<SongSummary>> {
-    store.db()?.list_with_org(query.as_deref(), org_id.as_deref())
+    store
+        .db()?
+        .list_with_org(query.as_deref(), org_id.as_deref())
 }
 
 #[tauri::command]

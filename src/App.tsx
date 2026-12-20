@@ -1,10 +1,12 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useAppStore } from "./store/app";
 import { api } from "./lib/tauri";
 import { applyAccent, isAccentId } from "./lib/accents";
 import { applyConsoleCompactness } from "./lib/consoleDensity";
 import { useBuiltinLexicons } from "./features/lexicons/builtinLexiconStore";
 import { importLegacyLocalStorageIfNeeded } from "./lib/legacyImport";
+import { useDialogA11y } from "./hooks/useDialogA11y";
 import TopBar from "./components/TopBar";
 import SideNav, { SIDE_NAV_VIEWS, RAIL_WIDTH_PX } from "./components/SideNav";
 import PresentationTopBar from "./components/PresentationTopBar";
@@ -43,11 +45,12 @@ export default function App() {
   const {
     view, theme, setTheme, hasModules, setHasModules, setPrimaryModule, setCurrentRef, setView,
     setShowStrongs, setReadingFontSize, isFullscreen, serviceOrderOpen, setServiceOrderOpen,
+    modulesModalOpen, setModulesModalOpen,
     hydrateDisplayPrefs, hydrateStudyTools, hydrateSearchHistory, hydrateServiceOrder, hydratePresentationThemes,
     hydrateWorkspace, workspace, accent, setAccent, setMarkerStrongs, consoleCompactness,
   } = useAppStore();
   const presenting = workspace === "presentation";
-  const showSideNav = !isFullscreen && SIDE_NAV_VIEWS.includes(view);
+  const showSideNav = !presenting && !isFullscreen && SIDE_NAV_VIEWS.includes(view);
   // Set on a fresh install: the app is held behind a setup screen until the
   // KJV and Strong's lexicons have fully downloaded.
   const [firstRun, setFirstRun] = useState<{ required: string[]; installed: string[] } | null>(null);
@@ -57,18 +60,30 @@ export default function App() {
     max: () => Math.max(260, Math.round(window.innerWidth * 0.7)),
   });
 
-  // Presentation-only views can't be *reached* in Study mode any more (no nav
-  // entry, no Present button to get there), but if the workspace toggle
-  // flips while one is already open, get out of it immediately rather than
-  // leaving the user stranded on a screen Study mode says shouldn't exist.
+  // Keep views strictly partitioned between Study and Presentation workspaces:
+  // Presentation mode never exposes Study's sidebar or Study-only sections
+  // (reading, search, history, bookmarks, notes), and Study mode never
+  // exposes Presentation-only screens.
   useEffect(() => {
     if (!presenting && (view === "live" || view === "customize" || view === "songs" || view === "slides")) {
       setView("reading");
     }
     if (presenting) {
       useAudioStore.getState().closePlayer();
+      if (
+        view === "reading" ||
+        view === "search" ||
+        view === "history" ||
+        view === "bookmarks" ||
+        view === "notes" ||
+        (view === "modules" && hasModules)
+      ) {
+        setView("live");
+      }
+    } else if (modulesModalOpen) {
+      setModulesModalOpen(false);
     }
-  }, [presenting, view, setView]);
+  }, [presenting, view, hasModules, modulesModalOpen, setView, setModulesModalOpen]);
 
   // Accent colour preset (ink = no attribute)
   useEffect(() => { applyAccent(accent); }, [accent]);
@@ -316,47 +331,47 @@ export default function App() {
               take TopBar and the rest of the shell down with it — "Go back" just
               switches views, which unmounts the crashed tree instead of reloading. */}
           <Suspense fallback={null}>
-            {view === "reading" && (
+            {!presenting && view === "reading" && (
               <ErrorBoundary label="Reading" onReset={() => setView("modules")} resetLabel="Go to Modules">
                 {hasModules ? <ReadingView /> : <EmptyLibrary />}
               </ErrorBoundary>
             )}
-            {view === "modules" && (
+            {(!presenting || !hasModules) && view === "modules" && (
               <ErrorBoundary label="Modules" onReset={() => setView(presenting ? "live" : "reading")} resetLabel={presenting ? "Back to Live Show" : "Go to Reading"}>
                 <ModuleManager />
               </ErrorBoundary>
             )}
-            {view === "search" && (
+            {!presenting && view === "search" && (
               <ErrorBoundary label="Search" onReset={() => setView("reading")} resetLabel="Go to Reading">
                 <SearchResults />
               </ErrorBoundary>
             )}
-            {view === "history" && (
+            {!presenting && view === "history" && (
               <ErrorBoundary label="History" onReset={() => setView("reading")} resetLabel="Go to Reading">
                 <SearchHistory />
               </ErrorBoundary>
             )}
             {presenting && view === "customize" && (
-              <ErrorBoundary label="Customization Studio" onReset={() => setView("reading")} resetLabel="Go to Reading">
+              <ErrorBoundary label="Customization Studio" onReset={() => setView("live")} resetLabel="Back to Live Show">
                 <CustomizationStudio />
               </ErrorBoundary>
             )}
             {presenting && view === "songs" && (
-              <ErrorBoundary label="Songs" onReset={() => setView("reading")} resetLabel="Go to Reading">
+              <ErrorBoundary label="Songs" onReset={() => setView("live")} resetLabel="Back to Live Show">
                 <SongsView />
               </ErrorBoundary>
             )}
             {presenting && view === "slides" && (
-              <ErrorBoundary label="Slides" onReset={() => setView("reading")} resetLabel="Go to Reading">
+              <ErrorBoundary label="Slides" onReset={() => setView("live")} resetLabel="Back to Live Show">
                 <SlidesView />
               </ErrorBoundary>
             )}
             {presenting && view === "live" && (
-              <ErrorBoundary label="Live Show" onReset={() => setView("reading")} resetLabel="Go to Reading">
+              <ErrorBoundary label="Live Show" onReset={() => setView("live")} resetLabel="Reload Live Show">
                 <LiveShowRunner />
               </ErrorBoundary>
             )}
-            {(view === "bookmarks" || view === "notes") && (
+            {!presenting && (view === "bookmarks" || view === "notes") && (
               <ErrorBoundary key={view} label={view === "bookmarks" ? "Bookmarks" : "Notes"} onReset={() => setView("reading")} resetLabel="Go to Reading">
                 <BookmarksNotes />
               </ErrorBoundary>
@@ -394,11 +409,46 @@ export default function App() {
       <TeamScriptureNotificationHost />
       <TeamShareModal />
       <PricingModal />
+      {presenting && modulesModalOpen && (
+        <ModulesModal onClose={() => setModulesModalOpen(false)} />
+      )}
       {!presenting && (
         <ErrorBoundary fallback={null} onError={() => useAudioStore.getState()._reportEngineCrash()}>
           <AudioEngine />
         </ErrorBoundary>
       )}
     </div>
+  );
+}
+
+/** Modal host for Module Library in Presentation mode so Live Show stays intact underneath. */
+function ModulesModal({ onClose }: { onClose: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(dialogRef, true, () => {
+    if (dialogRef.current?.querySelector('[role="dialog"]')) return;
+    onClose();
+  });
+
+  return createPortal(
+    <div
+      className="motion-backdrop fixed inset-0 z-[60] flex items-center justify-center bg-black/55 backdrop-blur-sm p-2 sm:p-6"
+      onClick={onClose}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Module Library"
+        className="w-full max-w-[1140px] h-[88vh] rounded-3xl glass glass-strong overflow-hidden flex flex-col shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <ErrorBoundary label="Modules" onReset={onClose} resetLabel="Close">
+          <Suspense fallback={null}>
+            <ModuleManager onClose={onClose} />
+          </Suspense>
+        </ErrorBoundary>
+      </div>
+    </div>,
+    document.body,
   );
 }

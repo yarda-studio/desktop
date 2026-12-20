@@ -326,7 +326,9 @@ pub(crate) fn emit_stt_download_progress(app: &AppHandle, payload: LocalSttDownl
     let _ = app.emit("local-stt-download-progress", payload);
 }
 
-pub(crate) fn build_download_client(user_agent: &str) -> std::result::Result<reqwest::blocking::Client, AppError> {
+pub(crate) fn build_download_client(
+    user_agent: &str,
+) -> std::result::Result<reqwest::blocking::Client, AppError> {
     reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(600))
@@ -470,7 +472,9 @@ pub fn ensure_moonshine_runtime_installed(
         1024 * 1024,
         |dl, total| {
             let pct = if total > 0 {
-                ((dl as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u8
+                ((dl as f64 / total as f64) * 100.0)
+                    .round()
+                    .clamp(0.0, 100.0) as u8
             } else {
                 0
             };
@@ -632,7 +636,8 @@ pub fn download_moonshine_model_sync(
             1,
             |file_dl, file_total| {
                 let overall_dl = base_bytes.saturating_add(file_dl);
-                let est_total = approx_total.max(base_bytes.saturating_add(file_total.max(file_dl)));
+                let est_total =
+                    approx_total.max(base_bytes.saturating_add(file_total.max(file_dl)));
                 let pct = if est_total > 0 {
                     ((overall_dl as f64 / est_total as f64) * 100.0)
                         .round()

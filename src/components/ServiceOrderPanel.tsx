@@ -255,8 +255,9 @@ function ServiceCard({
 
         <button
           onClick={(event) => { event.stopPropagation(); onToggleOverride(); }}
-          className={`mt-0.5 p-0.5 rounded transition-all shrink-0 ${item.presentation_override ? "text-primary opacity-100" : "text-secondary opacity-0 group-hover:opacity-100 hover:bg-surface-container"}`}
+          className={`mt-0.5 p-0.5 rounded transition-all shrink-0 ${item.presentation_override ? "text-primary opacity-100" : "text-secondary opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-surface-container"}`}
           title="Presentation overrides"
+          aria-label="Presentation overrides"
         >
           <span className="material-symbols-outlined text-[16px]">tune</span>
         </button>
@@ -264,10 +265,11 @@ function ServiceCard({
         {/* Remove */}
         <button
           onClick={(e) => { e.stopPropagation(); onRemove(); }}
-          className="opacity-0 group-hover:opacity-100 mt-0.5 p-0.5 rounded text-secondary hover:text-error hover:bg-error-container transition-all shrink-0"
-          title="Remove"
+          className="mt-0.5 p-0.5 rounded text-secondary/70 hover:text-error hover:bg-error-container transition-colors shrink-0"
+          title="Delete from schedule"
+          aria-label="Delete from schedule"
         >
-          <span className="material-symbols-outlined text-[16px]">close</span>
+          <span className="material-symbols-outlined text-[16px]">delete</span>
         </button>
       </div>
       {overrideOpen && <ItemOverrideEditor item={item} themes={presentationThemes} onChange={onUpdateOverride} />}

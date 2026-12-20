@@ -10,9 +10,16 @@ All notable changes to Scriptura are listed here, newest first.
 - **Global hymns catalog.** Public-domain hymns browsed from a shared catalog, with team songs, song sync, and a paste parser for adding songs.
 - **Foreign song import** from PowerPoint decks, plus OMT and Nemotron speech engine commands.
 - **Console layout controls**, a pricing modal, and Bible versification mapping.
+- **Invisible "Go Live" for NDI and OMT.** Send the presentation to NDI or OMT without opening a visible output window; on Mac the hidden view is captured directly.
+- **Sermon AI updates without an app update.** New `npm run sermon-ml:publish` tool packages and publishes the offline Sermon AI model files, with a dry-run mode and rollback notes in the release guide.
 
 ### Changed
 - Live listen, audio playback errors, entitlements and organization screens refreshed.
+- Clearer messages when checkout, team checkout or the billing portal can't open.
+- The NDI/OMT "window isn't open" error now says to click LIVE when invisible output is on. Output, Module Library and side navigation polish.
+
+### Security
+- Updated `serde_json`, `serde` and `pin-project-lite` (fixes three `serde_json` advisories and replaces yanked releases), and moved the updater plugin to a version that drops the vulnerable `zip` 4.
 
 ## [0.7.7] - 2026-12-06
 

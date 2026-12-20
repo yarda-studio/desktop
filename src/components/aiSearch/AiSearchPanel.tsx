@@ -32,7 +32,7 @@ interface Props {
 
 /** Natural-language scripture search: describe a passage, click a result to preview it. */
 export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded = false, headerStart, showClose = true, onHeaderPointerDown }: Props) {
-  const { phase, query, hits, error, quota, ask, ensureReady } = useAiSearchStore();
+  const { phase, query, hits, error, quota, ask, ensureReady, reset } = useAiSearchStore();
   const accountStatus = useAccountStore((s) => s.status);
   const email = useAccountStore((s) => s.email);
   const openAccountModal = useAccountStore((s) => s.openModal);
@@ -57,8 +57,16 @@ export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded
     if (isSignedIn) inputRef.current?.focus();
   }, [isSignedIn]);
 
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 96)}px`;
+  }, [draft, isSignedIn]);
+
   const { texts, missing, keyOf } = useVerseTexts(hits, primaryModule);
   const visible = hits.filter((h) => !missing.has(keyOf(h)));
+  const canSubmit = draft.trim().length > 0 && phase !== "loading";
 
   function submit() {
     if (draft.trim()) ask(draft);
@@ -115,11 +123,11 @@ export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded
         </div>
       ) : (
         <>
-          <div className="shrink-0 p-2.5 border-b border-outline-variant">
-            <div className="field rounded-lg flex items-end gap-1 pr-1.5">
+          <div className="shrink-0 p-2.5 border-b border-outline-variant/70">
+            <div className="rounded-xl bg-surface-container-low/75 border border-outline-variant focus-within:border-primary/60 focus-within:bg-surface-container-low focus-within:ring-2 focus-within:ring-primary/15 transition-all">
               <textarea
                 ref={inputRef}
-                rows={2}
+                rows={1}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => {
@@ -130,41 +138,66 @@ export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded
                     e.currentTarget.blur();
                   }
                 }}
-                placeholder="Describe what you're looking for…"
+                placeholder="Describe a verse, story, or topic…"
+                aria-label="Describe a verse, story, or topic"
                 maxLength={500}
-                className="flex-1 min-w-0 resize-none bg-transparent px-2.5 py-2 focus:outline-none font-body-ui text-[13px] text-on-surface placeholder:text-on-surface-variant"
+                className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1 focus:outline-none font-body-ui text-[13px] leading-snug text-on-surface placeholder:text-on-surface-variant/75 max-h-24 overflow-y-auto"
               />
-              <button
-                onClick={submit}
-                disabled={!draft.trim() || phase === "loading"}
-                className="mb-1.5 p-1.5 rounded-md btn-primary disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Search (Enter)"
-                aria-label="Search"
-              >
-                <span className="material-symbols-outlined text-[16px]">arrow_upward</span>
-              </button>
-            </div>
-            <div className="mt-1.5 px-1 font-body-ui text-[12px] flex items-center justify-between gap-2">
-              {quota ? (
-                <p
-                  className={`min-w-0 truncate ${
-                    quota.remaining === 0 ? "text-error" : "text-on-surface-variant"
-                  }`}
-                >
-                  {quota.remaining} of {quota.limit} {isPooled ? "team searches" : "searches"} left{" "}
-                  {quotaPeriod === "monthly" ? "this month" : "today"}
-                </p>
-              ) : (
-                <p className="min-w-0 truncate text-on-surface-variant flex items-center gap-1">
-                  <span className="material-symbols-outlined text-[12px] text-primary shrink-0">auto_awesome</span>
-                  <span className="truncate">
-                    Ask Scripture{primaryModule ? ` · ${primaryModule}` : ""}
-                  </span>
-                </p>
-              )}
-              {quota && primaryModule && (
-                <span className="text-on-surface-variant shrink-0">{primaryModule}</span>
-              )}
+              <div className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">
+                <div className="min-w-0 flex items-center gap-1.5 text-[11px] font-body-ui text-on-surface-variant">
+                  {primaryModule && (
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-on-surface/[0.06] font-metadata-mono text-[10.5px] font-medium text-on-surface-variant shrink-0">
+                      {primaryModule}
+                    </span>
+                  )}
+                  {quota ? (
+                    <span
+                      className={`truncate ${quota.remaining === 0 ? "text-error" : "text-on-surface-variant/85"}`}
+                      title={`${quota.remaining} of ${quota.limit} ${isPooled ? "team searches" : "searches"} left ${quotaPeriod === "monthly" ? "this month" : "today"}`}
+                    >
+                      {quota.remaining} of {quota.limit} left {quotaPeriod === "monthly" ? "this mo" : "today"}
+                    </span>
+                  ) : (
+                    <span className="truncate text-on-surface-variant/70">
+                      Enter to search
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {(draft.length > 0 || phase !== "idle") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft("");
+                        reset();
+                        inputRef.current?.focus();
+                      }}
+                      className="inline-flex items-center justify-center h-7 w-7 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-on-surface/[0.07] transition-colors"
+                      title="Clear search"
+                      aria-label="Clear search"
+                    >
+                      <span className="material-symbols-outlined text-[15px] leading-none">close</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={submit}
+                    disabled={!canSubmit}
+                    title={phase === "loading" ? "Searching…" : "Find verses (Enter)"}
+                    aria-label="Find verses"
+                    className={`inline-flex items-center justify-center gap-1 h-7 px-2.5 rounded-lg font-body-ui text-[12px] font-semibold transition-all ${
+                      canSubmit
+                        ? "bg-primary text-on-primary shadow-sm hover:brightness-110 active:scale-[0.97]"
+                        : "bg-on-surface/[0.08] text-on-surface-variant/45 cursor-not-allowed"
+                    }`}
+                  >
+                    <span className={`material-symbols-outlined text-[15px] leading-none ${phase === "loading" ? "animate-spin" : ""}`}>
+                      {phase === "loading" ? "progress_activity" : "search"}
+                    </span>
+                    <span>Find</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -265,17 +298,21 @@ function ResultRow({ hit, text, selected, onPick }: { hit: AiHit; text: string |
 function Examples({ onPick }: { onPick: (text: string) => void }) {
   return (
     <div className="p-2 space-y-1.5">
-      <p className="px-1 text-[12px] font-body-ui text-on-surface-variant font-semibold">
+      <p className="px-1 text-[11px] font-body-ui uppercase tracking-wider text-on-surface-variant/80 font-semibold">
         Try asking
       </p>
       <div className="flex flex-col gap-1">
         {EXAMPLES.map((ex) => (
           <button
             key={ex}
+            type="button"
             onClick={() => onPick(ex)}
-            className="text-left px-2.5 py-1.5 rounded-md text-[12px] font-body-ui text-on-surface hover:bg-surface-container-high transition-colors"
+            className="group w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] leading-snug font-body-ui text-on-surface/90 hover:text-on-surface bg-surface-container-low/40 hover:bg-surface-container-high border border-outline-variant/35 hover:border-outline-variant/80 transition-colors flex items-center gap-2"
           >
-            “{ex}”
+            <span className="material-symbols-outlined text-[14px] text-on-surface-variant/70 group-hover:text-primary shrink-0 transition-colors">
+              search
+            </span>
+            <span className="min-w-0 flex-1">“{ex}”</span>
           </button>
         ))}
       </div>

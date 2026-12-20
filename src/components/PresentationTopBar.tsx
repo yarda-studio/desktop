@@ -30,7 +30,7 @@ type PresentationTab = "scriptures" | "slides" | "songs" | "themes";
 export default function PresentationTopBar() {
   const {
     view, setView, settingsOpen, setSettingsOpen, liveBlack, setLiveBlack, liveEmergency, setLiveEmergency,
-    serviceOrderOpen, setServiceOrderOpen, setDisplayPrefs, presentationActive,
+    serviceOrderOpen, setServiceOrderOpen, setDisplayPrefs, presentationActive, ndiOmtMode,
     readingFontSize, setReadingFontSize, theme, setTheme,
   } = useAppStore();
   const output = usePresentationOutput();
@@ -94,7 +94,6 @@ export default function PresentationTopBar() {
   //  - Ctrl+Shift+Q: open the queue editor drawer (reorder/remove)
   //  - Ctrl+1-4: presentation verse context, while output is live
   //  - Ctrl +/-, Ctrl+Alt +/-: font size (same bindings as the reading view)
-  //  - Alt+H: search history
   // These used to only fire from inside ReadingView (see
   // useReadingShortcuts.ts), which is no longer reachable once presenting —
   // the sidebar nav that reached it is gone in this design.
@@ -130,11 +129,6 @@ export default function PresentationTopBar() {
       if (mod && outputActive && e.code in presentationContextKeys) {
         e.preventDefault();
         setDisplayPrefs({ presentationContext: presentationContextKeys[e.code] });
-        return;
-      }
-      if (e.altKey && !mod && e.code === "KeyH") {
-        e.preventDefault();
-        setView("history");
         return;
       }
       if (mod && !e.altKey && (e.code === "Equal" || e.code === "NumpadAdd")) {
@@ -199,7 +193,15 @@ export default function PresentationTopBar() {
           className={`flex items-center justify-center gap-1.5 min-[860px]:gap-2 px-2 min-[860px]:px-3 py-1 rounded-md font-body-ui text-[10.5px] min-[860px]:text-[11px] font-bold tracking-wide transition-all ${
             output.presentationActive ? "btn-live shadow-md" : "text-on-surface hover:bg-surface/60"
           }`}
-          title={output.presentationActive ? "Stop the presentation output" : "Send output live"}
+          title={
+            ndiOmtMode
+              ? output.presentationActive
+                ? "Stop invisible NDI/OMT output"
+                : "Go live on invisible NDI/OMT output"
+              : output.presentationActive
+                ? "Stop the presentation output"
+                : "Send output live"
+          }
         >
           <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${output.presentationActive ? "bg-white animate-pulse" : "bg-on-surface-variant/60"}`} />
           <span className="leading-none">LIVE</span>

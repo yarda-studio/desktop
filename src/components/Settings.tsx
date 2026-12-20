@@ -19,10 +19,12 @@ import { useDialogA11y } from "../hooks/useDialogA11y";
 import AccountPanel from "./account/AccountPanel";
 import TransferPanel from "../features/transfer/TransferPanel";
 import { useAccountStore } from "../store/accountStore";
-import { useEntitlementStore } from "../features/entitlements";
+import { ProGate, useEntitlementStore } from "../features/entitlements";
+import { BackupsPanel, SyncStatusPill } from "../features/sync";
 import { TourReplayButtons } from "../features/onboarding";
 import { formatAudioError, useAudioStore } from "../features/audio";
 import { LiveListenSettings } from "../features/liveListen";
+import NetworkOutputs from "../features/outputs/NetworkOutputs";
 import ErrorBoundary from "./ErrorBoundary";
 
 const EXIT_MS = 180;
@@ -67,6 +69,7 @@ export default function Settings() {
   const accountStatus = useAccountStore((s) => s.status);
   const planId = useAccountStore((s) => s.summary?.plan);
   const entitlementPlan = useEntitlementStore((s) => s.plan);
+  const hasSync = useEntitlementStore((s) => s.has("sync"));
   const openPricing = useEntitlementStore((s) => s.openPricing);
   const [active, setActive] = useState("account");
   const [appVersion, setAppVersion] = useState("");
@@ -78,7 +81,7 @@ export default function Settings() {
     showCrossRefs, setShowCrossRefs,
     showRedLetter, setShowRedLetter,
     displayPrefs, setDisplayPrefs,
-    workspace, setWorkspace, setView,
+    workspace, setWorkspace, setView, setModulesModalOpen,
     consoleCompactness, setConsoleCompactness,
     splitConsoleColumns, setSplitConsoleColumns,
     consoleSlots, addConsoleModule, removeConsoleModule,
@@ -87,6 +90,7 @@ export default function Settings() {
     consoleMergeAskListen, setConsoleMergeAskListen,
     consoleEditMode, setConsoleEditMode,
     resetConsoleLayout,
+    ndiOmtMode, setNdiOmtMode,
   } = useAppStore();
 
   const [prefs, setPrefs] = useState<Preferences>(DEFAULT_PREFS);
@@ -326,23 +330,48 @@ export default function Settings() {
               switching here is what turns them on, not just reorders them. */}
           <Pane id="general">
           <div>
-            <SubRow label="Workspace" description="Study keeps things focused on personal Bible study. Presentation adds the live-show tools — service queue, Live Show console, presentation themes — on top.">
+            <SubRow label="Workspace" description="Study keeps things focused on personal Bible study. Presentation switches to the dedicated live-show workspace — Scriptures, Slides, Songs, and Themes.">
               <div className="flex gap-1.5">
-                <ChipButton active={workspace === "study"} onClick={() => setWorkspace("study")}>
+                <ChipButton
+                  active={workspace === "study"}
+                  onClick={() => {
+                    if (workspace !== "study") setWorkspace("study");
+                    setModulesModalOpen(false);
+                    setView("reading");
+                    setSettingsOpen(false);
+                  }}
+                >
                   <span className="material-symbols-outlined text-[14px] align-middle mr-1">menu_book</span>
                   Study
                 </ChipButton>
-                <ChipButton active={workspace === "presentation"} onClick={() => setWorkspace("presentation")}>
+                <ChipButton
+                  active={workspace === "presentation"}
+                  onClick={() => {
+                    if (workspace !== "presentation") setWorkspace("presentation");
+                    setModulesModalOpen(false);
+                    if (useAppStore.getState().hasModules) setView("live");
+                    setSettingsOpen(false);
+                  }}
+                >
                   <span className="material-symbols-outlined text-[14px] align-middle mr-1">live_tv</span>
                   Presentation
                 </ChipButton>
               </div>
             </SubRow>
             {/* The presentation top bar and Live Show screens have no side nav, so
-                this is the way to Modules from there. It is an overlay action:
-                it only changes the view and never touches the live output. */}
+                Modules opens as an overlay there without leaving Live Show. */}
             <SubRow label="Modules" description="Install, update and remove Bibles, lexicons and other reference modules.">
-              <ChipButton active={false} onClick={() => { setSettingsOpen(false); setView("modules"); }}>
+              <ChipButton
+                active={false}
+                onClick={() => {
+                  setSettingsOpen(false);
+                  if (workspace === "presentation") {
+                    setModulesModalOpen(true);
+                  } else {
+                    setView("modules");
+                  }
+                }}
+              >
                 <span className="material-symbols-outlined text-[14px] align-middle mr-1">extension</span>
                 Open Modules
               </ChipButton>
@@ -870,6 +899,27 @@ export default function Settings() {
             >
               <Toggle value={displayPrefs.splitLongVerses} onChange={(v) => setDisplayPrefs({ splitLongVerses: v })} />
             </SubRow>
+            <SubRow
+              label="Use NDI / OMT mode (hide presentation window)"
+              description={
+                ndiOmtMode
+                  ? "Closes the visible projector window and renders 1920×1080 invisibly for NDI and OMT capture on macOS and Windows."
+                  : "Uses the normal open presentation window on a monitor for projection and capture."
+              }
+            >
+              <Toggle value={ndiOmtMode} onChange={(v) => void setNdiOmtMode(v)} />
+            </SubRow>
+            <div className="px-4 sm:px-6 lg:px-8 py-4 space-y-3">
+              <div>
+                <span className="set-title block">Live broadcast outputs (OMT &amp; NDI)</span>
+                <p className="set-desc mt-0.5">
+                  {ndiOmtMode
+                    ? "Streaming from the invisible 1920×1080 NDI/OMT surface (click LIVE in the top bar to go live)."
+                    : "Stream your open presentation window over Wi-Fi or LAN to OBS, vMix, Wirecast, or other receivers on macOS and Windows."}
+                </p>
+              </div>
+              <NetworkOutputs />
+            </div>
             </div>
           </Pane>
 
@@ -883,15 +933,51 @@ export default function Settings() {
 
           {/* ── Sync & Backup ────────────────────────────────────────── */}
           <Pane id="sync">
-            <div className="flex items-start gap-3 px-6 py-3">
-              <span className="material-symbols-outlined text-on-surface-variant text-[18px] mt-0.5">cloud_off</span>
-              <div>
-                <p className="font-body-ui text-[13px] text-on-surface font-medium">Cloud sync — coming soon</p>
-                <p className="font-body-ui text-[12px] text-on-surface-variant mt-0.5">
-                  Sync your notes and bookmarks across devices. Not yet available in this version.
-                </p>
-              </div>
-            </div>
+            {accountStatus === "signedIn" ? (
+              hasSync ? (
+                <>
+                  <SubRow
+                    label="Cloud sync"
+                    description="Notes, bookmarks, themes, songs, and service plans sync automatically while signed in."
+                  >
+                    <SyncStatusPill />
+                  </SubRow>
+                  <div className="px-6 lg:px-8 py-4">
+                    <BackupsPanel />
+                  </div>
+                </>
+              ) : (
+                <div className="px-6 lg:px-8 py-4 space-y-2">
+                  <ProGate compact feature="sync">
+                    {null}
+                  </ProGate>
+                  <p className="font-body-ui text-[12px] text-on-surface-variant">
+                    Have a pilot license key? Activate it under{" "}
+                    <button
+                      type="button"
+                      onClick={() => setActive("account")}
+                      className="text-primary underline underline-offset-2 font-medium hover:opacity-85"
+                    >
+                      Account
+                    </button>
+                    .
+                  </p>
+                </div>
+              )
+            ) : accountStatus !== "unavailable" ? (
+              <SubRow
+                label="Cloud sync & backups"
+                description="Sign in under Account to sync notes, bookmarks, themes, songs, and service plans across devices or store encrypted cloud backups."
+              >
+                <button
+                  type="button"
+                  onClick={() => setActive("account")}
+                  className="px-2.5 py-1 rounded-md text-[12px] font-body-ui ctl text-on-surface-variant transition-colors shrink-0"
+                >
+                  Open Account
+                </button>
+              </SubRow>
+            ) : null}
             <TransferPanel />
           </Pane>
 

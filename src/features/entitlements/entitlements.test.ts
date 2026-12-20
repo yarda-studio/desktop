@@ -2,7 +2,7 @@ import { test, describe } from "node:test";
 import * as assert from "node:assert/strict";
 import { planName } from "../../components/account/planName.ts";
 import { useEntitlementStore } from "./entitlementStore.ts";
-import { formatLicenseError, FREE_ENTITLEMENTS } from "./api.ts";
+import { formatBillingError, formatLicenseError, FREE_ENTITLEMENTS } from "./api.ts";
 import {
   annualSavingsAmount,
   formatTierPrice,
@@ -116,5 +116,14 @@ describe("Entitlements feature unit tests", () => {
     assert.match(formatLicenseError("license_expired"), /expired/i);
     assert.match(formatLicenseError("license_already_redeemed"), /already been redeemed/i);
     assert.match(formatLicenseError("not_authenticated"), /sign in/i);
+  });
+
+  test("formatBillingError hides missing Polar env details behind pilot message", () => {
+    assert.match(
+      formatBillingError(new Error("Billing provider access token is not configured (missing POLAR_ACCESS_TOKEN in Supabase secrets).")),
+      /v1\.0\.0.*license key/i,
+    );
+    assert.match(formatBillingError(new Error("No Pro product is configured.")), /v1\.0\.0.*license key/i);
+    assert.equal(formatBillingError(new Error("Network timed out.")), "Network timed out.");
   });
 });

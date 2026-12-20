@@ -5,6 +5,7 @@ import { useAccountStore } from "../../store/accountStore";
 import {
   annualSavingsAmount,
   detectDefaultCurrency,
+  formatBillingError,
   formatMoney,
   maxAnnualSavingsPercent,
   PRICING_TIERS,
@@ -82,7 +83,7 @@ export default function PricingModal() {
       try {
         await openCheckout("pro", undefined, 1, interval);
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Couldn't open checkout.");
+        setError(formatBillingError(e, "Couldn't open checkout."));
       } finally {
         setBusyTier(null);
       }
@@ -94,7 +95,7 @@ export default function PricingModal() {
       try {
         await openCheckout("team", ownerOrg.id, tier.seats, interval);
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Couldn't open team checkout.");
+        setError(formatBillingError(e, "Couldn't open team checkout."));
       } finally {
         setBusyTier(null);
       }
@@ -122,7 +123,7 @@ export default function PricingModal() {
       setNewOrgName("");
       await openCheckout("team", orgId, tier.seats, interval);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't create team for checkout.");
+      setError(formatBillingError(err, "Couldn't create team for checkout."));
     } finally {
       setBusyTier(null);
     }
@@ -136,7 +137,7 @@ export default function PricingModal() {
         entitlements.source === "org" && entitlements.org_id ? entitlements.org_id : undefined,
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't open billing portal.");
+      setError(formatBillingError(e, "Couldn't open billing portal."));
     } finally {
       setBusyTier(null);
     }
@@ -374,7 +375,15 @@ export default function PricingModal() {
           )}
 
           <p className="text-center font-body-ui text-[12px] text-on-surface-variant pt-1">
-            Applicable taxes will be calculated at checkout.
+            Have a pilot license key? Activate it in{" "}
+            <button
+              type="button"
+              onClick={closePricing}
+              className="text-primary underline underline-offset-2 font-medium hover:opacity-85"
+            >
+              Settings → Account
+            </button>
+            . Paid checkout opens in v1.0.0.
           </p>
         </div>
       </div>

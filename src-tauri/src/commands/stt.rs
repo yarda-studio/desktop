@@ -21,11 +21,11 @@ use crate::commands::nemotron::{
     start_nemotron_stream_inner, stop_nemotron_stream_inner, transcribe_pcm_with_nemotron,
     NemotronModelSpec, NEMOTRON_MODELS,
 };
-use std::collections::HashSet;
 use crate::db::Database;
 use crate::types::AppError;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -79,7 +79,8 @@ const MODELS: &[LocalSttModelInfo] = &[
         label: "Large-v3 Turbo (Best Offline Accuracy · ~574 MB)",
         filename: "ggml-large-v3-turbo-q5_0.bin",
         approx_mb: 574,
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+        url:
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
     },
 ];
 
@@ -749,7 +750,9 @@ pub async fn download_local_stt_model(
                 1024 * 1024,
                 |dl, total| {
                     let pct = if total > 0 {
-                        ((dl as f64 / total as f64) * 100.0).round().clamp(0.0, 99.0) as u8
+                        ((dl as f64 / total as f64) * 100.0)
+                            .round()
+                            .clamp(0.0, 99.0) as u8
                     } else {
                         0
                     };
@@ -905,10 +908,7 @@ pub fn clear_local_stt_cache(app: AppHandle) -> std::result::Result<(), AppError
     Ok(())
 }
 
-fn active_nemotron_spec(
-    app: &AppHandle,
-    db: &Database,
-) -> Option<&'static NemotronModelSpec> {
+fn active_nemotron_spec(app: &AppHandle, db: &Database) -> Option<&'static NemotronModelSpec> {
     let id = selected_model_id(db);
     if !is_nemotron_model(&id) {
         // Respect explicitly selected & installed Moonshine or Whisper over fallback Nemotron.
@@ -1009,9 +1009,7 @@ pub async fn start_local_moonshine_stream(
         .filter(|s| moonshine_model_cached_bytes(&app, s) > 0)
         .filter(|_| find_moonshine_library(&app).is_some())
         .or_else(|| {
-            if find_moonshine_library(&app).is_none() {
-                return None;
-            }
+            find_moonshine_library(&app)?;
             MOONSHINE_MODELS
                 .iter()
                 .find(|m| moonshine_model_cached_bytes(&app, m) > 0)

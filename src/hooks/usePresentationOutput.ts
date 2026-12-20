@@ -12,7 +12,7 @@ import { usePresentationCloseSync } from "./usePresentationCloseSync";
  * which presentation-workspace screen is currently mounted.
  */
 export function usePresentationOutput() {
-  const { presentationActive, setPresentationActive } = useAppStore();
+  const { presentationActive, setPresentationActive, ndiOmtMode } = useAppStore();
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [lastMonitorIndex, setLastMonitorIndex] = useState<number | undefined>(undefined);
 
@@ -20,9 +20,16 @@ export function usePresentationOutput() {
 
   useEffect(() => {
     api.listMonitors().then(setMonitors).catch(() => {});
-  }, []);
+    api.setVirtualOutputMode(ndiOmtMode).catch(() => {});
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function open(monitorIndex?: number) {
+    if (ndiOmtMode) {
+      await api.setVirtualOutputMode(true).catch(() => {});
+      await api.openPresentationWindow(undefined).catch(() => {});
+      setPresentationActive(true);
+      return;
+    }
     const index = monitorIndex ?? lastMonitorIndex ?? monitors.find((m) => m.is_primary)?.index ?? monitors[0]?.index;
     await api.openPresentationWindow(index).catch(() => {});
     setLastMonitorIndex(index);

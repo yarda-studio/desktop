@@ -1247,7 +1247,7 @@ impl LoadedSermonMl {
         let mut token_type_ids = vec![0_i64; ids.len()];
         if b_ids.len() > 1 {
             ids.extend_from_slice(&b_ids[1..]);
-            token_type_ids.extend(std::iter::repeat(1_i64).take(b_ids.len() - 1));
+            token_type_ids.extend(std::iter::repeat_n(1_i64, b_ids.len() - 1));
         }
         let seq_len = ids.len();
         let mask = vec![1_i64; seq_len];
@@ -1442,10 +1442,9 @@ impl LoadedSermonMl {
 
             let conf = match rr {
                 Some(r) => {
-                    if r >= 0.78 && (p.dense >= 0.50 || fused >= 0.55) {
-                        "match"
-                    } else if fused >= self.match_threshold
-                        && (has_cue || force_ai || r >= 0.25 || p.dense >= 0.78)
+                    if (r >= 0.78 && (p.dense >= 0.50 || fused >= 0.55))
+                        || (fused >= self.match_threshold
+                            && (has_cue || force_ai || r >= 0.25 || p.dense >= 0.78))
                     {
                         "match"
                     } else if (has_cue || force_ai)
@@ -2111,19 +2110,31 @@ mod tests {
                     false,
                     false,
                 );
-                assert_eq!(tim.results.first().map(|h| h.book.as_str()), Some("2 Timothy"));
-                assert_eq!(tim.results.first().map(|h| h.confidence.as_str()), Some("match"));
+                assert_eq!(
+                    tim.results.first().map(|h| h.book.as_str()),
+                    Some("2 Timothy")
+                );
+                assert_eq!(
+                    tim.results.first().map(|h| h.confidence.as_str()),
+                    Some("match")
+                );
 
                 let isa = ml.classify("By his stripes we are healed", false, true);
                 assert_eq!(isa.results.first().map(|h| h.book.as_str()), Some("Isaiah"));
-                assert_eq!(isa.results.first().map(|h| h.confidence.as_str()), Some("match"));
+                assert_eq!(
+                    isa.results.first().map(|h| h.confidence.as_str()),
+                    Some("match")
+                );
 
                 let hab = ml.classify(
                     "Remember when the Lord tells you to write the vision down clearly so anyone reading it can run with it.",
                     false,
                     true,
                 );
-                assert_eq!(hab.results.first().map(|h| h.book.as_str()), Some("Habakkuk"));
+                assert_eq!(
+                    hab.results.first().map(|h| h.book.as_str()),
+                    Some("Habakkuk")
+                );
             }
         }
     }

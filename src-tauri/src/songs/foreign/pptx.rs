@@ -43,7 +43,9 @@ pub fn parse_pptx_bytes(stem: &str, bytes: &[u8]) -> Result<Vec<Song>> {
     }
 
     if slide_blocks.is_empty() {
-        return Err(AppError::Other("No text found in PowerPoint slides.".into()));
+        return Err(AppError::Other(
+            "No text found in PowerPoint slides.".into(),
+        ));
     }
 
     let mut fallback_title = stem.trim().to_string();
@@ -85,7 +87,9 @@ pub fn parse_pptx_bytes(stem: &str, bytes: &[u8]) -> Result<Vec<Song>> {
     let joined = slide_blocks.join("\n\n");
     let mut song = parse_plain_text(&joined, &fallback_title);
     if song.sections.is_empty() {
-        return Err(AppError::Other("No lyrics found in PowerPoint slides.".into()));
+        return Err(AppError::Other(
+            "No lyrics found in PowerPoint slides.".into(),
+        ));
     }
     if song.title.trim().is_empty() {
         song.title = if fallback_title.is_empty() {
@@ -136,7 +140,8 @@ mod tests {
             )
             .unwrap();
 
-            zip.start_file("ppt/_rels/presentation.xml.rels", opt).unwrap();
+            zip.start_file("ppt/_rels/presentation.xml.rels", opt)
+                .unwrap();
             zip.write_all(
                 format!(
                     r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>"#

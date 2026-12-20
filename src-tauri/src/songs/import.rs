@@ -81,7 +81,8 @@ fn parse_bare_label(text: &str, bracketed: bool) -> Option<(String, String)> {
     // Single letters are only labels when numbered or bracketed ("V1", "[C]"),
     // so ordinary one-word lyric lines like "I" or "O" aren't swallowed.
     let t = text.trim();
-    if word.len() == 1 && num.is_none() && !bracketed && !(t.starts_with('[') || t.starts_with('(')) {
+    if word.len() == 1 && num.is_none() && !bracketed && !(t.starts_with('[') || t.starts_with('('))
+    {
         return None;
     }
     let key = format!("{prefix}{}", num.unwrap_or(""));
@@ -403,9 +404,12 @@ pub(crate) fn strip_outer_quotes(input: &str) -> String {
     // Likewise strip a solitary trailing closing quote left on its own at the end.
     if let Some(last) = s.chars().last().filter(|c| matches!(c, '"' | '\u{201D}')) {
         let before = &s[..s.len() - last.len_utf8()];
-        if before.ends_with('\n') || before.trim_end().len() + 1 <= before.len() {
+        if before.ends_with('\n') || before.trim_end().len() < before.len() {
             let trimmed_tail = before.trim_end();
-            if !trimmed_tail.is_empty() && !trimmed_tail.contains('"') && !trimmed_tail.contains('\u{201C}') {
+            if !trimmed_tail.is_empty()
+                && !trimmed_tail.contains('"')
+                && !trimmed_tail.contains('\u{201C}')
+            {
                 s = trimmed_tail;
             }
         }
@@ -1005,12 +1009,31 @@ You died for sinners just like me";
         let labels: Vec<_> = s.sections.iter().map(|sec| sec.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["Verse 1", "Pre-Chorus", "Chorus", "Post-Chorus", "Verse 2", "Outro"]
+            [
+                "Verse 1",
+                "Pre-Chorus",
+                "Chorus",
+                "Post-Chorus",
+                "Verse 2",
+                "Outro"
+            ]
         );
         for sec in &s.sections {
-            assert!(!sec.lyrics.contains("Mark Hall"), "leaked singer into {}", sec.label);
-            assert!(!sec.lyrics.contains("Megan Garrett"), "leaked singer into {}", sec.label);
-            assert!(!sec.lyrics.contains(']'), "leaked bracket into {}", sec.label);
+            assert!(
+                !sec.lyrics.contains("Mark Hall"),
+                "leaked singer into {}",
+                sec.label
+            );
+            assert!(
+                !sec.lyrics.contains("Megan Garrett"),
+                "leaked singer into {}",
+                sec.label
+            );
+            assert!(
+                !sec.lyrics.contains(']'),
+                "leaked bracket into {}",
+                sec.label
+            );
             assert!(!sec.lyrics.to_lowercase().contains("you might also like"));
         }
         assert!(s.sections[0].lyrics.starts_with("Jesus, friend of sinners"));
@@ -1020,7 +1043,10 @@ You died for sinners just like me";
         let md_genius = "[Verse 1: Mark Hall][Jesus, friend of sinners](https://genius.com/123)[Chorus: Mark Hall & Megan Garrett]Oh, Jesus, friend of sinners[Outro: Mark Hall]You died for sinners";
         let md = parse_plain_text(md_genius, "");
         assert_eq!(
-            md.sections.iter().map(|x| x.label.as_str()).collect::<Vec<_>>(),
+            md.sections
+                .iter()
+                .map(|x| x.label.as_str())
+                .collect::<Vec<_>>(),
             ["Verse 1", "Chorus", "Outro"]
         );
         assert_eq!(md.sections[0].lyrics, "Jesus, friend of sinners");

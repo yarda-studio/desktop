@@ -12,7 +12,8 @@
     "test": "node --test --experimental-strip-types \"src/**/*.test.ts\"",
     "version:sync": "node scripts/sync-version.mjs",
     "version:check": "node scripts/sync-version.mjs --check",
-    "check:secrets": "node scripts/check_secrets.js"
+    "check:secrets": "node scripts/check_secrets.js",
+    "sermon-ml:publish": "node scripts/publish-sermon-ml.mjs"
   },
   "dependencies": {
     "@fontsource-variable/hanken-grotesk": "^5.3.0",

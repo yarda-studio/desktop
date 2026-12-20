@@ -73,7 +73,7 @@ function itemContainsRef(item: ServiceItem, ref: VerseRef) {
 
 export default function LiveShowRunner() {
   const {
-    serviceOrder, clearServiceOrder, addToServiceOrder, setServiceOrderOpen, currentRef, setCurrentRef, primaryModule,
+    serviceOrder, clearServiceOrder, removeFromServiceOrder, reorderServiceOrder, addToServiceOrder, setServiceOrderOpen, currentRef, setCurrentRef, primaryModule,
     presentationActive,
     parallelModule, parallelMode, selectedStrongs, strongsGroup, strongsSource, displayPrefs, readingFontSize,
     activePresentationTheme,
@@ -144,7 +144,7 @@ export default function LiveShowRunner() {
   // Keep activeQueueItemId in sync if serviceOrder changes
   useEffect(() => {
     if (activeQueueItemId && !serviceOrder.some((it) => it.id === activeQueueItemId)) {
-      setActiveQueueItemId(serviceOrder[0]?.id ?? null);
+      setActiveQueueItemId(null);
     }
   }, [serviceOrder, activeQueueItemId]);
 
@@ -168,8 +168,96 @@ export default function LiveShowRunner() {
     y: number;
     hoverSlot: number | null;
   } | null>(null);
+  const [scheduleDrag, setScheduleDrag] = useState<{
+    fromIdx: number;
+    overIdx: number | null;
+    active: boolean;
+  } | null>(null);
+  const scheduleDragRef = useRef<{
+    fromIdx: number;
+    overIdx: number | null;
+    startX: number;
+    startY: number;
+    threshold: number;
+    active: boolean;
+  } | null>(null);
+  const scheduleDragSuppressClickRef = useRef(false);
+  const scheduleListRef = useRef<HTMLDivElement>(null);
   const topRowRef = useRef<HTMLDivElement>(null);
   const bottomRowRef = useRef<HTMLDivElement>(null);
+
+  // Pointer-based drag-and-drop for schedule verse cards (works reliably in Tauri WebView and browsers).
+  const scheduleDragPending = scheduleDrag !== null;
+  useEffect(() => {
+    if (!scheduleDragPending) return;
+    function findScheduleIndexAt(x: number, y: number): number | null {
+      const els = document.elementsFromPoint(x, y);
+      for (const el of els) {
+        if (el instanceof HTMLElement && el.dataset.scheduleIndex !== undefined) {
+          const parsed = Number(el.dataset.scheduleIndex);
+          if (Number.isInteger(parsed)) return parsed;
+        }
+      }
+      return null;
+    }
+    function onMove(ev: PointerEvent) {
+      const cur = scheduleDragRef.current;
+      if (!cur) return;
+      if (!cur.active && Math.hypot(ev.clientX - cur.startX, ev.clientY - cur.startY) <= cur.threshold) {
+        return;
+      }
+      const list = scheduleListRef.current;
+      if (list && list.scrollHeight > list.clientHeight) {
+        const rect = list.getBoundingClientRect();
+        if (ev.clientY < rect.top + 28) list.scrollTop -= 10;
+        else if (ev.clientY > rect.bottom - 28) list.scrollTop += 10;
+      }
+      const hit = findScheduleIndexAt(ev.clientX, ev.clientY);
+      const overIdx = hit !== null ? hit : cur.overIdx;
+      const updated = { ...cur, active: true, overIdx };
+      scheduleDragRef.current = updated;
+      setScheduleDrag({ fromIdx: updated.fromIdx, overIdx: updated.overIdx, active: true });
+    }
+    function onUp() {
+      const cur = scheduleDragRef.current;
+      scheduleDragRef.current = null;
+      setScheduleDrag(null);
+      if (cur?.active) {
+        scheduleDragSuppressClickRef.current = true;
+        window.setTimeout(() => {
+          scheduleDragSuppressClickRef.current = false;
+        }, 0);
+        if (cur.overIdx !== null && cur.overIdx !== cur.fromIdx) {
+          reorderServiceOrder(cur.fromIdx, cur.overIdx);
+        }
+      }
+    }
+    function onKey(ev: KeyboardEvent) {
+      if (ev.key === "Escape") {
+        scheduleDragRef.current = null;
+        setScheduleDrag(null);
+      }
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [scheduleDragPending, reorderServiceOrder]);
+
+  useEffect(() => {
+    if (!scheduleDrag?.active) return;
+    const prev = document.body.style.cursor;
+    document.body.style.cursor = "grabbing";
+    return () => {
+      document.body.style.cursor = prev;
+    };
+  }, [scheduleDrag?.active]);
 
   // Pointer-based drag-and-drop across all 6 slots (works reliably in Tauri WebView and browsers).
   useEffect(() => {
@@ -1101,7 +1189,7 @@ export default function LiveShowRunner() {
                     )}
                   </div>
                 </div>
-                <div data-tour="live-schedule-list" className="flex-1 min-h-0 overflow-y-auto px-[var(--c-sched-list-px,12px)] py-[var(--c-sched-list-py,8px)]">
+                <div ref={scheduleListRef} data-tour="live-schedule-list" className="flex-1 min-h-0 overflow-y-auto px-[var(--c-sched-list-px,12px)] py-[var(--c-sched-list-py,8px)]">
                   {serviceOrder.length === 0 ? (
                     <div className="p-3 text-center">
                       <p className="font-body-ui text-[12px] text-on-surface-variant leading-relaxed">
@@ -1109,37 +1197,103 @@ export default function LiveShowRunner() {
                       </p>
                     </div>
                   ) : (
-                    <ul className="space-y-1">
+                    <ul>
                       {serviceOrder.map((item, idx) => {
                         const isSelected = activeQueueItemId ? item.id === activeQueueItemId : idx === previewQueueIndex;
                         const isLive = itemContainsRef(item, currentRef);
+                        const itemLabel = serviceItemLabel(item);
+                        const isDraggingItem = Boolean(scheduleDrag?.active && scheduleDrag.fromIdx === idx);
+                        const isDropTarget = Boolean(
+                          scheduleDrag?.active &&
+                          scheduleDrag.overIdx === idx &&
+                          scheduleDrag.fromIdx !== idx,
+                        );
+                        const isDropAbove = isDropTarget && (scheduleDrag?.fromIdx ?? 0) > idx;
+                        const isDropBelow = isDropTarget && (scheduleDrag?.fromIdx ?? 0) < idx;
                         return (
-                          <li key={item.id} className="motion-item">
-                            <button
-                              onClick={() => selectQueueItem(item)}
-                              onDoubleClick={() => {
-                                selectQueueItem(item);
-                                sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0);
+                          <li key={item.id} data-schedule-index={idx} className="motion-item py-0.5">
+                            <div
+                              onPointerDown={(e) => {
+                                if (e.button !== 0 || serviceOrder.length < 2) return;
+                                const target = e.target as HTMLElement;
+                                if (target.closest("[data-no-drag]")) return;
+                                const fromGrip = Boolean(target.closest("[data-drag-grip]"));
+                                const next = {
+                                  fromIdx: idx,
+                                  overIdx: null,
+                                  startX: e.clientX,
+                                  startY: e.clientY,
+                                  threshold: fromGrip ? 2 : 5,
+                                  active: false,
+                                };
+                                scheduleDragRef.current = next;
+                                setScheduleDrag({ fromIdx: idx, overIdx: null, active: false });
                               }}
-                              title="Click to preview slides • Double-click to send live"
-                              className={`w-full text-left px-[var(--c-sched-card-px,10px)] py-[var(--c-sched-card-py,6px)] rounded-lg border transition-colors select-none ${
-                                isSelected ? "row-selected border-primary/30" : "border-transparent hover:bg-surface-container-low"
+                              className={`relative flex items-center gap-1.5 px-[var(--c-sched-card-px,10px)] py-[var(--c-sched-card-py,6px)] rounded-lg border transition-colors select-none ${
+                                isDraggingItem
+                                  ? "opacity-45 row-selected border-primary/40"
+                                  : isSelected
+                                  ? "row-selected border-primary/30"
+                                  : "border-transparent hover:bg-surface-container-low"
                               }`}
                             >
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-metadata-mono text-[11px] text-on-surface-variant">{idx + 1}</span>
-                                <span className={`font-body-ui text-[length:var(--c-sched-title,12.5px)] font-semibold truncate ${isSelected ? "text-primary" : "text-on-surface"}`}>
-                                  {serviceItemLabel(item)} {item.module ? `(${item.module})` : ""}
-                                </span>
-                                {isLive && (
-                                  <span className="font-body-ui font-medium text-[11px] text-error ml-auto shrink-0 flex items-center gap-1">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-error animate-pulse" />
-                                    Live
+                              {isDropAbove && (
+                                <div className="pointer-events-none absolute -top-0.5 left-2 right-2 h-0.5 rounded-full bg-primary" />
+                              )}
+                              {isDropBelow && (
+                                <div className="pointer-events-none absolute -bottom-0.5 left-2 right-2 h-0.5 rounded-full bg-primary" />
+                              )}
+                              <span
+                                data-drag-grip="true"
+                                title={serviceOrder.length > 1 ? "Drag to reorder" : undefined}
+                                aria-hidden="true"
+                                className={`shrink-0 flex items-center touch-none ${
+                                  serviceOrder.length > 1
+                                    ? "text-on-surface-variant/45 hover:text-on-surface-variant cursor-grab active:cursor-grabbing"
+                                    : "text-on-surface-variant/20"
+                                }`}
+                              >
+                                <span className="material-symbols-outlined text-[14px]">drag_indicator</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (scheduleDragSuppressClickRef.current) return;
+                                  selectQueueItem(item);
+                                }}
+                                onDoubleClick={() => {
+                                  if (scheduleDragSuppressClickRef.current) return;
+                                  selectQueueItem(item);
+                                  sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0);
+                                }}
+                                title="Click to preview slides • Double-click to send live • Drag to reorder"
+                                className="min-w-0 flex-1 text-left"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-metadata-mono text-[11px] text-on-surface-variant">{idx + 1}</span>
+                                  <span className={`font-body-ui text-[length:var(--c-sched-title,12.5px)] font-semibold truncate ${isSelected ? "text-primary" : "text-on-surface"}`}>
+                                    {itemLabel} {item.module ? `(${item.module})` : ""}
                                   </span>
-                                )}
-                              </div>
-                              <p className="font-body-ui text-[length:var(--c-sched-sub,12px)] text-on-surface-variant truncate mt-0.5 leading-tight">{item.text}</p>
-                            </button>
+                                  {isLive && (
+                                    <span className="font-body-ui font-medium text-[11px] text-error ml-auto shrink-0 flex items-center gap-1">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-error animate-pulse" />
+                                      Live
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="font-body-ui text-[length:var(--c-sched-sub,12px)] text-on-surface-variant truncate mt-0.5 leading-tight">{item.text}</p>
+                              </button>
+                              <button
+                                type="button"
+                                data-no-drag="true"
+                                onClick={() => removeFromServiceOrder(item.id)}
+                                title={`Delete ${itemLabel} from schedule`}
+                                aria-label={`Delete ${itemLabel} from schedule`}
+                                className="shrink-0 p-1 rounded-md text-on-surface-variant/70 hover:text-error hover:bg-error-container/70 transition-colors"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">delete</span>
+                              </button>
+                            </div>
                           </li>
                         );
                       })}

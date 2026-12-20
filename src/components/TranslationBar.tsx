@@ -166,13 +166,14 @@ export default function TranslationBar() {
   const setParallelMode = useAppStore((s) => s.setParallelMode);
   const parallelModule = useAppStore((s) => s.parallelModule);
   const setParallelModule = useAppStore((s) => s.setParallelModule);
+  const modulesModalOpen = useAppStore((s) => s.modulesModalOpen);
   const [bibles, setBibles] = useState<InstalledModule[]>([]);
 
   useEffect(() => {
     api.listInstalledModules()
       .then((mods) => setBibles(mods.filter((m) => m.category === "Bible")))
       .catch(() => {});
-  }, []);
+  }, [modulesModalOpen]);
 
   return (
     <div data-tour="live-translations" className="flex items-center gap-1.5 shrink-0">

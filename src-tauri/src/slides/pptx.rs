@@ -218,11 +218,17 @@ fn parse_theme_colors(xml: &str) -> HashMap<String, String> {
                     in_scheme = true;
                 } else if in_scheme && current_slot.is_none() {
                     current_slot = Some(local);
-                } else if in_scheme && current_slot.is_some() && (local == "srgbClr" || local == "sysClr") {
+                } else if in_scheme
+                    && current_slot.is_some()
+                    && (local == "srgbClr" || local == "sysClr")
+                {
                     let val = attr_val(&e, &["lastClr"]).or_else(|| attr_val(&e, &["val"]));
                     if let (Some(slot), Some(hex)) = (current_slot.as_ref(), val) {
                         if is_hex6(&hex) {
-                            map.insert(slot.to_ascii_lowercase(), format!("#{}", hex.to_ascii_lowercase()));
+                            map.insert(
+                                slot.to_ascii_lowercase(),
+                                format!("#{}", hex.to_ascii_lowercase()),
+                            );
                         }
                     }
                 }
@@ -233,7 +239,10 @@ fn parse_theme_colors(xml: &str) -> HashMap<String, String> {
                     let val = attr_val(&e, &["lastClr"]).or_else(|| attr_val(&e, &["val"]));
                     if let (Some(slot), Some(hex)) = (current_slot.as_ref(), val) {
                         if is_hex6(&hex) {
-                            map.insert(slot.to_ascii_lowercase(), format!("#{}", hex.to_ascii_lowercase()));
+                            map.insert(
+                                slot.to_ascii_lowercase(),
+                                format!("#{}", hex.to_ascii_lowercase()),
+                            );
                         }
                     }
                 }

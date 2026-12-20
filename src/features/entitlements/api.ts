@@ -243,6 +243,24 @@ const LICENSE_ERROR_MESSAGES: Array<[string, string]> = [
   ["forbidden_org_permission", "Only an organization owner or admin can activate a team license."],
 ];
 
+const PILOT_BILLING_MESSAGE =
+  "Online checkout opens in v1.0.0. During the pilot, activate a complimentary license key in Settings → Account.";
+
+export function formatBillingError(err: unknown, fallback = "Couldn't open checkout."): string {
+  const raw = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes("polar_access_token") ||
+    lower.includes("not configured") ||
+    lower.includes("no pro product is configured") ||
+    lower.includes("no team product is configured") ||
+    lower.includes("no_product_for_selection")
+  ) {
+    return PILOT_BILLING_MESSAGE;
+  }
+  return raw || fallback;
+}
+
 export function formatLicenseError(err: unknown): string {
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   const lower = raw.toLowerCase();

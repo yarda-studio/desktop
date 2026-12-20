@@ -47,6 +47,8 @@ export interface UiSlice {
   setIsFullscreen: (v: boolean) => void;
   settingsOpen: boolean;
   setSettingsOpen: (v: boolean) => void;
+  modulesModalOpen: boolean;
+  setModulesModalOpen: (v: boolean) => void;
   consoleCompactness: number;
   setConsoleCompactness: (value: number) => void;
   splitConsoleColumns: boolean;
@@ -82,6 +84,8 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSlice> = (set, get)
   setIsFullscreen: (isFullscreen) => set({ isFullscreen }),
   settingsOpen: false,
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  modulesModalOpen: false,
+  setModulesModalOpen: (modulesModalOpen) => set({ modulesModalOpen }),
   consoleCompactness: readConsoleCompactness(),
   setConsoleCompactness: (value) => {
     const consoleCompactness = clampCompactness(value);

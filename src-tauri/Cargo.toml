@@ -71,8 +71,10 @@ base64 = "0.22"
 symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# NDI output images the presentation window by its window number (macOS only).
+# NDI/OMT output images the presentation window by window number or WKWebView snapshot (macOS only).
 core-graphics = "0.25"
+objc2 = "0.6"
+block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSResponder"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

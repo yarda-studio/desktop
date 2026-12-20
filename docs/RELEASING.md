@@ -42,6 +42,29 @@ Do not go straight to a real version. Run the Build workflow by hand (Actions â†
 
 Also test the update path once: install the previous signed build, publish the new one, and check the app offers and installs it.
 
+## Updating Sermon ML artifacts
+
+Offline Sermon AI (`src-tauri/src/commands/sermon_ml.rs`) downloads its model files incrementally from `yarda-studio/desktop` (`sermon-ml-latest/sermon-ml-manifest.json`). Trained files live locally in `services/sermon-engine/ml/artifacts/` (gitignored) and are published separately from `v*` app releases.
+
+1. **Retrain (when changing models or data):** Run `services/sermon-engine/ml/colab_train_sermon_ml.ipynb` on a Colab T4 GPU (pull latest `main` first, and include any local `ml/captions/` or custom `calibration.json` settings if used), then extract the resulting `artifacts/` into `services/sermon-engine/ml/artifacts/`.
+2. **Dry-run & smoke-test locally:**
+   ```bash
+   npm run sermon-ml:publish -- --dry-run
+   ```
+   This runs `real_trained_artifacts_load_and_classify_when_present` and packages `dist-ml/` without touching GitHub.
+3. **Publish to GitHub Releases:**
+   ```bash
+   npm run sermon-ml:publish
+   # or pin compatibility / release notes explicitly:
+   npm run sermon-ml:publish -- --version 2026.12.20 --min-app 0.8.0 --notes "Updated calibration"
+   ```
+   This creates `sermon-ml-v<version>` with the `.gz` assets and updates `sermon-ml-latest` with `sermon-ml-manifest.json`, always using `--latest=false` so `v*` desktop app releases stay `Latest` for the Tauri updater and website.
+
+**Notes for future updates:**
+- **`--min-app`:** Defaults to `package.json`'s `version`. If the new ML pack still works with older app versions (no schema/model-format change in `sermon_ml.rs`), pass `--min-app <older-version>` so existing installs can still download it without updating the app first.
+- **Reranker:** `scripts/package-sermon-ml.mjs` currently packages `intent_gate.json`, `biencoder.onnx`, `verse_embeddings.npz`, `verse_meta.json`, `calibration.json`, and `bi_tokenizer/*`. If `calibration.json` ever enables `"use_reranker": true`, update `package-sermon-ml.mjs` to include `reranker.onnx` and `rr_tokenizer/` too.
+- **Rollback:** Because each version's `.gz` files live under its own `sermon-ml-v*` tag, you can roll back by downloading that tag's `sermon-ml-manifest.json` (or re-running `package-sermon-ml.mjs` with `--tag sermon-ml-v<old>`) and uploading it to `sermon-ml-latest` with `gh release upload sermon-ml-latest dist-ml/sermon-ml-manifest.json --repo yarda-studio/desktop --clobber`.
+
 ## Not done yet
 
 - Windows code signing (needs a certificate or a cloud signing service).

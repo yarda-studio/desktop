@@ -68,6 +68,15 @@ export const createServiceOrderSlice: StateCreator<AppState, [], [], ServiceOrde
     }),
   reorderServiceOrder: (fromIdx, toIdx) =>
     set((s) => {
+      if (
+        fromIdx < 0 ||
+        fromIdx >= s.serviceOrder.length ||
+        toIdx < 0 ||
+        toIdx >= s.serviceOrder.length ||
+        fromIdx === toIdx
+      ) {
+        return s;
+      }
       const next = [...s.serviceOrder];
       const [moved] = next.splice(fromIdx, 1);
       next.splice(toIdx, 0, moved);

@@ -484,7 +484,11 @@ impl SongDb {
         self.list_with_org(query, None)
     }
 
-    pub fn list_with_org(&self, query: Option<&str>, org_id: Option<&str>) -> Result<Vec<SongSummary>> {
+    pub fn list_with_org(
+        &self,
+        query: Option<&str>,
+        org_id: Option<&str>,
+    ) -> Result<Vec<SongSummary>> {
         let conn = self.conn();
         let cols = "s.id, s.title, s.author, s.ccli_number, s.favourite, s.updated_at, s.copyright, s.tags, s.org_id, s.remote_id, s.remote_version, s.source_hymn_id, s.source_hymn_hash";
         let q_trimmed = query.map(str::trim).filter(|q| !q.is_empty());
@@ -561,9 +565,10 @@ impl SongDb {
                     )
                 };
                 let mut stmt = conn.prepare(&sql)?;
-                let mut map_with_lyrics = |r: &rusqlite::Row| -> rusqlite::Result<(SongSummary, String)> {
-                    Ok((row_to_summary(r)?, r.get(13)?))
-                };
+                let mut map_with_lyrics =
+                    |r: &rusqlite::Row| -> rusqlite::Result<(SongSummary, String)> {
+                        Ok((row_to_summary(r)?, r.get(13)?))
+                    };
                 let candidates: Vec<(SongSummary, String)> = match org_id {
                     Some(oid) => stmt
                         .query_map([oid], &mut map_with_lyrics)?
@@ -1231,7 +1236,11 @@ impl SongDb {
                 .query_map([org_id], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
-                        (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?),
+                        (
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, String>(3)?,
+                        ),
                     ))
                 })?
                 .collect::<rusqlite::Result<HashMap<_, _>>>()?;
@@ -1471,10 +1480,16 @@ mod tests {
     #[test]
     fn fuzzy_search_handles_typos_apostrophes_and_ranks_title_above_lyrics() {
         let db = temp_db();
-        db.save(&song("Morning Praise", "We sing of God's faithfulness every morning"))
-            .unwrap();
-        db.save(&song("Great Is Thy Faithfulness", "Morning by morning new mercies I see"))
-            .unwrap();
+        db.save(&song(
+            "Morning Praise",
+            "We sing of God's faithfulness every morning",
+        ))
+        .unwrap();
+        db.save(&song(
+            "Great Is Thy Faithfulness",
+            "Morning by morning new mercies I see",
+        ))
+        .unwrap();
 
         // Apostrophe normalization: "gods" matches "God's"
         let gods_hits = db.list(Some("gods faithfullness")).unwrap();
@@ -1546,7 +1561,9 @@ mod tests {
     #[test]
     fn personal_song_sync_tracks_saves_deletes_and_remote_applies() {
         let db = temp_db();
-        let saved = db.save(&song("Blessed Assurance", "Jesus is mine")).unwrap();
+        let saved = db
+            .save(&song("Blessed Assurance", "Jesus is mine"))
+            .unwrap();
         let uuid = saved.sync_uuid.clone().unwrap();
 
         let pending = db.sync_pending(50).unwrap();

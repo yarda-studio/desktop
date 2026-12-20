@@ -1,13 +1,37 @@
 //! Tauri commands for discovering OMT LAN sources, managing the OMT runtime,
 //! and receiving audio for Live Listen speech-to-text and audio monitoring.
 
-use crate::omt::{self, ChannelMode, OmtAudioReceiver};
+use crate::ndi::capture;
+use crate::omt::{self, ChannelMode, OmtAudioReceiver, OmtVideoSender};
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 
 #[derive(Default)]
 pub struct OmtState(Mutex<Option<OmtAudioReceiver>>);
+
+#[derive(Default)]
+pub struct OmtVideoState(Mutex<Option<(String, OmtVideoSender)>>);
+
+impl OmtVideoState {
+    pub fn stop(&self) {
+        let old = self.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+        drop(old);
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OmtSendStatus {
+    pub supported: bool,
+    pub available: bool,
+    pub download_supported: bool,
+    pub running: bool,
+    pub name: String,
+    pub address: String,
+    pub connections: i32,
+    pub frames: u64,
+    pub error: Option<String>,
+}
 
 impl OmtState {
     pub fn stop(&self) {
@@ -143,12 +167,11 @@ pub async fn omt_start_receive(
 
     let mode = ChannelMode::parse(channel_mode.as_deref());
     let monitor = monitor_enabled.unwrap_or(false);
-    let receiver = tokio::task::spawn_blocking(move || {
-        OmtAudioReceiver::start(app, &address, mode, monitor)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())?;
+    let receiver =
+        tokio::task::spawn_blocking(move || OmtAudioReceiver::start(app, &address, mode, monitor))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
 
     {
         let mut slot = state.0.lock().unwrap_or_else(|p| p.into_inner());
@@ -192,4 +215,74 @@ pub async fn omt_set_monitor_enabled(
         rx.set_monitor_enabled(enabled);
     }
     Ok(())
+}
+
+fn build_send_status(state: &OmtVideoState) -> OmtSendStatus {
+    let supported = capture::SUPPORTED;
+    let available = supported && omt::runtime().is_ok();
+    let slot = state.0.lock().unwrap_or_else(|p| p.into_inner());
+    match slot.as_ref() {
+        Some((name, sender)) => {
+            let st = sender.status();
+            OmtSendStatus {
+                supported,
+                available,
+                download_supported: omt::download_supported(),
+                running: true,
+                name: name.clone(),
+                address: st.address,
+                connections: st.connections,
+                frames: st.frames,
+                error: st.error,
+            }
+        }
+        None => OmtSendStatus {
+            supported,
+            available,
+            download_supported: omt::download_supported(),
+            running: false,
+            name: String::new(),
+            address: String::new(),
+            connections: 0,
+            frames: 0,
+            error: None,
+        },
+    }
+}
+
+#[tauri::command]
+pub async fn omt_send_status(state: State<'_, OmtVideoState>) -> Result<OmtSendStatus, String> {
+    Ok(build_send_status(&state))
+}
+
+#[tauri::command]
+pub async fn omt_send_start(
+    name: Option<String>,
+    app: AppHandle,
+    state: State<'_, OmtVideoState>,
+) -> Result<OmtSendStatus, String> {
+    if !capture::SUPPORTED {
+        return Err("OMT video output isn't available on this operating system yet.".into());
+    }
+    let clean = super::ndi::clean_name(name.as_deref());
+    let old = state.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+    let name_for_sender = clean.clone();
+    let sender = tokio::task::spawn_blocking(move || {
+        drop(old);
+        OmtVideoSender::start(&name_for_sender, super::ndi::grabber(app))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    *state.0.lock().unwrap_or_else(|p| p.into_inner()) = Some((clean, sender));
+    Ok(build_send_status(&state))
+}
+
+#[tauri::command]
+pub async fn omt_send_stop(state: State<'_, OmtVideoState>) -> Result<OmtSendStatus, String> {
+    let old = state.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+    if let Some((_, sender)) = old {
+        let _ = tokio::task::spawn_blocking(move || drop(sender)).await;
+    }
+    Ok(build_send_status(&state))
 }

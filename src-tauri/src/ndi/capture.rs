@@ -78,6 +78,156 @@ pub fn capture_window(window_number: u32) -> Result<Frame> {
     })
 }
 
+/// Convert a `CGImageRef` returned by AppKit/WebKit into a tight BGRA `Frame`
+/// scaled cleanly to `target_width` (e.g. 1920px wide regardless of Retina backing scale).
+#[cfg(target_os = "macos")]
+fn cg_image_ptr_to_frame(cg_ptr: *const std::ffi::c_void, target_width: usize) -> Result<Frame> {
+    use core_graphics::base::{kCGBitmapByteOrder32Little, kCGImageAlphaPremultipliedFirst};
+    use core_graphics::geometry::{CGPoint, CGRect, CGSize};
+    use std::ffi::c_void;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGImageGetWidth(image: *const c_void) -> usize;
+        fn CGImageGetHeight(image: *const c_void) -> usize;
+        fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
+        fn CGColorSpaceRelease(space: *mut c_void);
+        fn CGBitmapContextCreate(
+            data: *mut c_void,
+            width: usize,
+            height: usize,
+            bits_per_component: usize,
+            bytes_per_row: usize,
+            space: *const c_void,
+            bitmap_info: u32,
+        ) -> *mut c_void;
+        fn CGContextDrawImage(ctx: *mut c_void, rect: CGRect, image: *const c_void);
+        fn CGContextRelease(ctx: *mut c_void);
+    }
+
+    if cg_ptr.is_null() {
+        return Err(AppError::Other(
+            "Could not capture the hidden presentation snapshot.".into(),
+        ));
+    }
+
+    // SAFETY: `cg_ptr` is a valid `CGImageRef` for the duration of this synchronous call.
+    unsafe {
+        let src_w = CGImageGetWidth(cg_ptr);
+        let src_h = CGImageGetHeight(cg_ptr);
+        if src_w == 0 || src_h == 0 {
+            return Err(AppError::Other(
+                "The hidden presentation view has no visible area yet.".into(),
+            ));
+        }
+
+        let out_w = target_width.max(1);
+        let out_h = ((out_w as f64) * (src_h as f64) / (src_w as f64))
+            .round()
+            .max(1.0) as usize;
+        let stride = out_w
+            .checked_mul(4)
+            .ok_or_else(|| AppError::Other("Snapshot frame is too wide.".into()))?;
+        let byte_len = stride
+            .checked_mul(out_h)
+            .ok_or_else(|| AppError::Other("Snapshot frame is too large.".into()))?;
+
+        let mut bgra = vec![0u8; byte_len];
+        for px in bgra.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+
+        let cs = CGColorSpaceCreateDeviceRGB();
+        if cs.is_null() {
+            return Err(AppError::Other("Could not prepare RGB color space.".into()));
+        }
+        let ctx = CGBitmapContextCreate(
+            bgra.as_mut_ptr().cast(),
+            out_w,
+            out_h,
+            8,
+            stride,
+            cs,
+            kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
+        );
+        if ctx.is_null() {
+            CGColorSpaceRelease(cs);
+            return Err(AppError::Other(
+                "Could not prepare bitmap context for hidden capture.".into(),
+            ));
+        }
+        CGContextDrawImage(
+            ctx,
+            CGRect::new(
+                &CGPoint::new(0.0, 0.0),
+                &CGSize::new(out_w as f64, out_h as f64),
+            ),
+            cg_ptr,
+        );
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(cs);
+
+        Ok(Frame {
+            width: out_w as u32,
+            height: out_h as u32,
+            bgra,
+        })
+    }
+}
+
+/// Request an off-screen snapshot from a hidden `WKWebView` on the main thread
+/// and send the resulting 1920px-wide BGRA `Frame` to `done`.
+///
+/// # Safety
+/// Must be invoked on the macOS main thread with a live `*mut WKWebView` pointer.
+#[cfg(target_os = "macos")]
+pub unsafe fn snapshot_wk_webview(
+    wk_ptr: *mut std::ffi::c_void,
+    done: std::sync::mpsc::SyncSender<Result<Frame>>,
+) {
+    use block2::RcBlock;
+    use objc2::{class, msg_send, runtime::AnyObject};
+    use std::ffi::c_void;
+
+    if wk_ptr.is_null() {
+        let _ = done.try_send(Err(AppError::Other(
+            "The presentation webview isn't ready yet.".into(),
+        )));
+        return;
+    }
+
+    let wk: *mut AnyObject = wk_ptr.cast();
+    let cfg: *mut AnyObject = msg_send![class!(WKSnapshotConfiguration), new];
+    if cfg.is_null() {
+        let _ = done.try_send(Err(AppError::Other(
+            "Could not create snapshot configuration.".into(),
+        )));
+        return;
+    }
+    let ns_width: *mut AnyObject = msg_send![class!(NSNumber), numberWithDouble: 1920.0f64];
+    let _: () = msg_send![cfg, setSnapshotWidth: ns_width];
+
+    let block = RcBlock::new(move |image: *mut AnyObject, error: *mut AnyObject| {
+        let res = if !error.is_null() || image.is_null() {
+            Err(AppError::Other(
+                "The hidden presentation view can't be captured right now.".into(),
+            ))
+        } else {
+            let cg_ptr: *const c_void = msg_send![
+                image,
+                CGImageForProposedRect: std::ptr::null_mut::<c_void>(),
+                context: std::ptr::null_mut::<c_void>(),
+                hints: std::ptr::null_mut::<c_void>()
+            ];
+            cg_image_ptr_to_frame(cg_ptr, 1920)
+        };
+        let _ = done.try_send(res);
+    });
+
+    let _: () = msg_send![wk, takeSnapshotWithConfiguration: cfg, completionHandler: &*block];
+    let _: () = msg_send![cfg, release];
+}
+
 /// A picture of the window with this Win32 `HWND` value (client area, BGRA).
 #[cfg(target_os = "windows")]
 pub fn capture_window(hwnd_raw: isize) -> Result<Frame> {

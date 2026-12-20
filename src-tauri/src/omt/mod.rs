@@ -6,10 +6,12 @@
 
 pub mod audio;
 pub mod ffi;
+pub mod output;
 pub mod receiver;
 pub mod runtime;
 
 pub use audio::ChannelMode;
+pub use output::OmtVideoSender;
 pub use receiver::{discover_sources, OmtAudioReceiver};
 pub use runtime::{
     download_supported, find_runtime_path, install_runtime, runtime, set_runtime_dir,

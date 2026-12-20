@@ -121,37 +121,37 @@ export const BackupsPanel: React.FC = () => {
   };
 
   return (
-    <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-5 bg-white dark:bg-zinc-900 shadow-sm">
-      <div className="flex items-center justify-between mb-4">
+    <div className="rounded-xl border border-outline-variant p-5 bg-surface-container-low/60">
+      <div className="flex items-center justify-between gap-3 mb-4">
         <div>
-          <h4 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+          <h4 className="font-body-ui text-sm font-semibold text-on-surface">
             Cloud Backups
           </h4>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+          <p className="font-body-ui text-xs text-on-surface-variant mt-0.5">
             Full snapshots of your Bible study database, songs, and presentation slides.
           </p>
         </div>
         <button
           disabled={loading}
           onClick={() => void handleBackupNow()}
-          className="px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50 transition-colors shadow-sm"
+          className="btn-primary px-3 py-1.5 font-body-ui text-xs font-semibold rounded-lg disabled:opacity-50 shrink-0"
         >
           {loading ? "Backing up…" : "Back up now"}
         </button>
       </div>
 
       {actionMessage && (
-        <div className="mb-4 text-xs font-medium px-3 py-2 rounded-md bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
+        <div className="mb-4 font-body-ui text-xs font-medium px-3 py-2 rounded-md bg-primary/10 text-primary">
           {actionMessage}
         </div>
       )}
 
       {confirmRestore && (
-        <div className="mb-4 p-3 rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-900/50 dark:bg-amber-950/30 text-xs">
-          <div className="font-semibold text-amber-900 dark:text-amber-200 mb-1">
+        <div className="mb-4 p-3 rounded-lg border border-error/30 bg-error/10 text-xs">
+          <div className="font-semibold text-on-surface mb-1">
             Confirm Restore
           </div>
-          <p className="text-amber-700 dark:text-amber-300 mb-3">
+          <p className="text-on-surface-variant mb-3">
             Restoring from this backup will replace current local bookmarks, notes, songs, and
             slides with the backup snapshot. Continue?
           </p>
@@ -159,14 +159,14 @@ export const BackupsPanel: React.FC = () => {
             <button
               disabled={loading}
               onClick={() => void handleRestore(confirmRestore)}
-              className="px-2.5 py-1 rounded bg-amber-600 text-white font-medium hover:bg-amber-500"
+              className="px-2.5 py-1 rounded bg-error text-on-error font-medium hover:opacity-90"
             >
               Confirm Restore
             </button>
             <button
               disabled={loading}
               onClick={() => setConfirmRestore(null)}
-              className="px-2.5 py-1 rounded border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              className="ctl px-2.5 py-1 rounded font-medium"
             >
               Cancel
             </button>
@@ -175,31 +175,31 @@ export const BackupsPanel: React.FC = () => {
       )}
 
       {backups.length === 0 ? (
-        <div className="text-xs text-zinc-500 dark:text-zinc-400 py-3 text-center border-t border-zinc-100 dark:border-zinc-800">
+        <div className="font-body-ui text-xs text-on-surface-variant py-3 text-center border-t border-outline-variant">
           No cloud backups yet. Click &quot;Back up now&quot; to create a restore point.
         </div>
       ) : (
-        <div className="divide-y divide-zinc-100 dark:divide-zinc-800 border-t border-zinc-100 dark:border-zinc-800">
+        <div className="divide-y divide-outline-variant border-t border-outline-variant">
           {backups.slice(0, 10).map((b) => (
             <div key={b.name} className="py-2.5 flex items-center justify-between text-xs">
               <div>
-                <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                <div className="font-body-ui font-medium text-on-surface">
                   {new Date(b.created_at).toLocaleString()}
                 </div>
-                <div className="text-zinc-500 text-[11px]">{formatBytes(b.size)}</div>
+                <div className="font-metadata-mono text-on-surface-variant text-[11px]">{formatBytes(b.size)}</div>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   disabled={loading}
                   onClick={() => setConfirmRestore(b.name)}
-                  className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                  className="text-primary hover:underline font-medium"
                 >
                   Restore
                 </button>
                 <button
                   disabled={loading}
                   onClick={() => void handleDelete(b.name)}
-                  className="text-zinc-400 hover:text-red-500 dark:hover:text-red-400"
+                  className="text-on-surface-variant hover:text-error transition-colors"
                   title="Delete backup"
                 >
                   Delete

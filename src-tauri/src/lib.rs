@@ -71,9 +71,11 @@ pub fn run() {
             // NDI output is off until the operator switches it on.
             app.manage(commands::NdiState::default());
 
-            // OMT audio receiver: optional LAN sound input for Live Listen & monitoring.
+            // OMT audio receiver & video sender: optional LAN/Wi-Fi sound input and live presentation output.
             omt::set_runtime_dir(data_dir.join("omt"));
             app.manage(commands::OmtState::default());
+            app.manage(commands::OmtVideoState::default());
+            app.manage(commands::VirtualOutputMode::default());
 
             // Phone remote: off unless the operator turned it on last time.
             let remote = remote::RemoteServer::load(&data_dir);
@@ -277,6 +279,9 @@ pub fn run() {
             commands::omt_stop_receive,
             commands::omt_set_channel_mode,
             commands::omt_set_monitor_enabled,
+            commands::omt_send_status,
+            commands::omt_send_start,
+            commands::omt_send_stop,
             commands::export_backup_to_file,
             commands::import_backup_from_file,
             commands::list_slides,
@@ -291,6 +296,8 @@ pub fn run() {
             commands::import_background_video,
             commands::list_monitors,
             commands::get_presentation_window_size,
+            commands::get_virtual_output_mode,
+            commands::set_virtual_output_mode,
             commands::list_marker_strongs,
             commands::open_presentation_window,
             commands::close_presentation_window,
@@ -326,6 +333,7 @@ pub fn run() {
             commands::stop_local_engine_sidecar();
             let _ = commands::stop_moonshine_stream_inner(app_handle);
             app_handle.state::<commands::OmtState>().stop();
+            app_handle.state::<commands::OmtVideoState>().stop();
             window_state::persist_on_exit(app_handle);
         }
     });

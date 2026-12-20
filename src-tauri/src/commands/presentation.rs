@@ -27,6 +27,34 @@ impl OutputVersion {
 /// Whether the background clock should tick into the output windows.
 pub struct ClockTicks(pub Arc<AtomicBool>);
 
+/// When true, `"presentation"` runs invisibly at 1920x1080 for OMT/NDI capture
+/// instead of opening a visible projector window on screen.
+#[derive(Default)]
+pub struct VirtualOutputMode(pub AtomicBool);
+
+#[tauri::command]
+pub async fn get_virtual_output_mode(
+    mode: State<'_, VirtualOutputMode>,
+) -> std::result::Result<bool, String> {
+    Ok(mode.0.load(Ordering::Acquire))
+}
+
+#[tauri::command]
+pub async fn set_virtual_output_mode(
+    app: AppHandle,
+    mode: State<'_, VirtualOutputMode>,
+    enabled: bool,
+) -> std::result::Result<(), String> {
+    let prev = mode.0.swap(enabled, Ordering::SeqCst);
+    if prev != enabled {
+        if let Some(w) = app.get_webview_window("presentation") {
+            let _ = w.close();
+            let _ = app.emit("presentation-closed", ());
+        }
+    }
+    Ok(())
+}
+
 /// Windows that mirror the live output: the congregation screen and the worship team's stage display.
 const OUTPUT_WINDOWS: [&str; 2] = ["presentation", "stage"];
 
@@ -172,10 +200,14 @@ pub async fn list_monitors(app: AppHandle) -> std::result::Result<Vec<MonitorInf
 #[tauri::command]
 pub async fn get_presentation_window_size(
     app: AppHandle,
+    mode: State<'_, VirtualOutputMode>,
 ) -> std::result::Result<Option<(f64, f64)>, String> {
     let Some(window) = app.get_webview_window("presentation") else {
         return Ok(None);
     };
+    if mode.0.load(Ordering::Acquire) {
+        return Ok(Some((1920.0, 1080.0)));
+    }
     let size = window.inner_size().map_err(|e| e.to_string())?;
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     Ok(Some((
@@ -184,16 +216,74 @@ pub async fn get_presentation_window_size(
     )))
 }
 
+#[cfg(target_os = "windows")]
+fn configure_offscreen_tool_window(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW,
+    };
+    if let Ok(hwnd) = window.hwnd() {
+        let hwnd = HWND(hwnd.0);
+        // SAFETY: `hwnd` is our own live Win32 window handle created on this thread.
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next = (ex & !(WS_EX_APPWINDOW.0 as isize))
+                | (WS_EX_TOOLWINDOW.0 as isize)
+                | (WS_EX_NOACTIVATE.0 as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn open_presentation_window(
     app: AppHandle,
+    mode: State<'_, VirtualOutputMode>,
     monitor_index: Option<usize>,
 ) -> std::result::Result<(), String> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
 
-    // If already open, just focus it
+    let invisible = mode.0.load(Ordering::Acquire);
+
+    // If already open, focus only when visible on a physical monitor.
     if let Some(w) = app.get_webview_window("presentation") {
-        let _ = w.set_focus();
+        if !invisible {
+            let _ = w.set_focus();
+        }
+        return Ok(());
+    }
+
+    if invisible {
+        let mut builder =
+            WebviewWindowBuilder::new(&app, "presentation", WebviewUrl::App("index.html".into()))
+                .title("Yarda Live")
+                .decorations(false)
+                .inner_size(1920.0, 1080.0)
+                .initialization_script("window.__SCRIPTURA_PRESENTATION__ = true;");
+
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.visible(false);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            builder = builder.skip_taskbar(true).position(-32000.0, -32000.0);
+        }
+
+        let window = builder.build().map_err(|e| e.to_string())?;
+        #[cfg(target_os = "windows")]
+        {
+            let _ = window.set_size(tauri::PhysicalSize::new(1920u32, 1080u32));
+            configure_offscreen_tool_window(&window);
+        }
+
+        let app_for_close = app.clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                let _ = app_for_close.emit("presentation-closed", ());
+            }
+        });
         return Ok(());
     }
 

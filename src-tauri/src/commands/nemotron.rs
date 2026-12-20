@@ -197,7 +197,9 @@ pub fn ensure_nemotron_runtime_installed(
     }
 
     let url = SHERPA_LIB_URL.ok_or_else(|| {
-        AppError::Other("Nemotron native streaming runtime is not packaged for this platform.".into())
+        AppError::Other(
+            "Nemotron native streaming runtime is not packaged for this platform.".into(),
+        )
     })?;
 
     let rt_dir = nemotron_runtime_dir(app)?;
@@ -272,8 +274,8 @@ pub fn ensure_nemotron_runtime_installed(
 
         let mut extracted_any = false;
         for entry_res in entries {
-            let mut entry =
-                entry_res.map_err(|e| AppError::Other(format!("Corrupt sherpa-onnx entry: {e}")))?;
+            let mut entry = entry_res
+                .map_err(|e| AppError::Other(format!("Corrupt sherpa-onnx entry: {e}")))?;
             if entry.header().entry_type().is_dir() {
                 continue;
             }
@@ -711,7 +713,10 @@ impl SherpaOnnxApi {
         }
     }
 
-    fn create_stream(&self, recognizer: *const c_void) -> std::result::Result<*const c_void, AppError> {
+    fn create_stream(
+        &self,
+        recognizer: *const c_void,
+    ) -> std::result::Result<*const c_void, AppError> {
         let ptr = unsafe {
             let sym = self
                 .lib
@@ -967,7 +972,12 @@ pub fn push_nemotron_audio_inner(
                 .lib
                 .get::<FnAcceptWaveform>(b"SherpaOnnxOnlineStreamAcceptWaveform\0")
                 .map_err(|e| AppError::Other(e.to_string()))?;
-            accept(stream_ptr, 16_000, audio_16k.as_ptr(), audio_16k.len() as i32);
+            accept(
+                stream_ptr,
+                16_000,
+                audio_16k.as_ptr(),
+                audio_16k.len() as i32,
+            );
         }
         api.decode_available(rec, stream_ptr)?;
         let text = api.get_text(rec, stream_ptr)?;
