@@ -76,6 +76,7 @@ pub async fn ndi_status(state: State<'_, NdiState>) -> Result<NdiStatus, String>
     Ok(status_of(&state))
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn not_open_error(app: &AppHandle) -> crate::types::AppError {
     use std::sync::atomic::Ordering;
     use tauri::Manager;

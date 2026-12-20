@@ -133,7 +133,7 @@ fn cg_image_ptr_to_frame(cg_ptr: *const std::ffi::c_void, target_width: usize) -
             .ok_or_else(|| AppError::Other("Snapshot frame is too large.".into()))?;
 
         let mut bgra = vec![0u8; byte_len];
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
 

@@ -4,6 +4,12 @@ All notable changes to Scriptura are listed here, newest first.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-20
+
+### Fixed
+- **Release build.** The desktop build failed because the Tauri npm packages and Rust crates were on different versions; they are aligned again (updater 2.14.1, API 2.12). v0.8.0 never published; 0.8.1 carries everything from it.
+- Linux/CI lint fixes for the invisible-output code and the Sermon AI model reader.
+
 ## [0.8.0] - 2026-12-20
 
 ### Added

@@ -255,7 +255,7 @@ pub async fn open_presentation_window(
     }
 
     if invisible {
-        let mut builder =
+        let builder =
             WebviewWindowBuilder::new(&app, "presentation", WebviewUrl::App("index.html".into()))
                 .title("Yarda Live")
                 .decorations(false)
@@ -263,13 +263,9 @@ pub async fn open_presentation_window(
                 .initialization_script("window.__SCRIPTURA_PRESENTATION__ = true;");
 
         #[cfg(target_os = "macos")]
-        {
-            builder = builder.visible(false);
-        }
+        let builder = builder.visible(false);
         #[cfg(target_os = "windows")]
-        {
-            builder = builder.skip_taskbar(true).position(-32000.0, -32000.0);
-        }
+        let builder = builder.skip_taskbar(true).position(-32000.0, -32000.0);
 
         let window = builder.build().map_err(|e| e.to_string())?;
         #[cfg(target_os = "windows")]

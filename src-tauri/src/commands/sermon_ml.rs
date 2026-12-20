@@ -753,8 +753,8 @@ fn read_f16_npz(path: &Path) -> std::result::Result<(usize, usize, Vec<f32>), Ap
 
     let payload = &raw[data_off..data_off + expected_bytes];
     let mut out = Vec::with_capacity(rows * cols);
-    for chunk in payload.chunks_exact(2) {
-        out.push(f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]])));
+    for chunk in payload.as_chunks::<2>().0 {
+        out.push(f16_to_f32(u16::from_le_bytes(*chunk)));
     }
     Ok((rows, cols, out))
 }
