@@ -35,6 +35,8 @@ interface LiveState {
   setPreviewIndex: (i: number) => void;
   /** Send a slide of the previewed song to the output (defaults to the previewed slide). */
   goLive: (index?: number) => void;
+  /** Preview song `id` if needed and immediately send its first slide live. */
+  goLiveSong: (id: number) => Promise<void>;
   stepLive: (delta: number) => void;
   setLiveIndex: (i: number) => void;
   /** Take the song off the live panel without touching the output. */
@@ -48,6 +50,9 @@ function slidesFor(song: Song): Slide[] {
 async function persist(ids: number[]) {
   try { await songsApi.setSchedule(ids); } catch (e) { console.error("[songs] failed to save schedule", e); }
 }
+
+// Guards against rapid clicks resolving an older preview fetch after a newer one.
+let previewSeq = 0;
 
 export const useSongsLive = create<LiveState>((set, get) => ({
   schedule: [],
@@ -133,15 +138,17 @@ export const useSongsLive = create<LiveState>((set, get) => ({
   },
 
   preview: async (id) => {
+    const seq = ++previewSeq;
     try {
       const song = await songsApi.get(id);
-      set({ previewId: id, previewSong: song, previewIndex: 0 });
+      if (seq === previewSeq) set({ previewId: id, previewSong: song, previewIndex: 0 });
     } catch (e) {
       console.error("[songs] failed to load song", e);
     }
   },
 
   previewGlobal: (hymn) => {
+    previewSeq++;
     const song = globalHymnToSong(hymn, readDefaultCollection());
     set({ previewId: null, previewSong: song, previewIndex: 0 });
   },
@@ -158,6 +165,13 @@ export const useSongsLive = create<LiveState>((set, get) => ({
       previewIndex: i,
       live: { songId: previewSong.id ?? 0, title: previewSong.title, copyright: previewSong.copyright, slides, index: i },
     });
+  },
+
+  goLiveSong: async (id) => {
+    if (get().previewId !== id || !get().previewSong) {
+      await get().preview(id);
+    }
+    if (get().previewId === id) get().goLive(0);
   },
 
   stepLive: (delta) => {

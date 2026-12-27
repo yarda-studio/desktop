@@ -11,15 +11,17 @@
 ///   <verse>, <chapter>, <div>, <p>, <lg>, <l>    → structural, generate whitespace if needed
 ///   All other tags → text content extracted, tag ignored
 use super::xml_text::TextRun;
-use crate::types::{Result, TextSpan};
+use super::Parsed;
+use crate::types::TextSpan;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
-pub fn parse(raw: &str) -> Result<Vec<TextSpan>> {
+pub fn parse(raw: &str) -> Parsed {
     let mut reader = Reader::from_str(raw);
     // Do NOT trim_text — single spaces between <w> tags are meaningful word separators
 
     let mut spans: Vec<TextSpan> = Vec::new();
+    let mut warning = None;
     let mut buf = Vec::new();
 
     // State
@@ -171,9 +173,10 @@ pub fn parse(raw: &str) -> Result<Vec<TextSpan>> {
                 }
             }
             Ok(Event::Eof) => break,
-            Err(_e) => {
-                // Log the error but don't fail — return what we have plus a fallback span
-                // TODO: surface parse errors as warnings rather than silently continuing
+            Err(e) => {
+                // Don't fail: return what was read so far (or the bare text if that is
+                // nothing) and let the caller, who knows which verse this is, log it.
+                warning = Some(format!("OSIS markup error, rest of verse skipped: {e}"));
                 if spans.is_empty() {
                     spans.push(TextSpan::plain(strip_xml_tags(raw)));
                 }
@@ -184,7 +187,10 @@ pub fn parse(raw: &str) -> Result<Vec<TextSpan>> {
         buf.clear();
     }
 
-    Ok(normalize_spans(spans))
+    Parsed {
+        spans: normalize_spans(spans),
+        warning,
+    }
 }
 
 /// Turn one run of text into a span carrying the current word and style state.
@@ -335,11 +341,19 @@ mod tests {
     use super::parse;
 
     #[test]
+    fn broken_markup_is_reported_and_keeps_the_text_before_it() {
+        let parsed = parse("In the beginning </w>God created");
+        assert_eq!(parsed.spans[0].text.trim(), "In the beginning");
+        assert!(parsed.warning.unwrap().contains("OSIS markup error"));
+        assert!(parse("In the beginning").warning.is_none());
+    }
+
+    #[test]
     fn keeps_entities_and_character_references_in_text() {
         let spans = parse(
             "He said &quot;Go&quot; &amp; left it&#8217;s &#x2014; done &lt;ok&gt; &apos;x&apos;",
         )
-        .unwrap();
+        .spans;
         let text: String = spans.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(
             text,
@@ -349,14 +363,14 @@ mod tests {
 
     #[test]
     fn an_unknown_entity_does_not_drop_the_text_around_it() {
-        let spans = parse("In the beginning&nbsp;God created").unwrap();
+        let spans = parse("In the beginning&nbsp;God created").spans;
         let text: String = spans.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(text, "In the beginningGod created");
     }
 
     #[test]
     fn an_entity_inside_a_tagged_word_stays_in_one_span() {
-        let spans = parse(r#"<w lemma="strong:G1">Tom &amp; Jerry</w>"#).unwrap();
+        let spans = parse(r#"<w lemma="strong:G1">Tom &amp; Jerry</w>"#).spans;
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "Tom & Jerry");
         assert_eq!(spans[0].strongs.as_ref().unwrap(), &vec!["G1".to_string()]);
@@ -367,7 +381,7 @@ mod tests {
         let spans = parse(
             r#"<w lemma="strong:H0853 strong:H01254" morph="strongMorph:TH8804">created</w>"#,
         )
-        .unwrap();
+        .spans;
 
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "created");
@@ -382,7 +396,7 @@ mod tests {
     fn does_not_leak_nested_word_metadata() {
         let spans =
             parse(r#"<w lemma="strong:G1">outer <w lemma="strong:G2">inner</w> outer</w> plain"#)
-                .unwrap();
+                .spans;
 
         assert_eq!(spans[0].strongs.as_ref().unwrap(), &vec!["G1".to_string()]);
         assert_eq!(spans[1].strongs.as_ref().unwrap(), &vec!["G2".to_string()]);
@@ -394,8 +408,7 @@ mod tests {
     fn flags_psalm_superscription_as_title_and_separates_it_from_verse_text() {
         let spans = parse(
             r#"<title canonical="true" type="psalm">To the chief Musician, A Psalm of David.</title>The fool hath said"#,
-        )
-        .unwrap();
+        ).spans;
 
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[0].text, "To the chief Musician, A Psalm of David.");

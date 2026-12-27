@@ -256,7 +256,7 @@ export default function ThemeCanvas({ draft, onChange, selected, onSelect, lockA
   );
 }
 
-function ToolButton({ icon, title, active, disabled, onClick }: { icon: string; title: string; active?: boolean; disabled?: boolean; onClick: () => void }) {
+export function ToolButton({ icon, title, active, disabled, onClick }: { icon: string; title: string; active?: boolean; disabled?: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
@@ -272,7 +272,7 @@ function ToolButton({ icon, title, active, disabled, onClick }: { icon: string; 
   );
 }
 
-function CanvasBox({ label, selected, style, children, onPointerDown, onResizePointerDown }: {
+export function CanvasBox({ label, selected, style, children, onPointerDown, onResizePointerDown }: {
   label: string;
   selected: boolean;
   style: React.CSSProperties; // may carry a background fill (lower-third bar)
@@ -303,7 +303,7 @@ function CanvasBox({ label, selected, style, children, onPointerDown, onResizePo
   );
 }
 
-function GridOverlay({ enabled, safeMargin, guides }: { enabled: GridSettings["enabled"]; safeMargin: number; guides: { x: number | null; y: number | null } }) {
+export function GridOverlay({ enabled, safeMargin, guides }: { enabled: GridSettings["enabled"]; safeMargin: number; guides: { x: number | null; y: number | null } }) {
   const line = (axis: "x" | "y", pct: number, key: string, color: string, dashed?: boolean, heavy?: boolean) => {
     const common: React.CSSProperties = dashed
       ? { backgroundImage: `repeating-linear-gradient(${axis === "x" ? "180deg" : "90deg"}, ${color} 0 6px, transparent 6px 12px)` }

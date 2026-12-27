@@ -1,8 +1,8 @@
 use crate::markup;
-use crate::sword::block::{decompress_zlib, read_u16_le, read_u32_le};
+use crate::sword::block::{decompress_zlib, read_u16_le, read_u32_le, slice_at};
 use crate::sword::conf::{BlockType, Compression, ModuleConf};
 use crate::sword::file_cache::FileCache;
-use crate::types::{AppError, ChapterText, Result, VerseText};
+use crate::types::{AppError, ChapterText, Result, TextSpan, VerseText};
 use crate::versification::{chapter_verse_count, ot_nt_split};
 /// SWORD Bible module reader.
 ///
@@ -83,15 +83,13 @@ impl<'a> BibleReader<'a> {
             if raw.is_empty() {
                 continue;
             }
-            match markup::parse(&raw, &self.conf.markup) {
-                Ok(spans) => verses.push(VerseText {
-                    book: book.to_string(),
-                    chapter,
-                    verse: i as u32 + 1,
-                    spans,
-                }),
-                Err(e) => log::warn!("markup error {book} {chapter}:{}: {e}", i + 1),
-            }
+            let verse = i as u32 + 1;
+            verses.push(VerseText {
+                book: book.to_string(),
+                chapter,
+                verse,
+                spans: self.parse_markup(&raw, book, chapter, verse),
+            });
         }
 
         Ok(ChapterText {
@@ -105,7 +103,7 @@ impl<'a> BibleReader<'a> {
     /// Single-verse lookup (used by cross-reference resolution and the FTS indexer).
     pub fn get_verse(&self, book: &str, chapter: u32, verse: u32) -> Result<VerseText> {
         let raw = self.raw_verse(book, chapter, verse)?;
-        let spans = markup::parse(&raw, &self.conf.markup)?;
+        let spans = self.parse_markup(&raw, book, chapter, verse);
         Ok(VerseText {
             book: book.to_string(),
             chapter,
@@ -170,7 +168,7 @@ impl<'a> BibleReader<'a> {
                 out.push(String::new());
                 continue;
             }
-            out.push(match bdt.get(data_off..data_off + size) {
+            out.push(match slice_at(&bdt, data_off, size) {
                 Some(b) => self.decode(b).unwrap_or_default(),
                 None => String::new(),
             });
@@ -246,7 +244,7 @@ impl<'a> BibleReader<'a> {
             let decompressed = if let Some(d) = block_cache.get(&block_num) {
                 d
             } else {
-                let bse = block_num * 12;
+                let bse = block_num.saturating_mul(12);
                 let boff = match read_u32_le(&bzs, bse) {
                     Some(v) => v as usize,
                     None => {
@@ -261,7 +259,7 @@ impl<'a> BibleReader<'a> {
                         continue;
                     }
                 };
-                let compressed = match bdt.get(boff..boff + blen) {
+                let compressed = match slice_at(&bdt, boff, blen) {
                     Some(b) => b,
                     None => {
                         out.push(String::new());
@@ -280,12 +278,10 @@ impl<'a> BibleReader<'a> {
                 }
             };
 
-            out.push(
-                match decompressed.get(verse_start..verse_start + verse_size) {
-                    Some(b) => self.decode(b).unwrap_or_default(),
-                    None => String::new(),
-                },
-            );
+            out.push(match slice_at(decompressed, verse_start, verse_size) {
+                Some(b) => self.decode(b).unwrap_or_default(),
+                None => String::new(),
+            });
         }
         Ok(out)
     }
@@ -326,8 +322,7 @@ impl<'a> BibleReader<'a> {
             return Ok(String::new());
         }
         self.decode(
-            bdt.get(off..off + size)
-                .ok_or_else(|| AppError::Sword("bdt out of range".into()))?,
+            slice_at(&bdt, off, size).ok_or_else(|| AppError::Sword("bdt out of range".into()))?,
         )
     }
 
@@ -367,23 +362,34 @@ impl<'a> BibleReader<'a> {
         if verse_size == 0 {
             return Ok(String::new());
         }
-        let bse = block_num * 12;
+        let bse = block_num.saturating_mul(12);
         let boff =
             read_u32_le(&bzs, bse).ok_or_else(|| AppError::Sword("bzs: offset".into()))? as usize;
         let blen =
             read_u32_le(&bzs, bse + 4).ok_or_else(|| AppError::Sword("bzs: size".into()))? as usize;
-        let compressed = bdt
-            .get(boff..boff + blen)
-            .ok_or_else(|| AppError::Sword("bdt: slice".into()))?;
+        let compressed =
+            slice_at(&bdt, boff, blen).ok_or_else(|| AppError::Sword("bdt: slice".into()))?;
         let decompressed = decompress_zlib(compressed)?;
         self.decode(
-            decompressed
-                .get(verse_start..verse_start + verse_size)
+            slice_at(&decompressed, verse_start, verse_size)
                 .ok_or_else(|| AppError::Sword("decomp: slice".into()))?,
         )
     }
 
     // ── Utilities ─────────────────────────────────────────────────────────────
+
+    /// Parse one verse, logging (with its module and reference) any markup that had to be
+    /// skipped. The readable part of the verse is still returned.
+    fn parse_markup(&self, raw: &str, book: &str, chapter: u32, verse: u32) -> Vec<TextSpan> {
+        let parsed = markup::parse(raw, &self.conf.markup);
+        if let Some(problem) = parsed.warning {
+            log::warn!(
+                "[markup] {}: {problem} | {book} {chapter}:{verse}",
+                self.conf.module_id
+            );
+        }
+        parsed.spans
+    }
 
     fn decode(&self, bytes: &[u8]) -> Result<String> {
         use crate::sword::conf::Encoding;

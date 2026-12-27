@@ -1,3 +1,5 @@
+import RichLyricText from "./RichLyricText";
+import { stripRichTags } from "./richText";
 import type { Slide } from "./slides";
 
 /**
@@ -7,7 +9,7 @@ import type { Slide } from "./slides";
 export default function SlideCanvas({
   slide, copyright, emptyHint, className = "",
 }: { slide: Slide | null; copyright?: string; emptyHint?: string; className?: string }) {
-  const lines = slide ? slide.text.split("\n") : [];
+  const lines = slide ? stripRichTags(slide.text).split("\n") : [];
   const longest = lines.reduce((m, l) => Math.max(m, l.length), 1);
   const fontCqw = Math.min(5.5, 36 / (Math.max(lines.length, 1) * 1.3), 92 / (longest * 0.55));
   return (
@@ -18,7 +20,7 @@ export default function SlideCanvas({
             className="m-0 whitespace-pre-wrap font-bold"
             style={{ fontSize: `${fontCqw}cqw`, lineHeight: 1.3 }}
           >
-            {slide.text}
+            <RichLyricText text={slide.text} />
           </p>
         ) : emptyHint ? (
           <p className="m-0 text-white/40 font-body-ui" style={{ fontSize: "3.2cqw" }}>

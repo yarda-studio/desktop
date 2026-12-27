@@ -1,39 +1,34 @@
 import type { SongSlidePayload } from "../../lib/presentation";
 import ThemeBackdrop from "../../components/ThemeBackdrop";
+import RichLyricText from "./RichLyricText";
 import {
+  computeSongFontSize,
   contrastingMutedColor,
   contrastingTextColor,
+  fontFamilyCss,
   isLightBackground,
   resolveThemeBackgroundHex,
 } from "../../lib/themeDraft";
 import type { PresentationTheme } from "../../lib/tauri";
 
-const FONT_FAMILY_CSS: Record<string, string> = {
-  system: `-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`,
-  serif: `Georgia, "Palatino Linotype", Palatino, serif`,
-  times: `"Times New Roman", Times, serif`,
-  mono: `"Courier New", Courier, monospace`,
-};
-
 /**
  * What the output screen shows for a song slide. Laid out against the stage's
- * CSS-pixel size (the real window, or the console thumbnail's virtual one), with
- * the font shrunk until the lines fit — styled by the active presentation theme
- * so songs and scripture share a look.
+ * CSS-pixel size (the real window, or the console thumbnail's virtual one),
+ * positioned inside the theme's text box and sized from `font_size` / `font_scale`.
  */
 export default function SongSlideStage({ slide, theme, stage }: {
   slide: SongSlidePayload;
   theme: PresentationTheme | null;
   stage: { w: number; h: number };
 }) {
-  const lines = slide.text.split("\n");
-  const longest = lines.reduce((m, l) => Math.max(m, l.length), 1);
-  const count = Math.max(lines.length, 1);
-  const base = stage.h * 0.085 * (theme?.font_scale ?? 1);
-  const fontSize = Math.max(
-    12,
-    Math.min(base, (stage.h * 0.72) / (count * 1.3), (stage.w * 0.9) / (longest * 0.52)),
-  );
+  const fontSize = computeSongFontSize(slide.text, theme, stage);
+  const lineHeight = 1 + (theme?.line_spacing ?? 0.3);
+  const letterSpacing = (theme?.letter_spacing ?? 0) * 0.1;
+
+  const boxX = theme?.verse_box_x ?? 6;
+  const boxY = theme?.verse_box_y ?? 10;
+  const boxW = theme?.verse_box_width ?? 88;
+  const boxH = theme?.verse_box_height ?? 78;
 
   const image = theme?.background_image;
   const dim = theme?.background_image_dim ?? 0;
@@ -53,20 +48,31 @@ export default function SongSlideStage({ slide, theme, stage }: {
   return (
     <div className="output-backdrop h-full w-full relative isolate overflow-hidden select-none" style={backdrop}>
       <ThemeBackdrop video={theme?.background_video} dim={dim} />
-      <div className="absolute inset-0 flex items-center justify-center" style={{ padding: `0 ${stage.w * 0.05}px ${stage.h * 0.06}px` }}>
+      <div
+        className="absolute flex items-center overflow-hidden"
+        style={{
+          left: `${boxX}%`,
+          top: `${boxY}%`,
+          width: `${boxW}%`,
+          height: `${boxH}%`,
+          background: theme?.verse_box_fill || undefined,
+          padding: theme?.verse_box_fill ? "0 1.2%" : undefined,
+        }}
+      >
         <p
-          className="m-0 whitespace-pre-wrap"
+          className="m-0 w-full whitespace-pre-wrap"
           style={{
             fontSize,
-            lineHeight: 1.3,
+            lineHeight,
+            letterSpacing: letterSpacing ? `${letterSpacing.toFixed(3)}em` : undefined,
             textAlign: (theme?.text_align as React.CSSProperties["textAlign"]) ?? "center",
             color: textColor,
-            fontFamily: FONT_FAMILY_CSS[theme?.font_family ?? "system"] ?? FONT_FAMILY_CSS.system,
+            fontFamily: fontFamilyCss(theme?.font_family ?? "system"),
             fontWeight: theme?.text_font_weight ?? 700,
             textShadow: theme?.text_shadow && !lightBg ? "0 2px 12px rgba(0,0,0,.75)" : undefined,
           }}
         >
-          {slide.text}
+          <RichLyricText text={slide.text} />
         </p>
       </div>
       {slide.copyright && (

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo } from "react";
+import { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { useAppStore } from "../store/app";
 import { useWebOutput } from "../features/remote/webOutput";
 import { useSheetVisibility } from "../hooks/useSheetVisibility";
@@ -7,7 +7,9 @@ import { useStrongsPages } from "../features/strongs/useStrongsPages";
 import { useBuiltinLexicons, isLexiconOn } from "../features/lexicons/builtinLexiconStore";
 import { cleanLexiconLabel, getLexiconLanguage } from "../features/lexicons/lexiconUtils";
 import type { StrongsStage } from "../features/strongs/pagination";
+import type { StrongsVerse } from "../features/strongs/strongsVerse";
 import type { PresentationTheme } from "../lib/tauri";
+import Dropdown from "./Dropdown";
 import { findBooks } from "../data/books";
 
 // 0 means "never explicitly set" (the persisted preference's own default) —
@@ -17,26 +19,6 @@ import { findBooks } from "../data/books";
 // pixel height persists from then on and this sentinel never applies again.
 function resolveHeight(stored: number): number {
   return stored || Math.round(window.innerHeight * 0.5);
-}
-
-/** Below this panel height (px) the docked lookup stops pinning its header: pinned, the header
- *  would leave the body too cramped, so it scrolls cleanly with the content instead. */
-const SHORT_COLUMN = 340;
-
-/** True while the element is shorter than `limit`, kept current as the window or panes are resized. */
-function useShorterThan(ref: React.RefObject<HTMLElement>, limit: number, active: boolean): boolean {
-  const [short, setShort] = useState(false);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!active || !el) return;
-    const update = () => setShort(el.getBoundingClientRect().height < limit);
-    update();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [ref, limit, active]);
-  return short;
 }
 
 function useDraggableHeight(initial: number, onCommit: (h: number) => void) {
@@ -448,7 +430,7 @@ const LEXICON_PILLS: Record<"H" | "G", LexiconPill[]> = {
  * The operator's interactive lexicon view. The audience never sees this — the
  * output screen renders StrongsLive, and only once the operator presses "Show
  * on output". `docked` fills its parent (the Live Show console's Preview
- * column) instead of floating over the page. `output`, when given, is the
+ * column, below the previewed verses) instead of floating over the page. `output`, when given, is the
  * output screen's size and theme: it enables the Show/Clear and page controls,
  * paginated exactly as the output will lay the text out.
  */
@@ -474,7 +456,12 @@ export default function StrongsSheet({ docked = false, output }: {
     setStrongsLive,
     strongsPage,
     setStrongsPage,
+    strongsDoc,
     setStrongsDoc,
+    strongsVerse,
+    setStrongsVerse,
+    strongsLayout,
+    setStrongsLayout,
     presentationActive,
   } = useAppStore();
   const webOutputEnabled = useWebOutput((s) => s.status.enabled);
@@ -483,9 +470,6 @@ export default function StrongsSheet({ docked = false, output }: {
   // Docked in the live console, readingFontSize is the *output's* projector-sized
   // text — far too large for an operator panel — so it gets a fixed UI size.
   const bodyFontSize = docked ? 16 : readingFontSize;
-  const wrapRef = useRef<HTMLDivElement>(null);
-  // Re-measured whenever the lookup opens, since the sheet draws nothing while it is closed.
-  const shortColumn = useShorterThan(wrapRef, SHORT_COLUMN, docked && selectedStrongs !== null);
 
   const handleRefClick = useCallback(
     (target: string, label: string) => {
@@ -501,9 +485,10 @@ export default function StrongsSheet({ docked = false, output }: {
   // the sheet — each entry is a snapshot of what was on screen *before*
   // that click, so Back can restore it exactly (including multi-number
   // phrase groups, not just a single Strong's number).
-  const [history, setHistory] = useState<{ number: string | null; group: string[] | null }[]>([]);
+  const [history, setHistory] = useState<{ number: string | null; group: string[] | null; verse: StrongsVerse | null }[]>([]);
   const [showMarkers, setShowMarkers] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
+  const [showFullEntry, setShowFullEntry] = useState(false);
   const bodyScrollRef = useRef<HTMLDivElement>(null);
 
   const isOpen = selectedStrongs !== null;
@@ -559,6 +544,8 @@ export default function StrongsSheet({ docked = false, output }: {
     output?.stage ?? null,
     output?.theme ?? null,
     displayPrefs,
+    strongsVerse,
+    strongsLayout === "verse",
   );
   const activePage = Math.min(strongsPage, Math.max(0, pages.length - 1));
 
@@ -573,8 +560,8 @@ export default function StrongsSheet({ docked = false, output }: {
     if (!publishes || !doc || loading) return;
     // Zustand notifies on every set, and this component re-renders on any
     // store change — so only write when it would actually change something.
-    if (useAppStore.getState().strongsDoc !== doc) setStrongsDoc(doc);
-  }, [publishes, doc, loading, selectedStrongs, setStrongsDoc]);
+    if (strongsDoc !== doc) setStrongsDoc(doc);
+  }, [publishes, doc, loading, strongsDoc, setStrongsDoc]);
 
   // Closing the output takes the lookup off it — otherwise it would
   // jump back on screen the next time an output opens.
@@ -590,12 +577,13 @@ export default function StrongsSheet({ docked = false, output }: {
       // to — so Back returns to it. Skipped when nothing was on screen yet
       // (the sheet's very first open), since there's nothing to go back to.
       if (selectedStrongs) {
-        setHistory((h) => [{ number: selectedStrongs, group: strongsGroup }, ...h]);
+        setHistory((h) => [{ number: selectedStrongs, group: strongsGroup, verse: strongsVerse }, ...h]);
       }
       setStrongsGroup(null);
       setSelectedStrongs(num);
+      // Another word's entry has no place in this verse, so it is shown on its own.
     },
-    [selectedStrongs, strongsGroup, setSelectedStrongs, setStrongsGroup]
+    [selectedStrongs, strongsGroup, strongsVerse, setSelectedStrongs, setStrongsGroup]
   );
 
   const goBack = useCallback(() => {
@@ -604,7 +592,8 @@ export default function StrongsSheet({ docked = false, output }: {
     setHistory(rest);
     setStrongsGroup(prev.group);
     setSelectedStrongs(prev.number);
-  }, [history, setSelectedStrongs, setStrongsGroup]);
+    setStrongsVerse(prev.verse);
+  }, [history, setSelectedStrongs, setStrongsGroup, setStrongsVerse]);
 
   const close = useCallback(() => {
     setSelectedStrongs(null);
@@ -616,13 +605,15 @@ export default function StrongsSheet({ docked = false, output }: {
   useEffect(() => {
     setShowMarkers(false);
     setShowUsage(false);
+    setShowFullEntry(false);
   }, [selectedStrongs, strongsGroup, source]);
 
   // Escape key closes sheet
   useEffect(() => {
     if (!isOpen) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") {
+      // An open source menu takes the first Escape.
+      if (e.key === "Escape" && !document.querySelector("[data-dropdown-portal]")) {
         e.stopPropagation();
         close();
       }
@@ -635,6 +626,16 @@ export default function StrongsSheet({ docked = false, output }: {
   useEffect(() => {
     bodyScrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
   }, [selectedStrongs, strongsGroup, source]);
+
+  // Stepping pages from the strip or the keyboard keeps the current one in view.
+  useEffect(() => {
+    const body = bodyScrollRef.current;
+    const card = docked && body?.querySelector<HTMLElement>(`[data-page="${activePage}"]`);
+    if (!body || !card) return;
+    // Page 1 goes right to the top, so the line above it shows too.
+    if (activePage === 0) body.scrollTop = 0;
+    else body.scrollTop += card.getBoundingClientRect().top - body.getBoundingClientRect().top - 6;
+  }, [docked, activePage]);
 
   // PageUp / PageDown step the output's page while Strong's is on screen.
   useEffect(() => {
@@ -678,15 +679,14 @@ export default function StrongsSheet({ docked = false, output }: {
 
   if (!isOpen) return null;
 
-  // The source tabs and the output controls are the same in both layouts (the
-  // floating sheet puts them on two rows, the docked panel on one wrapping row).
+  // Floating sheet only: docked, the sources are a menu and the output controls sit in the strip below.
   const sourcePills = (
     <>
       {allPills.map((pill) => (
         <button
           key={pill.id}
           type="button"
-          className={`${docked ? "px-2 py-0.5 text-[11.5px]" : "px-3 py-1 text-[12px]"} rounded-md font-body-ui font-medium transition-colors whitespace-nowrap ${
+          className={`px-3 py-1 text-[12px] rounded-md font-body-ui font-medium transition-colors whitespace-nowrap ${
             source.toLowerCase() === pill.id.toLowerCase()
               ? "btn-primary"
               : "ctl text-on-surface-variant"
@@ -706,20 +706,32 @@ export default function StrongsSheet({ docked = false, output }: {
           type="button"
           disabled={!outputActive || loading || !entry || !doc}
           onClick={() => setStrongsLive(!strongsLive)}
-          className={`flex items-center gap-1.5 ${docked ? "px-2 py-0.5 text-[11.5px]" : "px-3 py-1 text-[12px]"} rounded-md font-body-ui font-bold whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+          className={`flex items-center gap-1.5 px-3 py-1 text-[12px] rounded-md font-body-ui font-bold whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
             strongsLive ? "btn-primary" : "ctl text-on-surface"
           }`}
-          title={outputActive ? "Show this lookup full screen on the output (PageUp / PageDown step its pages)" : "Open the output window or enable web output first"}
+          title={outputActive ? `Show this lookup on the output${strongsVerse && strongsLayout === "verse" ? ", under its verse" : ""} (PageUp / PageDown step its pages)` : "Open the output window or enable web output first"}
         >
           <span className="material-symbols-outlined !text-[15px]">{strongsLive ? "cancel_presentation" : "cast"}</span>
           {strongsLive ? "On output — Clear" : "Show on output"}
         </button>
-        {!docked && !outputActive && (
+        {!outputActive && (
           <span className="font-body-ui text-[11px] text-on-surface-variant mt-0.5">
             Open the output window or enable web output to show this on screen
           </span>
         )}
       </div>
+      {strongsVerse && (
+        <button
+          type="button"
+          onClick={() => setStrongsLayout(strongsLayout === "verse" ? "full" : "verse")}
+          aria-pressed={strongsLayout === "verse"}
+          className={`flex items-center gap-1 px-3 py-1 text-[12px] rounded-md font-body-ui font-medium whitespace-nowrap ${strongsLayout === "verse" ? "ctl-active" : "ctl text-on-surface-variant"}`}
+          title={strongsLayout === "verse" ? "The verse stays on the output above the definition. Click for the definition only" : "The definition fills the output. Click to keep the verse above it"}
+        >
+          <span className="material-symbols-outlined !text-[15px]">splitscreen</span>
+          With verse
+        </button>
+      )}
       {pages.length > 0 && (
         <div className="ml-auto flex items-center gap-1">
           <button
@@ -762,9 +774,8 @@ export default function StrongsSheet({ docked = false, output }: {
 
       {/* Sheet */}
       <div
-        ref={wrapRef}
         className={docked
-          ? `flex-1 min-h-0 flex flex-col ${shortColumn ? "overflow-y-auto" : "overflow-hidden"}`
+          ? "flex-1 min-h-0 flex flex-col overflow-hidden"
           : `fixed bottom-3 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] flex flex-col transition-all duration-300 ease-out glass glass-strong rounded-3xl ${
               visible ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0"
             }`}
@@ -784,18 +795,45 @@ export default function StrongsSheet({ docked = false, output }: {
           </div>
         )}
 
-        {/* Header and controls. When docked in a tall column they stay pinned while the
-            body scrolls; in a short column everything scrolls together as one sheet. */}
-        <div className={docked ? "shrink-0 bg-surface" : "contents"}>
-        <div className={`border-b border-outline-variant shrink-0 ${docked ? "px-3 pt-2 pb-1.5" : "px-4 sm:px-6 pt-2 pb-4"}`}>
+        {docked ? (
+          // One row, so the definition gets the height. Sending it to the output is in the strip below.
+          <div className="shrink-0 h-9 flex items-center gap-2 pl-3 pr-1.5 border-b border-outline-variant bg-surface">
+            <span dir="auto" className="min-w-0 truncate font-body-reading font-semibold text-[17px] leading-none text-primary" title={entry?.transliteration || undefined}>
+              {entry?.lemma ?? (loading ? "…" : "")}
+            </span>
+            <span className="tag-strongs shrink-0" title={`Strong's ${entry?.number ?? selectedStrongs}`}>{entry?.number ?? selectedStrongs}</span>
+            <div className="ml-auto shrink-0 w-[112px]">
+              <Dropdown
+                size="compact"
+                align="right"
+                ariaLabel="Lexicon"
+                value={allPills.find((p) => p.id.toLowerCase() === source.toLowerCase())?.id ?? source}
+                onChange={setSource}
+                options={allPills.map((p) => ({ value: p.id, label: p.label }))}
+              />
+            </div>
+            <div className="shrink-0 flex items-center">
+              {history.length > 0 && (
+                <button type="button" className="p-1 flex rounded text-secondary hover:bg-surface-container-low" title="Back to previous word" aria-label="Back to previous word" onClick={goBack}>
+                  <span className="material-symbols-outlined !text-[17px]">arrow_back</span>
+                </button>
+              )}
+              <button type="button" className="p-1 flex rounded text-secondary hover:bg-surface-container-low" title="Close (Esc)" aria-label="Close" onClick={close}>
+                <span className="material-symbols-outlined !text-[18px]">close</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+        <>
+        <div className="border-b border-outline-variant shrink-0 px-4 sm:px-6 pt-2 pb-4">
           <div className="flex items-start justify-between gap-4">
             <div className="flex-1 min-w-0">
               {loading ? (
                 <div className="h-7 w-32 bg-surface-container-low rounded animate-pulse" />
               ) : entry ? (
                 <div>
-                  <div className={`flex items-baseline gap-x-2.5 flex-wrap ${docked ? "mb-0.5" : "mb-1.5"}`}>
-                    <span className={`font-body-reading font-semibold text-primary leading-tight ${docked ? "text-[20px]" : "text-[24px] sm:text-[28px]"}`}>
+                  <div className="flex items-baseline gap-x-2.5 flex-wrap mb-1.5">
+                    <span className="font-body-reading font-semibold text-primary leading-tight text-[24px] sm:text-[28px]">
                       {entry.lemma}
                     </span>
                     {entry.transliteration && (
@@ -811,6 +849,11 @@ export default function StrongsSheet({ docked = false, output }: {
                     {entry.part_of_speech && (
                       <span className="font-body-ui text-[12px] text-on-surface-variant italic">
                         {entry.part_of_speech}
+                      </span>
+                    )}
+                    {strongsVerse && (
+                      <span className="font-metadata-mono text-[11px] text-on-surface-variant">
+                        {strongsVerse.ref.book} {strongsVerse.ref.chapter}:{strongsVerse.ref.verse}
                       </span>
                     )}
                     {entry.is_untranslated_marker && (
@@ -853,15 +896,6 @@ export default function StrongsSheet({ docked = false, output }: {
         </div>
 
 
-          {docked ? (
-            // One wrapping row: the source tabs, then the output controls, which drop to a
-            // second line when the column is too narrow for both.
-            <div className="flex flex-wrap items-center gap-1 px-3 py-1.5 border-b border-outline-variant">
-              {sourcePills}
-              {outputControls && <div className="ml-auto flex items-center gap-1.5">{outputControls}</div>}
-            </div>
-          ) : (
-            <>
               {/* Lexicon source switcher — compare our bundled Strong's data
                   against richer companion lexicons for the same number. */}
               <div className="flex flex-wrap items-center gap-1.5 px-4 sm:px-6 py-2.5 border-b border-outline-variant shrink-0">
@@ -873,12 +907,11 @@ export default function StrongsSheet({ docked = false, output }: {
                   {outputControls}
                 </div>
               )}
-            </>
-          )}
-        </div>
+        </>
+        )}
 
         {/* Body */}
-        <div ref={bodyScrollRef} className={docked && shortColumn ? "shrink-0" : "flex-1 min-h-0 overflow-y-auto"}>
+        <div ref={bodyScrollRef} className="flex-1 min-h-0 overflow-y-auto">
           {loading && (
             <div className="flex items-center justify-center h-32">
               <span className="font-body-ui text-body-ui text-on-surface-variant">
@@ -923,36 +956,43 @@ export default function StrongsSheet({ docked = false, output }: {
           )}
 
           {!loading && !error && entry && (
-            <div className={docked ? "px-3 py-3 space-y-4" : "px-6 py-5 space-y-5"}>
+            <div className={docked ? "px-3 py-2 space-y-2.5" : "px-6 py-5 space-y-5"}>
+              {docked && (
+                <p className="font-body-ui text-[11.5px] text-on-surface-variant">
+                  {[entry.transliteration, entry.part_of_speech, strongsVerse && `${strongsVerse.ref.book} ${strongsVerse.ref.chapter}:${strongsVerse.ref.verse}`, entry.is_untranslated_marker && "Grammatical marker"].filter(Boolean).join(" · ")}
+                </p>
+              )}
               {output && pages.length > 0 && (
                 <section>
-                  <style>{`.strongs-card .sref{color:var(--color-primary, #8ab4f8)}.strongs-card b{font-weight:700}`}</style>
-                  <p className="font-body-ui font-medium text-[12px] text-on-surface-variant mb-2">
+                  <style>{`.strongs-card .sref{color:rgb(var(--col-primary))}.strongs-card b{font-weight:700}`}</style>
+                  {/* Docked, height is scarce and the strip below already counts the pages. */}
+                  {!docked && <p className="font-body-ui font-medium text-[12px] text-on-surface-variant mb-2">
                     Output pages — {pages.length}
-                  </p>
+                  </p>}
                   <div className="space-y-1.5">
                     {pages.map((html, i) => {
                       const active = i === activePage;
                       return (
                         <div
                           key={i}
+                          data-page={i}
                           role="button"
                           tabIndex={0}
                           onClick={() => setStrongsPage(i)}
-                          onDoubleClick={() => { setStrongsPage(i); if (presentationActive && doc) setStrongsLive(true); }}
+                          onDoubleClick={() => { setStrongsPage(i); if (outputActive && doc) setStrongsLive(true); }}
                           onKeyDown={(e) => {
                             if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setStrongsPage(i); }
                           }}
                           title="Click to select • Double-click to show on output"
-                          className={`flex items-start gap-2.5 px-3 py-2 rounded-lg border transition-colors cursor-pointer select-none ${
+                          className={`flex items-start ${docked ? "gap-2 px-2.5 py-1.5" : "gap-2.5 px-3 py-2"} rounded-lg border transition-colors cursor-pointer select-none ${
                             active ? "row-selected border-primary/40" : "border-outline-variant/50 hover:bg-surface-container-low"
                           }`}
                         >
                           <span className={`font-metadata-mono text-[12px] shrink-0 mt-0.5 ${active ? "text-primary font-bold" : "text-on-surface-variant"}`}>{i + 1}</span>
                           <div className="min-w-0 flex-1">
-                            <p className={`font-body-ui text-[12px] font-bold ${active ? "text-primary" : "text-on-surface"}`}>
+                            {!docked && <p className={`font-body-ui text-[12px] font-bold ${active ? "text-primary" : "text-on-surface"}`}>
                               Strong's {entry.number} · {i + 1}/{pages.length}
-                            </p>
+                            </p>}
                             <div
                               className="strongs-card font-body-reading text-[13px] leading-snug text-on-surface mt-0.5"
                               dangerouslySetInnerHTML={{ __html: html }}
@@ -1023,7 +1063,7 @@ export default function StrongsSheet({ docked = false, output }: {
                     to name a *different*, earlier Strong's number as the
                     true etymological root, which we don't have as separate
                     structured data. */}
-                <section>
+                {!docked && <section>
                   <p className="font-body-ui font-medium text-[12px] text-on-surface-variant mb-2">
                     Headword
                   </p>
@@ -1037,7 +1077,7 @@ export default function StrongsSheet({ docked = false, output }: {
                       </span>
                     )}
                   </div>
-                </section>
+                </section>}
 
                 {etymology && (
                   <section>
@@ -1060,7 +1100,19 @@ export default function StrongsSheet({ docked = false, output }: {
                   </section>
                 )}
 
-                {entry.long_def && (
+                {/* Docked, the pages above already hold the whole definition; this copy adds the clickable links. */}
+                {docked && pages.length > 0 && entry.long_def && (
+                  <button
+                    type="button"
+                    className="w-full flex items-center justify-between px-3 py-2 rounded ctl text-on-surface-variant font-body-ui font-medium text-[12px] transition-colors"
+                    aria-expanded={showFullEntry}
+                    onClick={() => setShowFullEntry((v) => !v)}
+                  >
+                    <span>Full entry with links</span>
+                    <span className="material-symbols-outlined text-[16px]">{showFullEntry ? "expand_less" : "expand_more"}</span>
+                  </button>
+                )}
+                {entry.long_def && (!docked || pages.length === 0 || showFullEntry) && (
                   <section>
                     <p className="font-body-ui font-medium text-[12px] text-on-surface-variant mb-2">
                       Lexicon Entry

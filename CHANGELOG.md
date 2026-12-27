@@ -4,6 +4,27 @@ All notable changes to Scriptura are listed here, newest first.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-27
+
+### Added
+- **Error reports.** When something goes wrong, Yarda sends the error message, app version and platform so it can be fixed. Account details, email addresses and folder names are left out. Turn it off in Settings, next to "Send feedback".
+
+### Changed
+- **Strong's no longer covers the verse.** In the Live Show Preview column the verses stay on screen with the looked-up word marked, and the lookup opens below them (or beside them when the window is short). On the output, the verse stays at the top with the word highlighted and the definition sits in a panel underneath. Turn off "With verse" under the Preview to give the definition the whole screen; the choice is remembered.
+- **The docked Strong's panel is one compact row.** The lexicon tabs are now a menu, and Show / Clear and "With verse" sit beside the Preview Output picture with the page arrows, so narrow and short columns have room for the definition.
+- The arrows under Preview Output step through the definition's pages while a lookup is open.
+- Numbered definitions such as Thayer's are spaced as one outline instead of a paragraph gap after every line, so more fits on each page, and their sub-points are indented.
+- Strong's definitions scale to outputs of a different size than the console planned for, and the looked-up word stays in view in short Preview columns.
+- Strong's definitions follow the size scripture is really shown at, including when a verse is shrunk to fit its box, instead of the theme's raw font size.
+- Definitions are less likely to end with a nearly empty last page: the text is set slightly smaller when that saves the page.
+
+### Fixed
+- **Go Live shows the verse even when a Strong's lookup is on the output.** The verse used to go out hidden behind the lookup. Sending or returning to a verse now takes the lookup off first. Verses sent automatically by Live Listen leave it up.
+- Strong's on the output is readable with light themes, and looking up the same word twice no longer leaves "Show on output" with nothing to show.
+- **Bible audio follows the right verse.** The highlighted verse now changes when that verse is spoken, in both Normal and Theatrical audio. It could be several seconds late before. Timings for John 3, Psalms 23 and 100, Romans 8 and Philemon are built in; other chapters are timed the first time they play, if the offline speech model is installed.
+- The Sermon AI reranker now follows the model pack's own setting instead of running whenever its files are present.
+- Verses with broken markup in an imported Bible are logged instead of being cut short silently, and corrupt module indexes are handled more strictly.
+
 ## [0.8.1] - 2026-12-20
 
 ### Fixed

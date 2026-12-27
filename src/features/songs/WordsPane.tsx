@@ -1,7 +1,9 @@
 import { forPlatform } from "../../lib/platform";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { songsApi, type Song, type SongSection } from "./api";
 import { mergePastedSections, shouldAutoSplitPaste, stripOuterQuotes } from "./pasteParser";
+import RichLyricBlock, { type RichLyricBlockHandle } from "./RichLyricBlock";
+import { stripRichTags, type RichStyle } from "./richText";
 import {
   cloneSection,
   newSection,
@@ -14,8 +16,12 @@ import {
 } from "./sections";
 import { chunkLines } from "./slides";
 
-const QUICK_KINDS = SECTION_KINDS.slice(0, 4); // Verse, Chorus, Pre-Chorus, Bridge
-const MORE_KINDS = SECTION_KINDS.slice(4); // Tag, Intro, Outro
+export interface WordsPaneHandle {
+  applyFormat: (style: RichStyle) => void;
+}
+
+const QUICK_KINDS = SECTION_KINDS.slice(0, 5); // Verse, Chorus, Title, Pre-Chorus, Bridge
+const MORE_KINDS = SECTION_KINDS.slice(5); // Tag, Intro, Outro
 
 const blockId = (key: string, blockIndex: number) => `${key}::${blockIndex}`;
 
@@ -23,20 +29,51 @@ const blockId = (key: string, blockIndex: number) => `${key}::${blockIndex}`;
  * Section cards with joined intra-section slides (separated by blank lines)
  * and 1-click section creation.
  */
-export default function WordsPane({ song, onChange, onFocusSection, maxLines = 4, onPasteTab }: {
+const WordsPane = forwardRef<WordsPaneHandle, {
   song: Song;
   onChange: (patch: Partial<Song>, undoKey?: string | null) => void;
   onFocusSection: (key: string, blockIndex?: number) => void;
+  onFormatsChange?: (formats: { italic: boolean; underline: boolean }) => void;
   maxLines?: number;
   onPasteTab?: () => void;
-}) {
+}>(function WordsPane(
+  { song, onChange, onFocusSection, onFormatsChange, maxLines = 4, onPasteTab },
+  ref,
+) {
   const sections = song.sections;
   const [menu, setMenu] = useState(false);
   const [sectionMenu, setSectionMenu] = useState<string | null>(null);
-  const areas = useRef(new Map<string, HTMLTextAreaElement>());
+  const areas = useRef(new Map<string, RichLyricBlockHandle>());
+  const activeBlockId = useRef<string | null>(null);
   const pendingFocus = useRef<{ id: string; offset: number } | null>(null);
   const menuWrap = useRef<HTMLDivElement>(null);
   const sectionMenuWrap = useRef<HTMLDivElement>(null);
+
+  function notifyFormats() {
+    if (!onFormatsChange) return;
+    const handle = activeBlockId.current ? areas.current.get(activeBlockId.current) : null;
+    onFormatsChange(handle ? handle.getFormats() : { italic: false, underline: false });
+  }
+
+  useEffect(() => {
+    const onSelectionChange = () => notifyFormats();
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => document.removeEventListener("selectionchange", onSelectionChange);
+  });
+
+  useImperativeHandle(ref, () => ({
+    applyFormat: (style) => {
+      let id = activeBlockId.current;
+      if (!id || !areas.current.has(id)) {
+        const first = sections[0];
+        if (!first) return;
+        id = blockId(first.key, 0);
+        activeBlockId.current = id;
+      }
+      areas.current.get(id)?.applyFormat(style);
+      notifyFormats();
+    },
+  }));
 
   useEffect(() => {
     if (!menu && !sectionMenu) return;
@@ -78,11 +115,10 @@ export default function WordsPane({ song, onChange, onFocusSection, maxLines = 4
     const target = pendingFocus.current;
     if (!target) return;
     pendingFocus.current = null;
-    const el = areas.current.get(target.id);
-    if (!el) return;
-    el.focus();
-    const pos = target.offset < 0 ? el.value.length : Math.min(target.offset, el.value.length);
-    el.setSelectionRange(pos, pos);
+    const handle = areas.current.get(target.id);
+    if (!handle) return;
+    activeBlockId.current = target.id;
+    handle.focus(target.offset);
   }, [sections]);
 
   const verse = SECTION_KINDS[0];
@@ -150,126 +186,86 @@ export default function WordsPane({ song, onChange, onFocusSection, maxLines = 4
     onFocusSection(prev.key, focusBlock);
   }
 
-  function onBlockKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>, i: number, bi: number) {
-    const el = e.currentTarget;
+  function splitToNewSection(i: number, bi: number, start: number, end: number) {
     const sec = sections[i];
-    const blocks = splitBlocks(sec.lyrics);
-    const collapsed = el.selectionStart === el.selectionEnd;
-
-    // Cmd/Ctrl+Shift+Enter moves text after the cursor into a new verse right below
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && e.shiftKey) {
-      e.preventDefault();
-      const { currentLyrics, nextLyrics } = splitTextToNewSection(
-        sec.lyrics,
-        bi,
-        el.selectionStart,
-        el.selectionEnd,
-      );
-      const newSec = { ...newSection(verse, sections), lyrics: nextLyrics };
-      const nextSections = sections.map((s, j) => (j === i ? { ...s, lyrics: currentLyrics } : s));
-      nextSections.splice(i + 1, 0, newSec);
-      const at = song.arrangement.indexOf(sec.key);
-      const nextArrangement = at >= 0
-        ? [...song.arrangement.slice(0, at + 1), newSec.key, ...song.arrangement.slice(at + 1)]
-        : song.arrangement;
-      pendingFocus.current = { id: blockId(newSec.key, 0), offset: 0 };
-      setSections(nextSections, nextArrangement);
-      onFocusSection(newSec.key, 0);
-      return;
-    }
-
-    // Cmd/Ctrl+Enter splits the text after the cursor into a new slide inside the SAME verse/section
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      const nextLyrics = splitSlideInSection(sec.lyrics, bi, el.selectionStart, el.selectionEnd);
-      pendingFocus.current = { id: blockId(sec.key, bi + 1), offset: 0 };
-      patch(i, { lyrics: nextLyrics });
-      onFocusSection(sec.key, bi + 1);
-      return;
-    }
-
-    // Backspace at the very start of slide 2+ merges it back into the previous slide of the same section
-    if (e.key === "Backspace" && collapsed && el.selectionStart === 0 && bi > 0 && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      const prev = blocks[bi - 1];
-      const curr = blocks[bi];
-      if (curr === "") {
-        blocks.splice(bi, 1);
-        pendingFocus.current = { id: blockId(sec.key, bi - 1), offset: prev.length };
-      } else {
-        const sep = prev ? "\n" : "";
-        const merged = `${prev}${sep}${curr}`;
-        const cursor = prev.length + sep.length;
-        blocks.splice(bi - 1, 2, merged);
-        pendingFocus.current = { id: blockId(sec.key, bi - 1), offset: cursor };
-      }
-      patch(i, { lyrics: blocks.join("\n\n") });
-      onFocusSection(sec.key, bi - 1);
-      return;
-    }
-
-    // ArrowUp / ArrowDown seamlessly move between joined slides in the same section
-    if (e.key === "ArrowUp" && collapsed && el.selectionStart === 0 && bi > 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      const prevEl = areas.current.get(blockId(sec.key, bi - 1));
-      if (prevEl) {
-        prevEl.focus();
-        prevEl.setSelectionRange(prevEl.value.length, prevEl.value.length);
-      }
-      return;
-    }
-
-    if (e.key === "ArrowDown" && collapsed && el.selectionStart === el.value.length && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      if (bi < blocks.length - 1) {
-        e.preventDefault();
-        const nextEl = areas.current.get(blockId(sec.key, bi + 1));
-        if (nextEl) {
-          nextEl.focus();
-          nextEl.setSelectionRange(0, 0);
-        }
-        return;
-      }
-      if (i === sections.length - 1 && el.value.trim() !== "") {
-        e.preventDefault();
-        add(newSection(verse, sections));
-      }
-    }
+    const { currentLyrics, nextLyrics } = splitTextToNewSection(sec.lyrics, bi, start, end);
+    const newSec = { ...newSection(verse, sections), lyrics: nextLyrics };
+    const nextSections = sections.map((s, j) => (j === i ? { ...s, lyrics: currentLyrics } : s));
+    nextSections.splice(i + 1, 0, newSec);
+    const at = song.arrangement.indexOf(sec.key);
+    const nextArrangement = at >= 0
+      ? [...song.arrangement.slice(0, at + 1), newSec.key, ...song.arrangement.slice(at + 1)]
+      : song.arrangement;
+    pendingFocus.current = { id: blockId(newSec.key, 0), offset: 0 };
+    setSections(nextSections, nextArrangement);
+    onFocusSection(newSec.key, 0);
   }
 
-  async function onPaste(e: React.ClipboardEvent<HTMLTextAreaElement>, i: number, bi: number) {
-    const raw = e.clipboardData?.getData("text/plain") ?? "";
-    if (!raw) return;
-    const el = e.currentTarget;
-    const allSelected = el.selectionStart === 0 && el.selectionEnd === el.value.length;
-    const curSection = sections[i];
-    if (!curSection || bi !== 0 || !shouldAutoSplitPaste(raw, curSection.lyrics, allSelected)) return;
+  function splitToNewSlide(i: number, bi: number, start: number, end: number) {
+    const sec = sections[i];
+    const nextLyrics = splitSlideInSection(sec.lyrics, bi, start, end);
+    pendingFocus.current = { id: blockId(sec.key, bi + 1), offset: 0 };
+    patch(i, { lyrics: nextLyrics });
+    onFocusSection(sec.key, bi + 1);
+  }
 
-    e.preventDefault();
-    const cleaned = stripOuterQuotes(raw);
-    try {
-      const [parsed] = await songsApi.parseImport("", cleaned);
-      if (!parsed || parsed.sections.length === 0) return;
-
-      const merged = mergePastedSections(
-        sections,
-        i,
-        parsed.sections,
-        song.arrangement,
-        parsed.arrangement,
-      );
-      onChange({
-        title: song.title.trim() ? song.title : parsed.title,
-        author: song.author || parsed.author,
-        copyright: song.copyright || parsed.copyright,
-        ccli_number: song.ccli_number || parsed.ccli_number,
-        sections: merged.sections,
-        arrangement: merged.arrangement,
-      });
-    } catch {
-      const before = el.value.slice(0, el.selectionStart);
-      const after = el.value.slice(el.selectionEnd);
-      updateBlock(i, bi, `${before}${cleaned}${after}`);
+  function mergeSlideWithPrev(i: number, bi: number): boolean {
+    if (bi <= 0) return false;
+    const sec = sections[i];
+    const blocks = splitBlocks(sec.lyrics);
+    const prev = blocks[bi - 1];
+    const curr = blocks[bi];
+    const prevPlainLen = stripRichTags(prev).length;
+    if (curr === "") {
+      blocks.splice(bi, 1);
+      pendingFocus.current = { id: blockId(sec.key, bi - 1), offset: prevPlainLen };
+    } else {
+      const sep = prev ? "\n" : "";
+      const merged = `${prev}${sep}${curr}`;
+      const cursor = prevPlainLen + sep.length;
+      blocks.splice(bi - 1, 2, merged);
+      pendingFocus.current = { id: blockId(sec.key, bi - 1), offset: cursor };
     }
+    patch(i, { lyrics: blocks.join("\n\n") });
+    onFocusSection(sec.key, bi - 1);
+    return true;
+  }
+
+  function handleSmartPaste(raw: string, allSelected: boolean, i: number, bi: number): boolean {
+    const cleaned = stripOuterQuotes(raw);
+    const curSection = sections[i];
+    if (!curSection || bi !== 0 || !shouldAutoSplitPaste(raw, stripRichTags(curSection.lyrics), allSelected)) {
+      return false;
+    }
+
+    void (async () => {
+      try {
+        const [parsed] = await songsApi.parseImport("", cleaned);
+        if (!parsed || parsed.sections.length === 0) return;
+
+        const merged = mergePastedSections(
+          sections,
+          i,
+          parsed.sections,
+          song.arrangement,
+          parsed.arrangement,
+        );
+        onChange({
+          title: song.title.trim() ? song.title : parsed.title,
+          author: song.author || parsed.author,
+          copyright: song.copyright || parsed.copyright,
+          ccli_number: song.ccli_number || parsed.ccli_number,
+          sections: merged.sections,
+          arrangement: merged.arrangement,
+        });
+      } catch {
+        const blocks = splitBlocks(curSection.lyrics);
+        blocks[bi] = cleaned;
+        patch(i, { lyrics: blocks.join("\n\n") });
+      }
+    })();
+
+    return true;
   }
 
   return (
@@ -407,7 +403,7 @@ export default function WordsPane({ song, onChange, onFocusSection, maxLines = 4
               {/* Joined slides inside this section */}
               <div>
                 {blocks.map((block, bi) => {
-                  const nonEmptyLines = block.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
+                  const nonEmptyLines = block.split("\n").map((l) => l.trimEnd()).filter((l) => stripRichTags(l).trim() !== "");
                   const autoChunks = nonEmptyLines.length > maxLines ? chunkLines(nonEmptyLines, maxLines).length : 0;
                   const id = blockId(s.key, bi);
 
@@ -432,23 +428,52 @@ export default function WordsPane({ song, onChange, onFocusSection, maxLines = 4
                           </button>
                         </div>
                       )}
-                      <textarea
-                        value={block}
-                        onChange={(e) => updateBlock(i, bi, e.target.value)}
-                        onPaste={(e) => void onPaste(e, i, bi)}
-                        ref={(el) => {
-                          if (el) areas.current.set(id, el);
+                      <RichLyricBlock
+                        ref={(handle) => {
+                          if (handle) areas.current.set(id, handle);
                           else areas.current.delete(id);
                         }}
-                        onKeyDown={(e) => onBlockKeyDown(e, i, bi)}
-                        onFocus={() => onFocusSection(s.key, bi)}
-                        rows={Math.max(blocks.length > 1 ? 2 : 3, block.split("\n").length + (blocks.length > 1 ? 0 : 1))}
+                        value={block}
+                        minRows={blocks.length > 1 ? 2 : 3}
                         placeholder={
                           blocks.length > 1
                             ? `Type slide ${bi + 1} of ${s.label || "section"}…`
                             : `Type lyrics… ${forPlatform("Ctrl+Enter")} = new slide · ${forPlatform("Ctrl+Shift+Enter")} = new verse`
                         }
-                        className="w-full resize-none bg-transparent outline-none px-3.5 py-2 font-body-ui text-[14px] leading-relaxed text-on-surface placeholder:text-on-surface-variant/65"
+                        onChange={(next) => updateBlock(i, bi, next)}
+                        onFocus={() => {
+                          activeBlockId.current = id;
+                          onFocusSection(s.key, bi);
+                        }}
+                        onFormatChange={notifyFormats}
+                        onSplitSlide={(start, end) => splitToNewSlide(i, bi, start, end)}
+                        onSplitSection={(start, end) => splitToNewSection(i, bi, start, end)}
+                        onBackspaceAtStart={() => mergeSlideWithPrev(i, bi)}
+                        onArrowUpAtStart={() => {
+                          if (bi <= 0) return false;
+                          const prevId = blockId(s.key, bi - 1);
+                          const prevHandle = areas.current.get(prevId);
+                          if (!prevHandle) return false;
+                          activeBlockId.current = prevId;
+                          prevHandle.focus(-1);
+                          return true;
+                        }}
+                        onArrowDownAtEnd={() => {
+                          if (bi < blocks.length - 1) {
+                            const nextId = blockId(s.key, bi + 1);
+                            const nextHandle = areas.current.get(nextId);
+                            if (!nextHandle) return false;
+                            activeBlockId.current = nextId;
+                            nextHandle.focus(0);
+                            return true;
+                          }
+                          if (i === sections.length - 1 && stripRichTags(block).trim() !== "") {
+                            add(newSection(verse, sections));
+                            return true;
+                          }
+                          return false;
+                        }}
+                        onSmartPaste={(plain, allSelected) => handleSmartPaste(plain, allSelected, i, bi)}
                       />
                     </div>
                   );
@@ -533,4 +558,6 @@ export default function WordsPane({ song, onChange, onFocusSection, maxLines = 4
       </div>
     </div>
   );
-}
+});
+
+export default WordsPane;

@@ -4,17 +4,19 @@
 /// <sync type="Strongs" value="G25"/> elements. Formatting tags are ignored.
 /// Footnotes (<note>) are skipped from the main text flow.
 use super::xml_text::TextRun;
-use crate::types::{Result, TextSpan};
+use super::Parsed;
+use crate::types::TextSpan;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
-pub fn parse(raw: &str) -> Result<Vec<TextSpan>> {
+pub fn parse(raw: &str) -> Parsed {
     let mut reader = Reader::from_str(raw);
     // No trim_text: an entity splits one run of text into several events, and
     // trimming each would drop the spaces beside it. The whole run is trimmed
     // below instead.
 
     let mut spans = Vec::new();
+    let mut warning = None;
     let mut buf = Vec::new();
     let mut pending_strongs: Option<String> = None;
     let mut in_note = false;
@@ -97,7 +99,8 @@ pub fn parse(raw: &str) -> Result<Vec<TextSpan>> {
                 }
             }
             Ok(Event::Eof) => break,
-            Err(_) => {
+            Err(e) => {
+                warning = Some(format!("ThML markup error, rest of verse skipped: {e}"));
                 // On parse failure, return the raw text stripped of tags as a fallback
                 if spans.is_empty() {
                     let stripped = raw
@@ -126,7 +129,7 @@ pub fn parse(raw: &str) -> Result<Vec<TextSpan>> {
         buf.clear();
     }
 
-    Ok(spans)
+    Parsed { spans, warning }
 }
 
 #[cfg(test)]
@@ -137,7 +140,7 @@ mod tests {
     fn keeps_entities_and_character_references_in_text() {
         let spans =
             parse("<p>He said &quot;Go&quot; &amp; left it&#8217;s &lt;ok&gt; &apos;x&apos;</p>")
-                .unwrap();
+                .spans;
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "He said \"Go\" & left it\u{2019}s <ok> 'x'");
     }
@@ -146,8 +149,7 @@ mod tests {
     fn strongs_numbers_still_attach_and_notes_are_skipped() {
         let spans = parse(
             r#"<p><sync type="Strongs" value="G25"/>love &amp; grace<note>skip &amp; me</note></p>"#,
-        )
-        .unwrap();
+        ).spans;
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "love & grace");
         assert_eq!(spans[0].strongs.as_ref().unwrap(), &vec!["G25".to_string()]);

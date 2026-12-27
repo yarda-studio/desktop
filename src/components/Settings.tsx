@@ -10,6 +10,7 @@ import { useAppStore, type DisplayPrefs } from "../store/app";
 import { listen } from "@tauri-apps/api/event";
 import { api, type AudioBookDownloadProgress, type Preferences } from "../lib/tauri";
 import { open as shellOpen } from "@tauri-apps/plugin-shell";
+import { errorReportsEnabled, setErrorReportsEnabled } from "../lib/errorReports";
 import { checkForUpdate, downloadAndInstall, getVersion } from "../lib/updater";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { ACCENTS, isAccentId } from "../lib/accents";
@@ -116,6 +117,7 @@ export default function Settings() {
   const backdropDownRef = useRef(false);
 
   useEffect(() => { getVersion().then(setAppVersion).catch(() => {}); }, []);
+  const [sendErrorReports, setSendErrorReports] = useState(errorReportsEnabled);
 
   // Load saved preferences up front so the first open never flashes defaults.
   useEffect(() => { api.getPreferences().then(setPrefs).catch(() => {}); }, []);
@@ -1022,6 +1024,16 @@ export default function Settings() {
                 ))}
               </div>
             </AccordionSection>
+
+            <SubRow
+              label="Send error reports"
+              description="When something goes wrong, sends the error message, your app version and whether you use Mac or Windows, so it can be fixed. Your account, email address and folder names are left out."
+            >
+              <Toggle
+                value={sendErrorReports}
+                onChange={(v) => { setErrorReportsEnabled(v); setSendErrorReports(v); }}
+              />
+            </SubRow>
 
             {/* Email feedback */}
             <SubRow label="Send feedback" description="Report a bug or suggest a feature.">

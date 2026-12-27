@@ -35,13 +35,15 @@ function useColumnRoom(ref: React.RefObject<HTMLElement>, cfg: OutputStripConfig
  * It adapts to its column: with less height it drops its title and shrinks the thumbnail, and in a very
  * short or narrow column it keeps only the label and the arrows, so whatever sits above it keeps its room.
  */
-export default function OutputStrip({ title, label, slide, slides, onSlide, stage, children }: {
+export default function OutputStrip({ title, label, slide, slides, onSlide, stage, actions, children }: {
   title: string;
   label: string;
   slide: number;
   slides: number;
   onSlide: (n: number) => void;
   stage: { w: number; h: number };
+  /** Buttons beside the slide arrows, for what the strip is showing. */
+  actions?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const compactness = useAppStore((s) => s.consoleCompactness);
@@ -55,7 +57,7 @@ export default function OutputStrip({ title, label, slide, slides, onSlide, stag
   return (
     <div
       ref={rootRef}
-      className="shrink-0 border-t border-outline-variant"
+      className="output-strip shrink-0 border-t border-outline-variant"
       style={{
         paddingInline: full ? "var(--c-strip-full-px, 16px)" : "var(--c-strip-cmp-px, 12px)",
         paddingBlock: full ? "var(--c-strip-full-py, 12px)" : "var(--c-strip-cmp-py, 6px)",
@@ -73,13 +75,16 @@ export default function OutputStrip({ title, label, slide, slides, onSlide, stag
           {!minimal && (
             <p className="font-body-ui text-[11px] text-on-surface-variant whitespace-nowrap">Slide {slides === 0 ? 0 : slide + 1} of {slides}</p>
           )}
-          <div className={`flex ctl rounded-md overflow-hidden ${minimal ? "ml-auto shrink-0" : "self-start mt-0.5"}`}>
+          <div className={`flex items-center gap-1.5 ${minimal ? "ml-auto shrink-0" : "mt-0.5"}`}>
+          <div className="flex shrink-0 ctl rounded-md overflow-hidden">
             <button onClick={() => onSlide(Math.max(0, slide - 1))} disabled={slide <= 0} className="px-1.5 py-0.5 disabled:opacity-35 hover:bg-on-surface/10" aria-label="Previous slide">
               <span className="material-symbols-outlined !text-[16px]">chevron_left</span>
             </button>
             <button onClick={() => onSlide(Math.min(slides - 1, slide + 1))} disabled={slide >= slides - 1} className="px-1.5 py-0.5 border-l border-outline-variant disabled:opacity-35 hover:bg-on-surface/10" aria-label="Next slide">
               <span className="material-symbols-outlined !text-[16px]">chevron_right</span>
             </button>
+          </div>
+          {actions}
           </div>
         </div>
       </div>

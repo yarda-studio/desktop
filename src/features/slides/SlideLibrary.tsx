@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { DragGhost, useDropToSchedule, type DropZone } from "../../hooks/useDropToSchedule";
 import { useAppStore } from "../../store/app";
 import { addSlideToPlan } from "../plan/addToPlan";
 import type { SlideKind, SlideSummary } from "./api";
@@ -57,12 +58,27 @@ export default function SlideLibrary() {
 
   const selected = slides.find((s) => s.id === selectedId) ?? null;
 
+  const slideDrag = useDropToSchedule<SlideSummary>((slide, zone: DropZone) => {
+    if (zone === "plan") void addSlideToPlan(slide);
+    else void useSlidesLive.getState().addToSchedule(slide.id);
+  });
+
+  function selectAndPreview(id: number) {
+    select(id);
+    void useSlidesLive.getState().preview(id);
+  }
+
+  function openLive(id: number) {
+    select(id);
+    void useSlidesLive.getState().goLive(id);
+  }
+
   function onKeyDown(e: React.KeyboardEvent) {
     if (slides.length === 0) return;
     const i = slides.findIndex((r) => r.id === selectedId);
-    if (e.key === "ArrowDown") { e.preventDefault(); select(slides[Math.min(slides.length - 1, i + 1)].id); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); select(slides[Math.max(0, i - 1)].id); }
-    else if (e.key === "Enter" && selectedId !== null) { e.preventDefault(); void useSlidesLive.getState().addToSchedule(selectedId); }
+    if (e.key === "ArrowDown") { e.preventDefault(); selectAndPreview(slides[Math.min(slides.length - 1, i + 1)].id); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); selectAndPreview(slides[Math.max(0, i - 1)].id); }
+    else if (e.key === "Enter" && selectedId !== null) { e.preventDefault(); openLive(selectedId); }
   }
 
   return (
@@ -117,7 +133,16 @@ export default function SlideLibrary() {
           </p>
         )}
         {slides.map((s) => (
-          <Row key={s.id} slide={s} selected={s.id === selectedId} thumbWidth={thumbWidth} onSelect={() => select(s.id)} onOpen={() => void useSlidesLive.getState().addToSchedule(s.id)} />
+          <Row
+            key={s.id}
+            slide={s}
+            selected={s.id === selectedId}
+            thumbWidth={thumbWidth}
+            onSelect={() => selectAndPreview(s.id)}
+            onOpen={() => openLive(s.id)}
+            onPointerDown={(e) => slideDrag.startDrag(e, { item: s, label: s.title, icon: KINDS[s.kind].icon })}
+            shouldSuppressClick={() => slideDrag.suppressClickRef.current}
+          />
         ))}
       </div>
 
@@ -145,11 +170,28 @@ export default function SlideLibrary() {
           {slides.length} {slides.length === 1 ? "slide" : "slides"}
         </span>
       </div>
+      <DragGhost drag={slideDrag.drag} />
     </div>
   );
 }
 
-function Row({ slide, selected, thumbWidth, onSelect, onOpen }: { slide: SlideSummary; selected: boolean; thumbWidth: number; onSelect: () => void; onOpen: () => void }) {
+function Row({
+  slide,
+  selected,
+  thumbWidth,
+  onSelect,
+  onOpen,
+  onPointerDown,
+  shouldSuppressClick,
+}: {
+  slide: SlideSummary;
+  selected: boolean;
+  thumbWidth: number;
+  onSelect: () => void;
+  onOpen: () => void;
+  onPointerDown: (e: React.PointerEvent) => void;
+  shouldSuppressClick: () => boolean;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { if (selected) ref.current?.scrollIntoView({ block: "nearest" }); }, [selected]);
   const kind = KINDS[slide.kind];
@@ -158,9 +200,13 @@ function Row({ slide, selected, thumbWidth, onSelect, onOpen }: { slide: SlideSu
       ref={ref}
       role="row"
       aria-selected={selected}
-      onClick={onSelect}
+      onPointerDown={onPointerDown}
+      onClick={(e) => {
+        if (e.detail > 1 || shouldSuppressClick()) return;
+        onSelect();
+      }}
       onDoubleClick={onOpen}
-      title="Double-click to add to the schedule"
+      title="Click to preview · Double-click to send live · Drag to schedule"
       className={`${GRID} cursor-default select-none ${selected ? "row-selected" : "hover:bg-surface-container-low"}`}
     >
       <span className="px-[var(--c-table-px,12px)] py-[var(--c-table-py,8px)] text-[length:var(--c-table-text,13px)] flex items-center gap-2 min-w-0">

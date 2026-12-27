@@ -1,4 +1,5 @@
 import type { Song, SongSection } from "./api";
+import { normalizeRichLines, stripRichTags } from "./richText.ts";
 
 export interface Slide {
   sectionKey: string;
@@ -45,10 +46,9 @@ export function chunkLines(lines: string[], max: number): string[][] {
  * break; every resulting block is then split further if it exceeds `maxLines`.
  */
 export function sectionSlides(section: SongSection, maxLines: number): Slide[] {
-  const blocks = section.lyrics
-    .replace(/\r\n/g, "\n")
+  const blocks = normalizeRichLines(section.lyrics)
     .split(/\n\s*\n/)
-    .map((b) => b.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() !== ""))
+    .map((b) => b.split("\n").map((l) => l.trimEnd()).filter((l) => stripRichTags(l).trim() !== ""))
     .filter((b) => b.length > 0);
   const chunks = blocks.flatMap((b) => chunkLines(b, maxLines));
   return chunks.map((lines, i) => ({
@@ -102,7 +102,7 @@ export function slideIndexForBlock(
     if (sec.key === sectionKey) {
       const blocks = sec.lyrics.replace(/\r\n?/g, "\n").split(/\n[ \t]*\n/);
       for (let b = 0; b < Math.min(blockIndex, blocks.length); b++) {
-        const lines = blocks[b].split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
+        const lines = blocks[b].split("\n").map((l) => l.trimEnd()).filter((l) => stripRichTags(l).trim() !== "");
         if (lines.length > 0) idx += chunkLines(lines, maxLines).length;
       }
       return idx;

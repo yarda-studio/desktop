@@ -294,6 +294,25 @@ export interface OmtAudioFramePayload {
   monitor_f32_b64: string | null;
 }
 
+export interface NdiAudioStatus {
+  supported: boolean;
+  available: boolean;
+  active: boolean;
+  source: string;
+  sample_rate: number;
+  channels: number;
+  frames_received: number;
+  error: string | null;
+}
+
+export interface NdiDiscoveryResult {
+  available: boolean;
+  sources: string[];
+  error: string | null;
+}
+
+export type NdiAudioFramePayload = OmtAudioFramePayload;
+
 export interface OmtRuntimeDownloadProgress {
   status: string;
   phase: string;
@@ -703,20 +722,23 @@ export const api = {
     style: "normal" | "theatrical",
     book: string,
     chapter: number,
+    source = 0,
   ) =>
-    invoke<KjvAudioEnvelope>("get_kjv_audio_envelope", { style, book, chapter }),
+    invoke<KjvAudioEnvelope>("get_kjv_audio_envelope", { style, book, chapter, source }),
 
   getKjvAudioVerseTimings: (
     style: "normal" | "theatrical",
     book: string,
     chapter: number,
     verses: Array<{ verse: number; text: string }>,
+    source = 0,
   ) =>
     invoke<KjvChapterTimings | null>("get_kjv_audio_verse_timings", {
       style,
       book,
       chapter,
       verses,
+      source,
     }),
 
   downloadKjvAudioBook: (style: "normal" | "theatrical", book: string) =>
@@ -833,4 +855,23 @@ export const api = {
     invoke<OmtSendStatus>("omt_send_start", { name: name ?? null }),
 
   omtSendStop: () => invoke<OmtSendStatus>("omt_send_stop"),
+
+  ndiAudioStatus: () => invoke<NdiAudioStatus>("ndi_audio_status"),
+
+  ndiDiscoverSources: () => invoke<NdiDiscoveryResult>("ndi_discover_sources"),
+
+  ndiStartReceive: (address: string, channelMode?: string, monitorEnabled?: boolean) =>
+    invoke<NdiAudioStatus>("ndi_start_receive", {
+      address,
+      channelMode: channelMode ?? null,
+      monitorEnabled: monitorEnabled ?? null,
+    }),
+
+  ndiStopReceive: () => invoke<NdiAudioStatus>("ndi_stop_receive"),
+
+  ndiSetChannelMode: (channelMode: string) =>
+    invoke<void>("ndi_set_channel_mode", { channelMode }),
+
+  ndiSetMonitorEnabled: (enabled: boolean) =>
+    invoke<void>("ndi_set_monitor_enabled", { enabled }),
 };

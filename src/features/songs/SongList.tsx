@@ -1,7 +1,8 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { DragGhost, useDropToSchedule, type DropZone } from "../../hooks/useDropToSchedule";
 import { useOrgStore } from "../orgs/orgStore";
 import { addSongToPlan } from "../plan/addToPlan";
-import type { SongSummary } from "./api";
+import { songsApi, type SongSummary } from "./api";
 import {
   formatGlobalAuthors,
   scoreTitleForQuery,
@@ -71,6 +72,9 @@ export default function SongList({ onImport }: { onImport: () => void }) {
     newSong,
     refresh,
     remove,
+    removeMany,
+    clearCollection,
+    deleteCollection,
     toggleFavourite,
     saveGlobalHymn,
     shareToTeam,
@@ -89,12 +93,30 @@ export default function SongList({ onImport }: { onImport: () => void }) {
   const [creatingCollection, setCreatingCollection] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState("");
   const [showAllMatches, setShowAllMatches] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [confirmRowKey, setConfirmRowKey] = useState<string | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{ row: ListRow; x: number; y: number } | null>(null);
+  const [collectionDialog, setCollectionDialog] = useState<{
+    name: string;
+    total: number;
+    deletable: number;
+    readonlyTeam: number;
+    multiCollection: number;
+    loading: boolean;
+    busy: boolean;
+  } | null>(null);
   // null = server order (relevance while searching, title otherwise)
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
   const deferredQuery = useDeferredValue(query);
+  const anchorKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     setShowAllMatches(false);
+    setSelectedKeys(new Set());
+    setConfirmRowKey(null);
+    setConfirmBulkDelete(false);
+    setContextMenu(null);
   }, [deferredQuery, source]);
 
   useEffect(() => {
@@ -242,19 +264,93 @@ export default function SongList({ onImport }: { onImport: () => void }) {
     setSort((cur) => (cur?.key === key ? (cur.dir === 1 ? { key, dir: -1 } : null) : { key, dir: 1 }));
   }
 
-  const handleSelectRow = useCallback(
+  const canDeleteRow = useCallback(
     (row: ListRow) => {
+      if (row.origin === "global") return false;
+      if (row.origin === "team") {
+        return teamCaps.canWrite && !!teamCaps.orgId && row.song.org_id === teamCaps.orgId && !!row.song.remote_id;
+      }
+      return true;
+    },
+    [teamCaps.canWrite, teamCaps.orgId],
+  );
+
+  const deletableSelectedIds = useMemo(() => {
+    const keys = selectedKeys.size > 0 ? selectedKeys : selectedKey ? new Set([selectedKey]) : new Set<string>();
+    const ids: number[] = [];
+    for (const r of rows) {
+      if (keys.has(r.rowKey) && r.origin !== "global" && canDeleteRow(r)) {
+        ids.push(r.song.id);
+      }
+    }
+    return ids;
+  }, [rows, selectedKeys, selectedKey, canDeleteRow]);
+
+  const handleSelectRow = useCallback(
+    (row: ListRow, modifiers?: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }) => {
+      setConfirmRowKey(null);
+      setConfirmBulkDelete(false);
+      const toggle = Boolean(modifiers?.metaKey || modifiers?.ctrlKey);
+      const range = Boolean(modifiers?.shiftKey);
+
+      if (range && anchorKeyRef.current) {
+        const a = rows.findIndex((r) => r.rowKey === anchorKeyRef.current);
+        const b = rows.findIndex((r) => r.rowKey === row.rowKey);
+        if (a !== -1 && b !== -1) {
+          const [lo, hi] = a <= b ? [a, b] : [b, a];
+          const next = new Set(rows.slice(lo, hi + 1).map((r) => r.rowKey));
+          setSelectedKeys(next);
+          if (row.origin === "global") {
+            selectRow(null, row.rowKey);
+            useSongsLive.getState().previewGlobal(row.hymn);
+          } else {
+            selectRow(row.song.id, row.rowKey);
+            void useSongsLive.getState().preview(row.song.id);
+          }
+          return;
+        }
+      }
+
+      if (toggle) {
+        setSelectedKeys((prev) => {
+          const base = prev.size > 0 ? new Set(prev) : selectedKey ? new Set([selectedKey]) : new Set<string>();
+          if (base.has(row.rowKey)) base.delete(row.rowKey);
+          else base.add(row.rowKey);
+          return base;
+        });
+        anchorKeyRef.current = row.rowKey;
+      } else {
+        setSelectedKeys(new Set([row.rowKey]));
+        anchorKeyRef.current = row.rowKey;
+      }
+
       if (row.origin === "global") {
         selectRow(null, row.rowKey);
         useSongsLive.getState().previewGlobal(row.hymn);
       } else {
         selectRow(row.song.id, row.rowKey);
+        void useSongsLive.getState().preview(row.song.id);
+      }
+    },
+    [rows, selectedKey, selectRow],
+  );
+
+  const handleOpenRow = useCallback(
+    (row: ListRow) => {
+      if (row.origin === "global") {
+        selectRow(null, row.rowKey);
+        const live = useSongsLive.getState();
+        live.previewGlobal(row.hymn);
+        live.goLive(0);
+      } else {
+        selectRow(row.song.id, row.rowKey);
+        void useSongsLive.getState().goLiveSong(row.song.id);
       }
     },
     [selectRow],
   );
 
-  const handleOpenRow = useCallback((row: ListRow) => {
+  const addRowToSchedule = useCallback((row: ListRow) => {
     if (row.origin === "global") {
       void useSongsLive.getState().addGlobalToSchedule(row.hymn);
     } else {
@@ -262,8 +358,82 @@ export default function SongList({ onImport }: { onImport: () => void }) {
     }
   }, []);
 
+  const addRowToPlan = useCallback(
+    (row: ListRow) => {
+      if (row.origin === "global") {
+        void saveGlobalHymn(row.hymn).then((saved) => {
+          if (saved.id !== null) {
+            void addSongToPlan({
+              id: saved.id,
+              title: saved.title,
+              author: saved.author,
+            });
+          }
+        });
+      } else {
+        void addSongToPlan(row.song);
+      }
+    },
+    [saveGlobalHymn],
+  );
+
+  const handleDropRow = useCallback(
+    (row: ListRow, zone: DropZone) => {
+      if (zone === "plan") addRowToPlan(row);
+      else addRowToSchedule(row);
+    },
+    [addRowToPlan, addRowToSchedule],
+  );
+
+  const songDrag = useDropToSchedule<ListRow>(handleDropRow);
+  const { startDrag, suppressClickRef } = songDrag;
+  const shouldSuppressClick = useCallback(() => suppressClickRef.current, [suppressClickRef]);
+  const handleRowPointerDown = useCallback(
+    (e: React.PointerEvent, row: ListRow) => {
+      startDrag(e, { item: row, label: row.title, icon: "music_note" });
+    },
+    [startDrag],
+  );
+
+  const handleRowContextMenu = useCallback(
+    (e: React.MouseEvent, row: ListRow) => {
+      e.preventDefault();
+      setConfirmRowKey(null);
+      setConfirmBulkDelete(false);
+      // Keep multi-selection intact if the user right-clicks a row already inside it.
+      if (!selectedKeys.has(row.rowKey)) {
+        setSelectedKeys(new Set([row.rowKey]));
+        anchorKeyRef.current = row.rowKey;
+        if (row.origin === "global") {
+          selectRow(null, row.rowKey);
+          useSongsLive.getState().previewGlobal(row.hymn);
+        } else {
+          selectRow(row.song.id, row.rowKey);
+          void useSongsLive.getState().preview(row.song.id);
+        }
+      }
+      setContextMenu({ row, x: e.clientX, y: e.clientY });
+    },
+    [selectedKeys, selectRow],
+  );
+
   function onKeyDown(e: React.KeyboardEvent) {
     if (rows.length === 0) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      setSelectedKeys(new Set(rows.filter(canDeleteRow).map((r) => r.rowKey)));
+      return;
+    }
+    if ((e.key === "Delete" || e.key === "Backspace") && deletableSelectedIds.length > 0) {
+      e.preventDefault();
+      setConfirmBulkDelete(true);
+      return;
+    }
+    if (e.key === "Escape") {
+      setConfirmRowKey(null);
+      setConfirmBulkDelete(false);
+      return;
+    }
     const i = rows.findIndex((r) => r.rowKey === selectedKey);
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -276,6 +446,77 @@ export default function SongList({ onImport }: { onImport: () => void }) {
       handleOpenRow(rows[i]);
     }
   }
+
+  const openCollectionDeleteDialog = useCallback(
+    async (name: string) => {
+      setCollectionDialog({
+        name,
+        total: 0,
+        deletable: 0,
+        readonlyTeam: 0,
+        multiCollection: 0,
+        loading: true,
+        busy: false,
+      });
+      try {
+        const all = await songsApi.list(undefined, currentOrgId);
+        const target = name.trim().toLowerCase();
+        const caps = activeTeamCapabilities();
+        const matches = all.filter((s) => s.tags.some((t) => t.trim().toLowerCase() === target));
+        let deletable = 0;
+        let readonlyTeam = 0;
+        let multiCollection = 0;
+        for (const s of matches) {
+          if (s.tags.filter((t) => t.trim()).length > 1) multiCollection++;
+          if (s.org_id && (!caps.canWrite || caps.orgId !== s.org_id || !s.remote_id)) {
+            readonlyTeam++;
+          } else {
+            deletable++;
+          }
+        }
+        setCollectionDialog((cur) =>
+          cur && cur.name === name
+            ? { ...cur, total: matches.length, deletable, readonlyTeam, multiCollection, loading: false }
+            : cur,
+        );
+      } catch {
+        setCollectionDialog((cur) => (cur && cur.name === name ? { ...cur, loading: false } : cur));
+      }
+    },
+    [currentOrgId],
+  );
+
+  const handleConfirmDeleteSelected = useCallback(async () => {
+    if (deletableSelectedIds.length === 0) return;
+    setConfirmBulkDelete(false);
+    setConfirmRowKey(null);
+    setSelectedKeys(new Set());
+    if (deletableSelectedIds.length === 1) {
+      await remove(deletableSelectedIds[0]);
+    } else {
+      await removeMany(deletableSelectedIds);
+    }
+  }, [deletableSelectedIds, remove, removeMany]);
+
+  const handleRequestRowDelete = useCallback((row: ListRow) => {
+    setConfirmBulkDelete(false);
+    setConfirmRowKey((cur) => (cur === row.rowKey ? null : row.rowKey));
+  }, []);
+
+  const handleConfirmRowDelete = useCallback(
+    async (row: ListRow) => {
+      if (row.origin === "global") return;
+      setConfirmRowKey(null);
+      setSelectedKeys((prev) => {
+        if (!prev.has(row.rowKey)) return prev;
+        const next = new Set(prev);
+        next.delete(row.rowKey);
+        return next;
+      });
+      await remove(row.song.id);
+    },
+    [remove],
+  );
 
   const selected = rows.find((r) => r.rowKey === selectedKey) ?? null;
 
@@ -434,6 +675,23 @@ export default function SongList({ onImport }: { onImport: () => void }) {
                     </SourceRow>
                     <button
                       type="button"
+                      onClick={() => void openCollectionDeleteDialog(c.name)}
+                      title={
+                        c.name.toLowerCase() === DEFAULT_COLLECTION
+                          ? `Clear songs in "${c.name}"`
+                          : `Clear or delete "${c.name}"`
+                      }
+                      aria-label={
+                        c.name.toLowerCase() === DEFAULT_COLLECTION
+                          ? `Clear songs in ${c.name}`
+                          : `Clear or delete collection ${c.name}`
+                      }
+                      className="p-1 rounded text-on-surface-variant opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-error transition-opacity shrink-0"
+                    >
+                      <span className="material-symbols-outlined text-[14px]">delete_sweep</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setDefaultCollection(c.name)}
                       title={
                         isSaveTarget
@@ -528,15 +786,34 @@ export default function SongList({ onImport }: { onImport: () => void }) {
             ))}
           </div>
 
-          <label className="field flex items-center gap-2 mx-[var(--c-search-mx,12px)] mt-[var(--c-search-mt,10px)] mb-[var(--c-search-mb,8px)] h-[var(--c-search-h,34px)] rounded-md px-2.5 shrink-0">
-            <span className="material-symbols-outlined text-[17px] text-secondary">search</span>
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search titles, authors and lyrics"
-              className="flex-1 min-w-0 bg-transparent outline-none text-[12.5px] font-body-ui text-on-surface"
-            />
-          </label>
+          <div className="flex items-center gap-2 mx-[var(--c-search-mx,12px)] mt-[var(--c-search-mt,10px)] mb-[var(--c-search-mb,8px)] shrink-0">
+            <label className="field flex flex-1 min-w-0 items-center gap-2 h-[var(--c-search-h,34px)] rounded-md px-2.5">
+              <span className="material-symbols-outlined text-[17px] text-secondary">search</span>
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search titles, authors and lyrics"
+                className="flex-1 min-w-0 bg-transparent outline-none text-[12.5px] font-body-ui text-on-surface"
+              />
+            </label>
+            {source.kind === "tag" && (
+              <button
+                type="button"
+                onClick={() => void openCollectionDeleteDialog(source.tag)}
+                title={
+                  source.tag.toLowerCase() === DEFAULT_COLLECTION
+                    ? `Clear all songs in "${source.tag}"`
+                    : `Clear songs or delete "${source.tag}"`
+                }
+                className="ctl h-[var(--c-search-h,34px)] shrink-0 flex items-center gap-1 rounded-md px-2.5 font-body-ui text-[12px] text-on-surface-variant hover:text-error transition-colors"
+              >
+                <span className="material-symbols-outlined text-[16px]">delete_sweep</span>
+                <span className="hidden sm:inline">
+                  {source.tag.toLowerCase() === DEFAULT_COLLECTION ? "Clear" : "Clear / Delete"}
+                </span>
+              </button>
+            )}
+          </div>
 
           <div
             role="row"
@@ -611,9 +888,17 @@ export default function SongList({ onImport }: { onImport: () => void }) {
               <Row
                 key={r.rowKey}
                 row={r}
-                selected={r.rowKey === selectedKey}
+                selected={selectedKeys.size > 0 ? selectedKeys.has(r.rowKey) : r.rowKey === selectedKey}
+                canDelete={canDeleteRow(r)}
+                confirmingDelete={confirmRowKey === r.rowKey}
                 onSelect={handleSelectRow}
                 onOpen={handleOpenRow}
+                onRequestDelete={handleRequestRowDelete}
+                onConfirmDelete={(row) => void handleConfirmRowDelete(row)}
+                onCancelDelete={() => setConfirmRowKey(null)}
+                onPointerDown={handleRowPointerDown}
+                onContextMenu={handleRowContextMenu}
+                shouldSuppressClick={shouldSuppressClick}
               />
             ))}
             {hasDeferredQuery && !showAllMatches && rows.length > SEARCH_RENDER_LIMIT && (
@@ -637,6 +922,9 @@ export default function SongList({ onImport }: { onImport: () => void }) {
       <Footer
         count={rows.length}
         selected={selected}
+        deletableCount={deletableSelectedIds.length}
+        confirmBulkDelete={confirmBulkDelete}
+        onSetConfirmBulkDelete={setConfirmBulkDelete}
         canShareToTeam={
           selected?.origin === "personal" && teamCaps.canWrite && !!teamCaps.orgId
         }
@@ -651,21 +939,11 @@ export default function SongList({ onImport }: { onImport: () => void }) {
           if (selected.origin === "global") openGlobalEditor(selected.hymn);
           else void openEditor(selected.song.id);
         }}
+        onSchedule={() => {
+          if (selected) addRowToSchedule(selected);
+        }}
         onPlan={() => {
-          if (!selected) return;
-          if (selected.origin === "global") {
-            void saveGlobalHymn(selected.hymn).then((saved) => {
-              if (saved.id !== null) {
-                void addSongToPlan({
-                  id: saved.id,
-                  title: saved.title,
-                  author: saved.author,
-                });
-              }
-            });
-          } else {
-            void addSongToPlan(selected.song);
-          }
+          if (selected) addRowToPlan(selected);
         }}
         onFavourite={() => {
           if (selected && selected.origin !== "global") {
@@ -685,12 +963,98 @@ export default function SongList({ onImport }: { onImport: () => void }) {
             void copyToPersonal(selected.song.id);
           }
         }}
-        onDelete={() => {
-          if (selected && selected.origin !== "global") {
-            void remove(selected.song.id);
-          }
-        }}
+        onDelete={() => void handleConfirmDeleteSelected()}
       />
+      {collectionDialog && (
+        <CollectionDeleteDialog
+          name={collectionDialog.name}
+          isDefault={collectionDialog.name.trim().toLowerCase() === DEFAULT_COLLECTION}
+          total={collectionDialog.total}
+          deletable={collectionDialog.deletable}
+          readonlyTeam={collectionDialog.readonlyTeam}
+          multiCollection={collectionDialog.multiCollection}
+          loading={collectionDialog.loading}
+          busy={collectionDialog.busy}
+          onClose={() => setCollectionDialog(null)}
+          onClear={async () => {
+            const name = collectionDialog.name;
+            setCollectionDialog((cur) => (cur ? { ...cur, busy: true } : null));
+            await clearCollection(name);
+            setCollectionDialog(null);
+          }}
+          onDeleteCollection={async () => {
+            const name = collectionDialog.name;
+            setCollectionDialog((cur) => (cur ? { ...cur, busy: true } : null));
+            await deleteCollection(name, collectionDialog.deletable > 0);
+            if (source.kind === "tag" && source.tag.toLowerCase() === name.toLowerCase()) {
+              setSource({ kind: "all" });
+            }
+            setCollectionDialog(null);
+          }}
+        />
+      )}
+      {contextMenu && (
+        <SongContextMenu
+          row={contextMenu.row}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          deletableCount={deletableSelectedIds.length}
+          canDeleteRow={canDeleteRow(contextMenu.row)}
+          canShareToTeam={
+            contextMenu.row.origin === "personal" && teamCaps.canWrite && !!teamCaps.orgId
+          }
+          teamName={teamLabel}
+          onClose={() => setContextMenu(null)}
+          onPreview={() => {
+            handleSelectRow(contextMenu.row);
+            setContextMenu(null);
+          }}
+          onGoLive={() => {
+            handleOpenRow(contextMenu.row);
+            setContextMenu(null);
+          }}
+          onSchedule={() => {
+            addRowToSchedule(contextMenu.row);
+            setContextMenu(null);
+          }}
+          onPlan={() => {
+            addRowToPlan(contextMenu.row);
+            setContextMenu(null);
+          }}
+          onEdit={() => {
+            const target = contextMenu.row;
+            setContextMenu(null);
+            if (target.origin === "global") openGlobalEditor(target.hymn);
+            else void openEditor(target.song.id);
+          }}
+          onFavourite={() => {
+            const target = contextMenu.row;
+            setContextMenu(null);
+            if (target.origin !== "global") void toggleFavourite(target.song.id);
+          }}
+          onShareToTeam={() => {
+            const target = contextMenu.row;
+            setContextMenu(null);
+            if (target.origin === "personal") void shareToTeam(target.song.id);
+          }}
+          onCopyToPersonal={() => {
+            const target = contextMenu.row;
+            setContextMenu(null);
+            if (target.origin === "global") void saveGlobalHymn(target.hymn, "personal");
+            else if (target.origin === "team") void copyToPersonal(target.song.id);
+          }}
+          onDelete={() => {
+            const target = contextMenu.row;
+            setContextMenu(null);
+            if (deletableSelectedIds.length > 1) {
+              void handleConfirmDeleteSelected();
+            } else {
+              void handleConfirmRowDelete(target);
+            }
+          }}
+        />
+      )}
+      <DragGhost drag={songDrag.drag} />
     </div>
   );
 }
@@ -698,13 +1062,29 @@ export default function SongList({ onImport }: { onImport: () => void }) {
 const Row = memo(function Row({
   row,
   selected,
+  canDelete,
+  confirmingDelete,
   onSelect,
   onOpen,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
+  onPointerDown,
+  onContextMenu,
+  shouldSuppressClick,
 }: {
   row: ListRow;
   selected: boolean;
-  onSelect: (row: ListRow) => void;
+  canDelete: boolean;
+  confirmingDelete: boolean;
+  onSelect: (row: ListRow, modifiers?: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }) => void;
   onOpen: (row: ListRow) => void;
+  onRequestDelete: (row: ListRow) => void;
+  onConfirmDelete: (row: ListRow) => void;
+  onCancelDelete: () => void;
+  onPointerDown: (e: React.PointerEvent, row: ListRow) => void;
+  onContextMenu: (e: React.MouseEvent, row: ListRow) => void;
+  shouldSuppressClick: () => boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -716,15 +1096,16 @@ const Row = memo(function Row({
       ref={ref}
       role="row"
       aria-selected={selected}
-      onClick={() => onSelect(row)}
+      onPointerDown={(e) => onPointerDown(e, row)}
+      onContextMenu={(e) => onContextMenu(e, row)}
+      onClick={(e) => {
+        if (e.detail > 1 || shouldSuppressClick()) return;
+        onSelect(row, { shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey });
+      }}
       onDoubleClick={() => onOpen(row)}
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 34px" }}
-      title={
-        row.origin === "global"
-          ? "Click to preview · Double-click to copy & add to schedule"
-          : "Double-click to add to the schedule"
-      }
-      className={`${GRID} cursor-default select-none ${
+      title="Click to preview · Double-click to send live · Drag to schedule · Shift/⌘-click to multi-select"
+      className={`${GRID} group relative cursor-default select-none ${
         selected ? "row-selected" : "hover:bg-surface-container-low"
       }`}
     >
@@ -752,9 +1133,46 @@ const Row = memo(function Row({
       <span className="px-[var(--c-table-px,12px)] py-[var(--c-table-py,8px)] text-[length:var(--c-table-text,13px)] font-body-ui text-on-surface-variant truncate">
         {row.author}
       </span>
-      <span className="px-[var(--c-table-px,12px)] py-[var(--c-table-py,8px)] text-[length:var(--c-table-text,13px)] font-body-ui text-on-surface-variant truncate">
+      <span className="px-[var(--c-table-px,12px)] py-[var(--c-table-py,8px)] text-[length:var(--c-table-text,13px)] font-body-ui text-on-surface-variant truncate pr-10">
         {row.copyright}
       </span>
+      {canDelete && (
+        <span
+          data-no-drag="true"
+          className={`absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1 rounded-md bg-surface/95 shadow-sm transition-opacity ${
+            confirmingDelete ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+          }`}
+        >
+          {confirmingDelete ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onConfirmDelete(row)}
+                className="rounded px-2 py-0.5 text-[11px] font-medium bg-error text-on-error"
+              >
+                Delete
+              </button>
+              <button
+                type="button"
+                onClick={onCancelDelete}
+                className="rounded px-1.5 py-0.5 text-[11px] ghost text-on-surface-variant"
+              >
+                Keep
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onRequestDelete(row)}
+              title={`Delete "${row.title}"`}
+              aria-label={`Delete ${row.title}`}
+              className="ghost p-1 rounded text-on-surface-variant hover:text-error"
+            >
+              <span className="material-symbols-outlined text-[15px]">delete</span>
+            </button>
+          )}
+        </span>
+      )}
     </div>
   );
 });
@@ -762,6 +1180,9 @@ const Row = memo(function Row({
 function Footer({
   count,
   selected,
+  deletableCount,
+  confirmBulkDelete,
+  onSetConfirmBulkDelete,
   canShareToTeam,
   teamName,
   defaultCollection,
@@ -770,6 +1191,7 @@ function Footer({
   onImport,
   onRefreshGlobal,
   onEdit,
+  onSchedule,
   onPlan,
   onFavourite,
   onShareToTeam,
@@ -778,6 +1200,9 @@ function Footer({
 }: {
   count: number;
   selected: ListRow | null;
+  deletableCount: number;
+  confirmBulkDelete: boolean;
+  onSetConfirmBulkDelete: (v: boolean) => void;
   canShareToTeam: boolean;
   teamName: string;
   defaultCollection: string;
@@ -786,6 +1211,7 @@ function Footer({
   onImport: () => void;
   onRefreshGlobal: () => void;
   onEdit: () => void;
+  onSchedule: () => void;
   onPlan: () => void;
   onFavourite: () => void;
   onShareToTeam: () => void;
@@ -830,6 +1256,15 @@ function Footer({
         <span className="material-symbols-outlined text-[20px]">edit</span>
       </button>
       <button
+        onClick={onSchedule}
+        disabled={!selected}
+        title="Add to schedule"
+        aria-label="Add to schedule"
+        className="ghost p-1.5 rounded-md text-on-surface disabled:opacity-30 disabled:pointer-events-none"
+      >
+        <span className="material-symbols-outlined text-[20px]">playlist_add</span>
+      </button>
+      <button
         onClick={onPlan}
         disabled={!selected}
         title="Add to the service plan"
@@ -838,6 +1273,46 @@ function Footer({
       >
         <span className="material-symbols-outlined text-[20px]">playlist_add_check</span>
       </button>
+      {confirmBulkDelete && deletableCount > 0 ? (
+        <span className="flex items-center gap-1 px-1">
+          <button
+            type="button"
+            onClick={onDelete}
+            className="rounded-md bg-error px-2 py-1 font-body-ui text-[12px] font-medium text-on-error"
+          >
+            {deletableCount === 1 ? "Delete song" : `Delete ${deletableCount} songs`}
+          </button>
+          <button
+            type="button"
+            onClick={() => onSetConfirmBulkDelete(false)}
+            className="ghost rounded-md px-2 py-1 font-body-ui text-[12px] text-on-surface"
+          >
+            Keep
+          </button>
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={() => onSetConfirmBulkDelete(true)}
+          disabled={deletableCount === 0}
+          title={
+            deletableCount === 0
+              ? selected?.origin === "global"
+                ? "Global hymns cannot be deleted"
+                : "Select a song to delete"
+              : deletableCount === 1
+                ? "Delete selected song"
+                : `Delete ${deletableCount} selected songs`
+          }
+          aria-label={deletableCount > 1 ? `Delete ${deletableCount} selected songs` : "Delete selected song"}
+          className="ghost p-1.5 rounded-md text-on-surface hover:text-error disabled:opacity-30 disabled:pointer-events-none flex items-center gap-1"
+        >
+          <span className="material-symbols-outlined text-[20px]">delete</span>
+          {deletableCount > 1 && (
+            <span className="font-metadata-mono text-[11px] font-semibold">{deletableCount}</span>
+          )}
+        </button>
+      )}
       <div ref={wrap} className="relative">
         <button
           onClick={() => {
@@ -932,22 +1407,24 @@ function Footer({
               <MenuItem
                 icon="delete"
                 danger
-                disabled={!isLocalOrTeam}
+                disabled={deletableCount === 0}
                 onClick={() => {
                   setMenu(false);
                   setConfirm(false);
                   onDelete();
                 }}
               >
-                Click to confirm delete
+                {deletableCount > 1
+                  ? `Click to confirm delete (${deletableCount})`
+                  : "Click to confirm delete"}
               </MenuItem>
             ) : (
               <MenuItem
                 icon="delete"
-                disabled={!isLocalOrTeam}
+                disabled={deletableCount === 0}
                 onClick={() => setConfirm(true)}
               >
-                Delete selected
+                {deletableCount > 1 ? `Delete ${deletableCount} selected` : "Delete selected"}
               </MenuItem>
             )}
           </div>
@@ -956,6 +1433,261 @@ function Footer({
       <span className="flex-1 text-center font-body-ui text-[13px] text-on-surface-variant">
         {count} {count === 1 ? "song" : "songs"}
       </span>
+    </div>
+  );
+}
+
+function CollectionDeleteDialog({
+  name,
+  isDefault,
+  total,
+  deletable,
+  readonlyTeam,
+  multiCollection,
+  loading,
+  busy,
+  onClose,
+  onClear,
+  onDeleteCollection,
+}: {
+  name: string;
+  isDefault: boolean;
+  total: number;
+  deletable: number;
+  readonlyTeam: number;
+  multiCollection: number;
+  loading: boolean;
+  busy: boolean;
+  onClose: () => void;
+  onClear: () => void;
+  onDeleteCollection: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Manage collection ${name}`}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
+    >
+      <div className="glass glass-strong w-full max-w-md rounded-2xl border border-outline-variant p-5 shadow-2xl space-y-4">
+        <div className="flex items-start gap-3">
+          <span className="material-symbols-outlined text-[22px] text-error shrink-0 mt-0.5">
+            delete_sweep
+          </span>
+          <div className="min-w-0">
+            <h2 className="font-body-ui text-[15px] font-bold text-on-surface">
+              {isDefault ? `Clear "${name}"?` : `Clear or delete "${name}"?`}
+            </h2>
+            {loading ? (
+              <p className="mt-1 font-body-ui text-[12.5px] text-on-surface-variant">
+                Counting songs in this collection…
+              </p>
+            ) : total === 0 ? (
+              <p className="mt-1 font-body-ui text-[12.5px] text-on-surface-variant leading-relaxed">
+                This collection has no songs.
+                {!isDefault && " You can delete the empty collection from your sidebar."}
+              </p>
+            ) : (
+              <div className="mt-1 space-y-1.5 font-body-ui text-[12.5px] text-on-surface-variant leading-relaxed">
+                <p>
+                  This will permanently delete{" "}
+                  <strong className="text-on-surface">
+                    {deletable} {deletable === 1 ? "song" : "songs"}
+                  </strong>{" "}
+                  in <strong className="text-on-surface">{name}</strong>. Global hymns are never deleted.
+                </p>
+                {multiCollection > 0 && (
+                  <p>
+                    {multiCollection} {multiCollection === 1 ? "song is" : "songs are"} also in other collections and will be deleted everywhere.
+                  </p>
+                )}
+                {readonlyTeam > 0 && (
+                  <p className="text-error">
+                    {readonlyTeam} read-only team {readonlyTeam === 1 ? "song" : "songs"} will be skipped.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            className="ctl rounded-lg px-3 py-1.5 font-body-ui text-[12.5px] text-on-surface disabled:opacity-40"
+          >
+            Cancel
+          </button>
+          {deletable > 0 && (
+            <button
+              type="button"
+              disabled={loading || busy}
+              onClick={onClear}
+              className="rounded-lg bg-error px-3 py-1.5 font-body-ui text-[12.5px] font-medium text-on-error disabled:opacity-40"
+            >
+              {busy ? "Deleting…" : `Clear ${deletable} ${deletable === 1 ? "song" : "songs"}`}
+            </button>
+          )}
+          {!isDefault && (
+            <button
+              type="button"
+              disabled={loading || busy}
+              onClick={onDeleteCollection}
+              className="rounded-lg border border-error/50 bg-error/10 px-3 py-1.5 font-body-ui text-[12.5px] font-medium text-error hover:bg-error hover:text-on-error transition-colors disabled:opacity-40"
+            >
+              {deletable > 0 ? "Clear & delete collection" : "Delete collection"}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SongContextMenu({
+  row,
+  x,
+  y,
+  deletableCount,
+  canDeleteRow,
+  canShareToTeam,
+  teamName,
+  onClose,
+  onPreview,
+  onGoLive,
+  onSchedule,
+  onPlan,
+  onEdit,
+  onFavourite,
+  onShareToTeam,
+  onCopyToPersonal,
+  onDelete,
+}: {
+  row: ListRow;
+  x: number;
+  y: number;
+  deletableCount: number;
+  canDeleteRow: boolean;
+  canShareToTeam: boolean;
+  teamName: string;
+  onClose: () => void;
+  onPreview: () => void;
+  onGoLive: () => void;
+  onSchedule: () => void;
+  onPlan: () => void;
+  onEdit: () => void;
+  onFavourite: () => void;
+  onShareToTeam: () => void;
+  onCopyToPersonal: () => void;
+  onDelete: () => void;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // Clamp inside viewport so the menu never clips past the right or bottom edge.
+  const estW = 228;
+  const estH = 340;
+  const left = Math.max(8, Math.min(x, window.innerWidth - estW - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - estH - 8));
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onClose);
+    window.addEventListener("scroll", onClose, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onClose);
+      window.removeEventListener("scroll", onClose, true);
+    };
+  }, [onClose]);
+
+  const isLocalOrTeam = row.origin !== "global";
+  const deleteEnabled = deletableCount > 1 || canDeleteRow;
+  const deleteLabel =
+    deletableCount > 1 ? `Delete ${deletableCount} selected songs` : "Delete song";
+
+  return (
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label={`Actions for ${row.title}`}
+      style={{ left, top, width: estW }}
+      className="motion-pop fixed z-[85] glass glass-strong rounded-xl border border-outline-variant/80 shadow-2xl py-1"
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <div className="px-3 py-1.5 border-b border-outline-variant/50 mb-1">
+        <p className="font-body-ui text-[12px] font-semibold text-on-surface truncate">
+          {deletableCount > 1 ? `${deletableCount} songs selected` : row.title}
+        </p>
+        {deletableCount <= 1 && row.origin === "global" && (
+          <p className="font-body-ui text-[11px] text-on-surface-variant">Global hymn</p>
+        )}
+      </div>
+
+      <MenuItem icon="visibility" onClick={onPreview}>Preview</MenuItem>
+      <MenuItem icon="play_arrow" onClick={onGoLive}>Send live</MenuItem>
+      <MenuItem icon="playlist_add" onClick={onSchedule}>Add to schedule</MenuItem>
+      <MenuItem icon="playlist_add_check" onClick={onPlan}>Add to service plan</MenuItem>
+
+      <div className="my-1 border-t border-outline-variant/50" />
+
+      <MenuItem icon="edit" onClick={onEdit}>
+        {row.origin === "global" ? "Copy & edit song" : "Edit song"}
+      </MenuItem>
+      {isLocalOrTeam && (
+        <MenuItem icon="star" onClick={onFavourite}>
+          {row.favourite ? "Remove favourite" : "Add to favourites"}
+        </MenuItem>
+      )}
+      {canShareToTeam && (
+        <MenuItem icon="groups" onClick={onShareToTeam}>
+          Share to {teamName}
+        </MenuItem>
+      )}
+      {(row.origin === "team" || row.origin === "global") && (
+        <MenuItem icon="library_add" onClick={onCopyToPersonal}>
+          Save copy to My Songs
+        </MenuItem>
+      )}
+
+      <div className="my-1 border-t border-outline-variant/50" />
+
+      {confirmDelete && deleteEnabled ? (
+        <MenuItem icon="delete" danger onClick={onDelete}>
+          {deletableCount > 1
+            ? `Click to confirm (${deletableCount})`
+            : "Click to confirm delete"}
+        </MenuItem>
+      ) : (
+        <MenuItem
+          icon="delete"
+          danger={deleteEnabled}
+          disabled={!deleteEnabled}
+          onClick={() => setConfirmDelete(true)}
+        >
+          {deleteEnabled ? deleteLabel : row.origin === "global" ? "Global hymns can't be deleted" : "Delete song"}
+        </MenuItem>
+      )}
     </div>
   );
 }

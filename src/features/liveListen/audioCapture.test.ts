@@ -10,8 +10,11 @@ import {
   DEFAULT_MAX_RECORDING_MS,
   downsampleTo16kPcm,
   extractChannel,
+  formatNdiDeviceId,
   formatOmtDeviceId,
+  isNdiDeviceId,
   isOmtDeviceId,
+  parseNdiDeviceAddress,
   parseOmtDeviceAddress,
   removeDcOffset,
   splitPcmFrames,
@@ -241,6 +244,13 @@ test("OMT device ID helpers, base64 PCM decoding, and audio monitor buffer work"
   assert.equal(parseOmtDeviceAddress(id), "STUDIO-PC (Mix)");
   assert.equal(parseOmtDeviceAddress("omt:   "), null);
 
+  const ndiId = formatNdiDeviceId("DESKTOP (vMix Audio - Master)");
+  assert.equal(ndiId, "ndi:DESKTOP (vMix Audio - Master)");
+  assert.equal(isNdiDeviceId(ndiId), true);
+  assert.equal(isNdiDeviceId(id), false);
+  assert.equal(parseNdiDeviceAddress(ndiId), "DESKTOP (vMix Audio - Master)");
+  assert.equal(parseNdiDeviceAddress("ndi:   "), null);
+
   // Little-endian Int16 [1000, -1000]
   const i16Bytes = new Uint8Array(4);
   new DataView(i16Bytes.buffer).setInt16(0, 1000, true);
@@ -279,4 +289,30 @@ test("OMT device ID helpers, base64 PCM decoding, and audio monitor buffer work"
   // Pushing more than maxBufferMs trims down to targetBufferMs
   buf.push(new Float32Array(100).fill(0.25), 1000);
   assert.ok(buf.bufferedSamples() <= 80);
+
+  // Continuous resampling across chunk boundaries (48 kHz -> 44.1 kHz) stays smooth
+  const rbuf = createAudioMonitorBuffer(44_100, {
+    prebufferMs: 20,
+    targetBufferMs: 100,
+    maxBufferMs: 300,
+  });
+  let phase = 0;
+  const freq = 440;
+  for (let c = 0; c < 4; c += 1) {
+    const chunk = new Float32Array(960);
+    for (let i = 0; i < chunk.length; i += 1) {
+      chunk[i] = 0.5 * Math.sin((2 * Math.PI * freq * phase) / 48_000);
+      phase += 1;
+    }
+    rbuf.push(chunk, 48_000);
+  }
+  const rout = new Float32Array(3000);
+  const taken = rbuf.read(rout);
+  assert.equal(taken, 3000);
+  let maxDelta = 0;
+  for (let i = 1; i < taken; i += 1) {
+    maxDelta = Math.max(maxDelta, Math.abs(rout[i] - rout[i - 1]));
+  }
+  // Max per-sample delta of a 440 Hz, 0.5-amp sine at 44.1 kHz is ~0.0313
+  assert.ok(maxDelta < 0.04, `expected smooth resampled sine, got maxDelta=${maxDelta}`);
 });

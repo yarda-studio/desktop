@@ -19,7 +19,7 @@ use crate::db::Database;
 use crate::types::AppError;
 use crate::versification::{book_name_to_ordinal, BOOK_NAMES, CHAPTER_COUNTS};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,7 +33,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-const ENVELOPE_STEP_SEC: f64 = 0.05;
+pub(super) const ENVELOPE_STEP_SEC: f64 = 0.05;
 const ENVELOPE_CACHE_CAP: usize = 64;
 static ENVELOPE_CACHE: OnceLock<Mutex<HashMap<String, KjvAudioEnvelope>>> = OnceLock::new();
 
@@ -41,6 +41,8 @@ const NORMAL_ARCHIVE_BASE: &str = "https://archive.org/download/a-19-119-psalms-
 const THEATRICAL_ARCHIVE_BASE: &str = "https://archive.org/download/kjvaudiodramatized1";
 const HELLOAO_KJV_BASE: &str = "https://audio.bible.helloao.org/api/eng_kjv";
 const AUDIO_PREFS_META_KEY: &str = "kjv_audio_preferences";
+/// Raise when alignment changes, so timings saved by older versions are redone.
+const TIMINGS_VERSION: u32 = 2;
 static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static AUDIO_PACK_CANCEL: AtomicBool = AtomicBool::new(false);
 
@@ -66,6 +68,12 @@ pub struct KjvChapterTimings {
     pub chapter: u32,
     pub duration_sec: f64,
     pub source: String,
+    /// Aligner version that produced this; older saved results are redone.
+    #[serde(default)]
+    pub version: u32,
+    /// Size of the MP3 that was aligned, so timings never outlive their audio.
+    #[serde(default)]
+    pub audio_bytes: u64,
     pub timings: Vec<AlignedVerseTiming>,
 }
 
@@ -261,13 +269,13 @@ const FCBH_BOOKS: &[(&str, &str, &str)] = &[
     ("B27", "_Revelation__", "REV"),
 ];
 
-struct AudioChapterSpec {
-    canonical_book: &'static str,
-    cache_filename: String,
-    urls: Vec<String>,
+pub(super) struct AudioChapterSpec {
+    pub(super) canonical_book: &'static str,
+    pub(super) cache_filename: String,
+    pub(super) urls: Vec<String>,
 }
 
-fn build_chapter_spec(
+pub(super) fn build_chapter_spec(
     style: AudioStyle,
     book: &str,
     chapter: u32,
@@ -332,7 +340,7 @@ fn build_http_client() -> std::result::Result<reqwest::blocking::Client, AppErro
         .map_err(|e| AppError::Network(e.to_string()))
 }
 
-fn download_chapter_bytes(
+pub(super) fn download_chapter_bytes(
     client: &reqwest::blocking::Client,
     urls: &[String],
 ) -> std::result::Result<Vec<u8>, AppError> {
@@ -730,17 +738,29 @@ impl Biquad {
     }
 }
 
-struct DecodedAudioData {
-    duration_sec: f64,
-    rms: Vec<f32>,
-    pcm_16k: Vec<f32>,
+/// Lets a decoder read an MP3 that others are still using, without a copy.
+struct SharedBytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
 }
 
-fn decode_mp3_audio(
-    mp3_bytes: Vec<u8>,
+pub(super) struct DecodedAudioData {
+    pub(super) duration_sec: f64,
+    pub(super) rms: Vec<f32>,
+    pub(super) pcm_16k: Vec<f32>,
+}
+
+pub(super) fn decode_mp3_audio(
+    mp3_bytes: Arc<Vec<u8>>,
     collect_pcm_16k: bool,
 ) -> std::result::Result<DecodedAudioData, AppError> {
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(mp3_bytes)), Default::default());
+    let mss = MediaSourceStream::new(
+        Box::new(Cursor::new(SharedBytes(mp3_bytes))),
+        Default::default(),
+    );
     let mut hint = Hint::new();
     hint.with_extension("mp3");
 
@@ -873,149 +893,437 @@ fn decode_mp3_audio(
 }
 
 fn compute_mp3_speech_envelope(
-    mp3_bytes: Vec<u8>,
+    mp3_bytes: Arc<Vec<u8>>,
 ) -> std::result::Result<(f64, Vec<f32>), AppError> {
     let decoded = decode_mp3_audio(mp3_bytes, false)?;
     Ok((decoded.duration_sec, decoded.rms))
 }
 
-fn tokenize_words_ascii(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| s.len() >= 2)
-        .map(|s| s.to_ascii_lowercase())
+/// One spoken word with an estimated start time inside its transcript line.
+struct SpokenWord {
+    text: String,
+    start_sec: f64,
+    /// True when nothing is spoken before this word in its line, so its start
+    /// is the line's measured start and not an estimate.
+    opens_line: bool,
+}
+
+/// Lowercase words without punctuation. Apostrophes are dropped, not split on,
+/// so "mother's" stays one word.
+fn tokenize_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '\u{2019}'))
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        })
+        .filter(|w| !w.is_empty())
         .collect()
 }
 
-/// Aligns ordered KJV verses against timestamped speech segments returned by
-/// Moonshine using monotonic DP over word-overlap anchors and spoken-length priors.
-fn align_verses_to_transcript_lines(
+/// Spreads each line's words over its duration by length. Bare numbers are left
+/// out: the transcriber invents verse numbers and writes "threescore" as digits.
+fn spoken_words(lines: &[MoonshineTimedLine]) -> Vec<SpokenWord> {
+    let mut out = Vec::new();
+    for line in lines {
+        let words = tokenize_words(&line.text);
+        let is_number = |w: &str| w.chars().all(|c| c.is_ascii_digit());
+        let weight = |w: &str| w.chars().count() as f64 + 1.5;
+        let total: f64 = words
+            .iter()
+            .filter(|w| !is_number(w))
+            .map(|w| weight(w))
+            .sum();
+        let span = (line.end_sec - line.start_sec).max(0.0);
+        let mut said = 0.0;
+        for text in words.into_iter().filter(|w| !is_number(w)) {
+            let start_sec = line.start_sec + span * (said / total);
+            let opens_line = said == 0.0;
+            said += weight(&text);
+            out.push(SpokenWord {
+                text,
+                start_sec,
+                opens_line,
+            });
+        }
+    }
+    out
+}
+
+/// How well a printed word fits a heard one: positive for the same word or a
+/// likely mishearing ("Zebulun" / "Zephyrnon"), negative otherwise.
+fn word_match_score(printed: &str, heard: &str) -> f32 {
+    if printed == heard {
+        return 1.0 + printed.len().min(8) as f32 * 0.25;
+    }
+    let shared = printed
+        .chars()
+        .zip(heard.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if shared >= 3 || (shared >= 2 && printed.len() <= 5) {
+        0.6
+    } else {
+        -0.9
+    }
+}
+
+/// Moves an estimated mid-line time to where speech resumes after the nearest
+/// pause, using the speech-band loudness envelope.
+fn snap_to_speech_onset(rms: &[f32], step_sec: f64, at_sec: f64, lo_sec: f64, hi_sec: f64) -> f64 {
+    let lo = ((lo_sec / step_sec).ceil().max(0.0)) as usize;
+    let hi = ((hi_sec / step_sec).floor().max(0.0) as usize).min(rms.len());
+    if hi < lo + 6 {
+        return at_sec;
+    }
+    let window = &rms[lo..hi];
+    let mut sorted = window.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let loud = f64::from(sorted[sorted.len() * 4 / 5]).max(1e-6);
+    // Quietest 150 ms, preferring one close to the estimate.
+    let best = (1..window.len() - 1)
+        .map(|i| {
+            let level = window[i - 1..=i + 1]
+                .iter()
+                .map(|&v| f64::from(v))
+                .sum::<f64>()
+                / (3.0 * loud);
+            let away = ((lo + i) as f64 * step_sec - at_sec).abs();
+            (i, level, level + away * 0.25)
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2));
+    let Some((mut i, level, _)) = best else {
+        return at_sec;
+    };
+    if level > 0.45 {
+        return at_sec; // No real pause here.
+    }
+    let resumes = level + (1.0 - level) * 0.25;
+    while i + 1 < window.len() && f64::from(window[i]) / loud < resumes {
+        i += 1;
+    }
+    (lo + i) as f64 * step_sec
+}
+
+/// Finds when each verse starts by matching the chapter's words, in order,
+/// against the words the transcriber heard.
+///
+/// Matching word by word matters because transcript lines are phrases: a verse
+/// usually spans several lines, and one line can hold the end of a verse and the
+/// start of the next. Returns an empty list when the audio does not match the text.
+pub(super) fn align_verses_to_transcript_lines(
     verses: &[VerseTextInput],
     lines: &[MoonshineTimedLine],
     duration_sec: f64,
+    rms: &[f32],
+    step_sec: f64,
 ) -> Vec<AlignedVerseTiming> {
-    let n = verses.len();
-    if n == 0 || duration_sec <= 0.0 {
+    const GAP: f32 = -0.6;
+    let heard = spoken_words(lines);
+    let mut printed: Vec<String> = Vec::new();
+    let mut verse_first_word = Vec::with_capacity(verses.len());
+    for v in verses {
+        verse_first_word.push(printed.len());
+        printed.extend(tokenize_words(&v.text));
+    }
+    let (n, m) = (printed.len(), heard.len());
+    if verses.is_empty() || n == 0 || m == 0 || duration_sec <= 0.0 {
         return Vec::new();
     }
-    if lines.is_empty() {
-        return Vec::new();
+
+    // Global alignment. Words heard before the first or after the last verse
+    // (book and chapter announcements, music credits) cost nothing to skip.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Step {
+        Pair,
+        SkipPrinted,
+        SkipHeard,
     }
-
-    let verse_tokens: Vec<HashSet<String>> = verses
-        .iter()
-        .map(|v| tokenize_words_ascii(&v.text).into_iter().collect())
-        .collect();
-    let verse_weights: Vec<f64> = verses
-        .iter()
-        .map(|v| (v.text.trim().len() as f64).max(12.0))
-        .collect();
-    let total_weight: f64 = verse_weights.iter().sum::<f64>().max(1.0);
-    let line_tokens: Vec<HashSet<String>> = lines
-        .iter()
-        .map(|l| tokenize_words_ascii(&l.text).into_iter().collect())
-        .collect();
-
-    let first_speech = lines[0]
-        .start_sec
-        .clamp(0.0, (duration_sec * 0.25).min(8.0));
-    let m = lines.len();
-
-    // Monotonic DP mapping verse i (0..n) -> best starting transcript line j (0..m).
-    let mut dp = vec![vec![f64::NEG_INFINITY; m]; n];
-    let mut back = vec![vec![0usize; m]; n];
-
-    let mut cum_w = 0.0f64;
-    for i in 0..n {
-        let exp_frac = cum_w / total_weight;
-        cum_w += verse_weights[i];
-        let vset = &verse_tokens[i];
-        let vdenom = (vset.len().max(1) as f64).sqrt();
-
-        for j in 0..m {
-            let line_frac = (lines[j].start_sec / duration_sec).clamp(0.0, 1.0);
-            let drift_pen = (line_frac - exp_frac).powi(2) * 3.0;
-            let overlap = vset.intersection(&line_tokens[j]).count() as f64;
-            let score = (overlap / vdenom) - drift_pen;
-
-            if i == 0 {
-                dp[0][j] = score;
+    let width = m + 1;
+    let mut steps = vec![Step::SkipHeard; (n + 1) * width];
+    let mut prev = vec![0.0f32; width];
+    let mut cur = vec![0.0f32; width];
+    for i in 1..=n {
+        cur[0] = i as f32 * GAP;
+        steps[i * width] = Step::SkipPrinted;
+        let skip_heard = if i == n { 0.0 } else { GAP };
+        for j in 1..=m {
+            let pair = prev[j - 1] + word_match_score(&printed[i - 1], &heard[j - 1].text);
+            let up = prev[j] + GAP;
+            let left = cur[j - 1] + skip_heard;
+            let (score, step) = if pair >= up && pair >= left {
+                (pair, Step::Pair)
+            } else if up >= left {
+                (up, Step::SkipPrinted)
             } else {
-                let mut best_prev = f64::NEG_INFINITY;
-                let mut best_k = 0usize;
-                for (k, &prev_val) in dp[i - 1].iter().enumerate().take(j + 1) {
-                    if prev_val > best_prev {
-                        best_prev = prev_val;
-                        best_k = k;
-                    }
+                (left, Step::SkipHeard)
+            };
+            cur[j] = score;
+            steps[i * width + j] = step;
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+
+    let mut heard_for = vec![None::<usize>; n];
+    let mut matched = 0usize;
+    let (mut i, mut j) = (n, m);
+    while i > 0 {
+        match steps[i * width + j] {
+            Step::Pair => {
+                if word_match_score(&printed[i - 1], &heard[j - 1].text) > 0.0 {
+                    matched += 1;
                 }
-                if best_prev.is_finite() {
-                    dp[i][j] = best_prev + score;
-                    back[i][j] = best_k;
-                }
+                heard_for[i - 1] = Some(j - 1);
+                i -= 1;
+                j -= 1;
             }
+            Step::SkipPrinted => i -= 1,
+            Step::SkipHeard => j -= 1,
         }
     }
+    if matched * 2 < n {
+        return Vec::new();
+    }
 
-    let mut chosen = vec![0usize; n];
-    let mut cur = dp[n - 1]
+    let mut starts: Vec<Option<f64>> = Vec::with_capacity(verses.len());
+    for (v, &first) in verse_first_word.iter().enumerate() {
+        let end = verse_first_word.get(v + 1).copied().unwrap_or(n);
+        let Some((missed, h)) = (first..end).find_map(|w| heard_for[w].map(|h| (w - first, h)))
+        else {
+            starts.push(None);
+            continue;
+        };
+        let word = &heard[h];
+        if word.opens_line {
+            starts.push(Some(word.start_sec));
+            continue;
+        }
+        // Mid-line: the time is an estimate, so look for the pause around it.
+        let at = word.start_sec - missed as f64 * 0.3;
+        let lo = (at - 1.2).max(starts.last().copied().flatten().unwrap_or(0.0) + 0.3);
+        starts.push(Some(snap_to_speech_onset(
+            rms,
+            step_sec,
+            at.max(lo),
+            lo,
+            (at + 1.2).min(duration_sec),
+        )));
+    }
+
+    // Place any verse that was not heard at all between its neighbours.
+    let weight = |v: &VerseTextInput| v.text.trim().len().max(12) as f64;
+    let mut v = 0;
+    while v < starts.len() {
+        if starts[v].is_some() {
+            v += 1;
+            continue;
+        }
+        let run_end = (v..starts.len())
+            .find(|&k| starts[k].is_some())
+            .unwrap_or(starts.len());
+        let until = starts
+            .get(run_end)
+            .copied()
+            .flatten()
+            .unwrap_or(duration_sec);
+        let from_idx = v.saturating_sub(1);
+        let from = if v == 0 {
+            0.0
+        } else {
+            starts[from_idx].unwrap_or(0.0)
+        };
+        let total: f64 = verses[from_idx..run_end].iter().map(weight).sum();
+        let mut said = if v == 0 {
+            0.0
+        } else {
+            weight(&verses[from_idx])
+        };
+        for k in v..run_end {
+            starts[k] = Some(from + (until - from).max(0.0) * (said / total));
+            said += weight(&verses[k]);
+        }
+        v = run_end;
+    }
+
+    let mut floor = 0.0f64;
+    let starts: Vec<f64> = starts
+        .into_iter()
+        .map(|s| {
+            floor = s.unwrap_or(floor).clamp(floor, duration_sec);
+            floor
+        })
+        .collect();
+    verses
         .iter()
         .enumerate()
-        .max_by(|a, b| a.1.total_cmp(b.1))
-        .map(|(idx, _)| idx)
-        .unwrap_or(0);
-    for i in (0..n).rev() {
-        chosen[i] = cur;
-        if i > 0 {
-            cur = back[i][cur];
+        .map(|(k, verse)| AlignedVerseTiming {
+            verse: verse.verse,
+            start_sec: starts[k],
+            end_sec: starts.get(k + 1).copied().unwrap_or(duration_sec),
+        })
+        .collect()
+}
+
+/// Timings for the archive.org recordings, worked out ahead of time so they are
+/// exact from the first play. Built by `audio_timing_pack.rs`.
+const BUILT_IN_TIMINGS_GZ: &[u8] = include_bytes!("kjv_verse_timings.json.gz");
+
+/// One recording: MP3 size, length, and each verse's start as the time since the
+/// one before it. Times are in hundredths of a second.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct BuiltInTimings(u64, u32, Vec<u32>);
+
+impl BuiltInTimings {
+    #[cfg(test)]
+    pub(super) fn new(audio_bytes: u64, duration_sec: f64, timings: &[AlignedVerseTiming]) -> Self {
+        let cs = |sec: f64| (sec * 100.0).round() as u32;
+        let mut last = 0;
+        let gaps = timings
+            .iter()
+            .map(|t| {
+                let gap = cs(t.start_sec) - last;
+                last += gap;
+                gap
+            })
+            .collect();
+        Self(audio_bytes, cs(duration_sec), gaps)
+    }
+
+    /// `None` when `verses` is not the KJV chapter these were made from.
+    fn timings(&self, verses: &[VerseTextInput]) -> Option<Vec<AlignedVerseTiming>> {
+        if self.2.len() != verses.len() {
+            return None;
+        }
+        let mut at = 0u32;
+        let starts: Vec<f64> = self
+            .2
+            .iter()
+            .map(|gap| {
+                at += gap;
+                f64::from(at) / 100.0
+            })
+            .collect();
+        let duration_sec = f64::from(self.1) / 100.0;
+        Some(
+            verses
+                .iter()
+                .enumerate()
+                .map(|(k, v)| AlignedVerseTiming {
+                    verse: v.verse,
+                    start_sec: starts[k],
+                    end_sec: starts.get(k + 1).copied().unwrap_or(duration_sec),
+                })
+                .collect(),
+        )
+    }
+}
+
+fn built_in_timings() -> &'static HashMap<String, BuiltInTimings> {
+    static PACK: OnceLock<HashMap<String, BuiltInTimings>> = OnceLock::new();
+    PACK.get_or_init(|| {
+        serde_json::from_reader(flate2::read::GzDecoder::new(BUILT_IN_TIMINGS_GZ)).unwrap_or_else(
+            |e| {
+                log::error!("Built-in audio timings unreadable: {e}");
+                HashMap::new()
+            },
+        )
+    })
+}
+
+/// The audio the player is using: the saved file if there is one, else the
+/// stream URL at `source` (the player moves to the next URL when one fails).
+struct TimingAudio {
+    local: Option<(PathBuf, u64)>,
+    url: String,
+    source: usize,
+}
+
+type SharedAudio = Arc<Mutex<Option<Arc<Vec<u8>>>>>;
+/// Recent chapter MP3s, so the envelope and the transcript share one download.
+static STREAM_AUDIO: Mutex<Vec<(String, SharedAudio)>> = Mutex::new(Vec::new());
+
+impl TimingAudio {
+    fn resolve(
+        root: &Path,
+        style: AudioStyle,
+        spec: &AudioChapterSpec,
+        source: Option<usize>,
+    ) -> std::result::Result<Self, AppError> {
+        let source = source.unwrap_or(0);
+        let url = spec
+            .urls
+            .get(source)
+            .ok_or_else(|| AppError::Other(format!("Unknown KJV audio source {source}")))?
+            .clone();
+        let dest = root.join(style.dir_name()).join(&spec.cache_filename);
+        let local = cached_file_size(&dest).map(|size| (dest, size));
+        Ok(Self {
+            source: if local.is_some() { 0 } else { source },
+            local,
+            url,
+        })
+    }
+
+    fn cache_key(&self) -> String {
+        match &self.local {
+            Some((path, size)) => format!("{}:{size}", path.display()),
+            None => self.url.clone(),
         }
     }
 
-    // Build start times; interpolate smoothly when multiple consecutive verses share one transcript line.
-    let mut starts = vec![0.0f64; n];
-    let mut i = 0usize;
-    while i < n {
-        let line_idx = chosen[i];
-        let mut run_end = i + 1;
-        while run_end < n && chosen[run_end] == line_idx {
-            run_end += 1;
-        }
-        let seg_start = if i == 0 {
-            first_speech
+    fn timings_file_name(&self, cache_filename: &str) -> String {
+        if self.source == 0 {
+            format!("{cache_filename}.json")
         } else {
-            lines[line_idx].start_sec.clamp(0.0, duration_sec)
-        };
-        let next_start = if run_end < n {
-            lines[chosen[run_end]]
-                .start_sec
-                .clamp(seg_start, duration_sec)
-        } else {
-            duration_sec
-        };
-        let span = (next_start - seg_start).max(0.0);
-        let run_weight: f64 = verse_weights[i..run_end].iter().sum::<f64>().max(1.0);
-        let mut cursor = seg_start;
-        for idx in i..run_end {
-            starts[idx] = cursor;
-            cursor += span * (verse_weights[idx] / run_weight);
+            format!("{cache_filename}.alt{}.json", self.source)
         }
-        i = run_end;
     }
 
-    let mut out = Vec::with_capacity(n);
-    for idx in 0..n {
-        let start_sec = starts[idx].clamp(0.0, duration_sec);
-        let end_sec = if idx + 1 < n {
-            starts[idx + 1].max(start_sec).min(duration_sec)
-        } else {
-            duration_sec
-        };
-        out.push(AlignedVerseTiming {
-            verse: verses[idx].verse,
-            start_sec,
-            end_sec,
-        });
+    /// Saved timings are usable if this aligner made them from this audio.
+    fn accepts(&self, saved: &KjvChapterTimings, verse_count: usize) -> bool {
+        saved.version == TIMINGS_VERSION
+            && saved.timings.len() == verse_count
+            && self
+                .local
+                .as_ref()
+                .is_none_or(|(_, size)| *size == saved.audio_bytes)
     }
-    out
+
+    fn read(&self) -> std::result::Result<Arc<Vec<u8>>, AppError> {
+        if let Some((path, _)) = &self.local {
+            return Ok(Arc::new(std::fs::read(path)?));
+        }
+        let slot = {
+            let mut recent = STREAM_AUDIO
+                .lock()
+                .map_err(|_| AppError::Other("Audio cache lock poisoned".into()))?;
+            if let Some((_, slot)) = recent.iter().find(|(url, _)| *url == self.url) {
+                slot.clone()
+            } else {
+                if recent.len() >= 2 {
+                    recent.remove(0);
+                }
+                let slot = SharedAudio::default();
+                recent.push((self.url.clone(), slot.clone()));
+                slot
+            }
+        };
+        // Held while downloading: a second caller waits instead of fetching again.
+        let mut bytes = slot
+            .lock()
+            .map_err(|_| AppError::Other("Audio cache lock poisoned".into()))?;
+        if let Some(ready) = bytes.as_ref() {
+            return Ok(ready.clone());
+        }
+        let client = build_http_client()?;
+        let fetched = Arc::new(download_chapter_bytes(
+            &client,
+            std::slice::from_ref(&self.url),
+        )?);
+        *bytes = Some(fetched.clone());
+        Ok(fetched)
+    }
 }
 
 /// Returns exact cached or Moonshine-aligned per-verse timestamps for a KJV chapter,
@@ -1028,6 +1336,7 @@ pub async fn get_kjv_audio_verse_timings(
     book: String,
     chapter: u32,
     verses: Vec<VerseTextInput>,
+    source: Option<usize>,
 ) -> std::result::Result<Option<KjvChapterTimings>, AppError> {
     if verses.is_empty() {
         return Ok(None);
@@ -1035,15 +1344,34 @@ pub async fn get_kjv_audio_verse_timings(
     let parsed_style = AudioStyle::parse(&style)?;
     let spec = build_chapter_spec(parsed_style, &book, chapter)?;
     let root = audio_root_dir(&app)?;
+    let audio = TimingAudio::resolve(&root, parsed_style, &spec, source)?;
+    if let Some(built_in) = built_in_timings().get(&spec.cache_filename) {
+        let same_audio = match &audio.local {
+            Some((_, size)) => *size == built_in.0,
+            None => audio.source == 0,
+        };
+        if let Some(timings) = built_in.timings(&verses).filter(|_| same_audio) {
+            return Ok(Some(KjvChapterTimings {
+                style: parsed_style,
+                book: spec.canonical_book.to_string(),
+                chapter,
+                duration_sec: f64::from(built_in.1) / 100.0,
+                source: "built_in".into(),
+                version: TIMINGS_VERSION,
+                audio_bytes: built_in.0,
+                timings,
+            }));
+        }
+    }
     let timings_path = root
         .join("timings")
         .join(parsed_style.dir_name())
-        .join(format!("{}.json", spec.cache_filename));
+        .join(audio.timings_file_name(&spec.cache_filename));
 
     if timings_path.is_file() {
         if let Ok(raw) = std::fs::read_to_string(&timings_path) {
             if let Ok(parsed) = serde_json::from_str::<KjvChapterTimings>(&raw) {
-                if parsed.timings.len() == verses.len() {
+                if audio.accepts(&parsed, verses.len()) {
                     return Ok(Some(parsed));
                 }
             }
@@ -1054,18 +1382,10 @@ pub async fn get_kjv_audio_verse_timings(
         return Ok(None);
     };
 
-    let dest = root
-        .join(parsed_style.dir_name())
-        .join(&spec.cache_filename);
-
     tokio::task::spawn_blocking(
         move || -> std::result::Result<Option<KjvChapterTimings>, AppError> {
-            let bytes = if cached_file_size(&dest).is_some() {
-                std::fs::read(&dest)?
-            } else {
-                let client = build_http_client()?;
-                download_chapter_bytes(&client, &spec.urls)?
-            };
+            let bytes = audio.read()?;
+            let audio_bytes = bytes.len() as u64;
             let decoded = decode_mp3_audio(bytes, true)?;
             if decoded.pcm_16k.is_empty() {
                 return Ok(None);
@@ -1075,7 +1395,13 @@ pub async fn get_kjv_audio_verse_timings(
             if lines.is_empty() {
                 return Ok(None);
             }
-            let aligned = align_verses_to_transcript_lines(&verses, &lines, decoded.duration_sec);
+            let aligned = align_verses_to_transcript_lines(
+                &verses,
+                &lines,
+                decoded.duration_sec,
+                &decoded.rms,
+                ENVELOPE_STEP_SEC,
+            );
             if aligned.is_empty() {
                 return Ok(None);
             }
@@ -1085,6 +1411,8 @@ pub async fn get_kjv_audio_verse_timings(
                 chapter,
                 duration_sec: decoded.duration_sec,
                 source: "moonshine_aligned".into(),
+                version: TIMINGS_VERSION,
+                audio_bytes,
                 timings: aligned,
             };
             if let Some(parent) = timings_path.parent() {
@@ -1109,14 +1437,13 @@ pub async fn get_kjv_audio_envelope(
     style: String,
     book: String,
     chapter: u32,
+    source: Option<usize>,
 ) -> std::result::Result<KjvAudioEnvelope, AppError> {
     let parsed_style = AudioStyle::parse(&style)?;
     let spec = build_chapter_spec(parsed_style, &book, chapter)?;
-    let cache_key = format!(
-        "{}:{}:{chapter}",
-        parsed_style.dir_name(),
-        spec.canonical_book
-    );
+    let root = audio_root_dir(&app)?;
+    let audio = TimingAudio::resolve(&root, parsed_style, &spec, source)?;
+    let cache_key = audio.cache_key();
 
     if let Some(cached) = ENVELOPE_CACHE
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -1127,19 +1454,9 @@ pub async fn get_kjv_audio_envelope(
         return Ok(cached);
     }
 
-    let root = audio_root_dir(&app)?;
-    let dest = root
-        .join(parsed_style.dir_name())
-        .join(&spec.cache_filename);
-
     let envelope =
         tokio::task::spawn_blocking(move || -> std::result::Result<KjvAudioEnvelope, AppError> {
-            let bytes = if cached_file_size(&dest).is_some() {
-                std::fs::read(&dest)?
-            } else {
-                let client = build_http_client()?;
-                download_chapter_bytes(&client, &spec.urls)?
-            };
+            let bytes = audio.read()?;
             let (duration_sec, rms) = compute_mp3_speech_envelope(bytes)?;
             Ok(KjvAudioEnvelope {
                 style: parsed_style,
@@ -1272,11 +1589,151 @@ mod tests {
                 text: "And God said Let there be light and there was light".into(),
             },
         ];
-        let aligned = align_verses_to_transcript_lines(&verses, &lines, 16.0);
+        let aligned = align_verses_to_transcript_lines(&verses, &lines, 16.0, &[], 0.05);
         assert_eq!(aligned.len(), 3);
         assert!((aligned[0].start_sec - 1.5).abs() < 0.01);
         assert!((aligned[1].start_sec - 6.2).abs() < 0.01);
         assert!((aligned[2].start_sec - 11.0).abs() < 0.01);
         assert!((aligned[2].end_sec - 16.0).abs() < 0.01);
+    }
+    fn verse(verse: u32, text: &str) -> VerseTextInput {
+        VerseTextInput {
+            verse,
+            text: text.into(),
+        }
+    }
+
+    fn line(start_sec: f64, end_sec: f64, text: &str) -> MoonshineTimedLine {
+        MoonshineTimedLine {
+            start_sec,
+            end_sec,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn verse_starts_at_its_first_line_not_its_best_matching_line() {
+        // Real transcript of John 3, normal voice. Verses 2 and 3 used to start at 15.7 and 28.5.
+        let verses = [
+            verse(1, "There was a man of the Pharisees, named Nicodemus, a ruler of the Jews:"),
+            verse(2, "The same came to Jesus by night, and said unto him, Rabbi, we know that thou art a teacher come from God: for no man can do these miracles that thou doest, except God be with him."),
+            verse(3, "Jesus answered and said unto him, Verily, verily, I say unto thee, Except a man be born again, he cannot see the kingdom of God."),
+        ];
+        let lines = [
+            line(0.4, 2.0, "John 3."),
+            line(
+                3.0,
+                7.9,
+                "There was a man of the Pharisees named Nicodemus, a ruler of the Jews.",
+            ),
+            line(
+                8.2,
+                11.7,
+                "The same came to Jesus by night and said unto him,",
+            ),
+            line(
+                11.6,
+                15.7,
+                "Rabbi, we know that thou art a teacher come from God.",
+            ),
+            line(
+                15.7,
+                20.9,
+                "For no man can do these miracles that thou doest except God be with him.",
+            ),
+            line(21.3, 23.6, "Jesus answered and said unto him,"),
+            line(23.4, 26.0, "Verily, verily, I say unto thee,"),
+            line(25.9, 28.5, "Except a man be born again."),
+            line(28.5, 31.5, "He cannot see the kingdom of God."),
+        ];
+        let starts: Vec<f64> = align_verses_to_transcript_lines(&verses, &lines, 32.0, &[], 0.05)
+            .iter()
+            .map(|t| t.start_sec)
+            .collect();
+        assert_eq!(starts, [3.0, 8.2, 21.3]);
+    }
+
+    #[test]
+    fn verse_starting_mid_line_moves_to_the_pause() {
+        let verses = [
+            verse(1, "Dan, and Naphtali, Gad, and Asher."),
+            verse(2, "And Joseph died, and all his brethren."),
+        ];
+        let lines = [line(
+            0.0,
+            6.0,
+            "Dan and Naftali, Gad and Asher. 14 And Joseph died and all his brethren.",
+        )];
+        let mut rms = vec![0.2f32; 120];
+        rms[64..72].fill(0.001); // Silent from 3.2 to 3.6 seconds.
+        let timings = align_verses_to_transcript_lines(&verses, &lines, 6.0, &rms, 0.05);
+        assert!((timings[1].start_sec - 3.6).abs() < 0.11, "{timings:?}");
+    }
+
+    #[test]
+    fn built_in_timings_survive_packing() {
+        let verses = [verse(1, "a"), verse(2, "b"), verse(3, "c")];
+        let timings = [(1, 3.0, 8.25), (2, 8.25, 21.3), (3, 21.3, 32.0)].map(
+            |(verse, start_sec, end_sec)| AlignedVerseTiming {
+                verse,
+                start_sec,
+                end_sec,
+            },
+        );
+        let packed = BuiltInTimings::new(500, 32.0, &timings);
+        let back = packed.timings(&verses).unwrap();
+        for (a, b) in timings.iter().zip(&back) {
+            assert_eq!(
+                (a.verse, a.start_sec, a.end_sec),
+                (b.verse, b.start_sec, b.end_sec)
+            );
+        }
+        assert!(packed.timings(&verses[..2]).is_none());
+    }
+
+    #[test]
+    fn unrelated_audio_gives_no_timings() {
+        let verses = [verse(
+            1,
+            "In the beginning God created the heaven and the earth.",
+        )];
+        let lines = [line(0.0, 4.0, "Welcome back to the evening news bulletin")];
+        assert!(align_verses_to_transcript_lines(&verses, &lines, 4.0, &[], 0.05).is_empty());
+    }
+
+    #[test]
+    fn a_verse_that_was_not_heard_sits_between_its_neighbours() {
+        let verses = [
+            verse(1, "Rejoice evermore."),
+            verse(2, "Quench not"),
+            verse(3, "Abstain from all appearance of evil."),
+        ];
+        let lines = [
+            line(1.0, 3.0, "Rejoice evermore."),
+            line(8.0, 11.0, "Abstain from all appearance of evil."),
+        ];
+        let t = align_verses_to_transcript_lines(&verses, &lines, 12.0, &[], 0.05);
+        assert_eq!((t[0].start_sec, t[2].start_sec), (1.0, 8.0));
+        assert!(t[1].start_sec > 1.0 && t[1].start_sec < 8.0);
+    }
+
+    #[test]
+    fn saved_timings_are_redone_when_old_or_from_other_audio() {
+        let saved = |json: &str| serde_json::from_str::<KjvChapterTimings>(json).unwrap();
+        let body = r#""style":"normal","book":"John","chapter":3,"duration_sec":9.0,"source":"moonshine_aligned","timings":[{"verse":1,"startSec":0.0,"endSec":9.0}]"#;
+        let old = saved(&format!("{{{body}}}"));
+        let new = saved(&format!(
+            "{{{body},\"version\":{TIMINGS_VERSION},\"audio_bytes\":500}}"
+        ));
+        let audio = |local| TimingAudio {
+            local,
+            url: "https://example.test/a.mp3".into(),
+            source: 0,
+        };
+        assert!(!audio(None).accepts(&old, 1));
+        assert!(audio(None).accepts(&new, 1));
+        assert!(!audio(None).accepts(&new, 2));
+        assert!(audio(Some(("a.mp3".into(), 500))).accepts(&new, 1));
+        assert!(!audio(Some(("a.mp3".into(), 900))).accepts(&new, 1));
     }
 }

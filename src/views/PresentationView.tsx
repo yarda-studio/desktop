@@ -233,24 +233,8 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
       : <SongSlideStage slide={state.slide} theme={state.presentationTheme} stage={stage} />;
   }
 
-  // A Strong's lookup doesn't depend on the chapter, so it still shows if the
-  // chapter is slow or failed to load.
-  if (state?.strongsDoc && !chapter && !state.black) {
-    const bgHex = resolveThemeBackgroundHex(state.presentationTheme);
-    return (
-      <div className="relative h-full bg-black output-backdrop overflow-hidden">
-        <StrongsLive
-          doc={state.strongsDoc}
-          page={state.strongsPage ?? 0}
-          stage={stage}
-          textStyle={{ color: contrastingTextColor(bgHex, state.presentationTheme?.text_color ?? "#ffffff") }}
-          accent={contrastingTextColor(bgHex, state.presentationTheme?.reference_color ?? "#b8c4d8")}
-        />
-      </div>
-    );
-  }
-
-  if (!state || !chapter) {
+  // A Strong's lookup carries its own verse, so it doesn't wait on the chapter.
+  if (!state || (!chapter && !state.strongsDoc)) {
     return (
       <div className="h-full bg-black output-waiting flex flex-col items-center justify-center gap-4">
         <span className="material-symbols-outlined text-[48px] text-white/20">slideshow</span>
@@ -300,7 +284,10 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
   // scroll position to the top before scrollIntoView can run. Only remount
   // when book/chapter/module change (where a full re-render is correct).
   // Ctx 1-3 do include verse in the key so CSS transition animations fire.
-  const layoutKey = ctx === 4
+  // A lookup replaces the verse layout rather than covering it; paging through it must not remount.
+  const layoutKey = state.strongsDoc
+    ? `strongs-${state.strongsDoc.number}`
+    : ctx === 4
     ? `${state.book}-${state.chapter}-${state.primaryModule}`
     : `${state.book}-${state.chapter}-${state.verse}-${state.primaryModule}`;
 
@@ -308,8 +295,17 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
     <PresentationThemeContext.Provider value={presentationTheme}>
       <div className="presentation-output output-backdrop relative isolate h-full flex flex-col overflow-hidden select-none" style={themeStyle}>
         <ThemeBackdrop video={presentationTheme?.background_video} dim={dim} />
-        <div key={layoutKey} className={`flex-1 overflow-hidden presentation-transition presentation-transition-${presentationTheme?.transition_type ?? "none"}`}>
-          {ctx === 4 ? (
+        <div key={layoutKey} className={`relative flex-1 overflow-hidden presentation-transition presentation-transition-${presentationTheme?.transition_type ?? "none"}`}>
+          {state.strongsDoc ? (
+            <StrongsLive
+              doc={state.strongsDoc}
+              page={state.strongsPage ?? 0}
+              stage={stage}
+              verseStyle={makeTextStyle(prefs, fontSize, presentationTheme)}
+              accent={effectiveRefColor}
+              scrim={lightBg ? "rgba(255,255,255,.72)" : "rgba(0,0,0,.6)"}
+            />
+          ) : !chapter ? null : ctx === 4 ? (
             <ScrollLayout
               state={state}
               chapter={chapter}
@@ -332,15 +328,6 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
             />
           )}
         </div>
-        {state.strongsDoc && (
-          <StrongsLive
-            doc={state.strongsDoc}
-            page={state.strongsPage ?? 0}
-            stage={stage}
-            textStyle={{ color: effectiveTextColor, textShadow: presentationTheme?.text_shadow && !lightBg ? "0 2px 12px rgba(0,0,0,.75)" : undefined }}
-            accent={effectiveRefColor}
-          />
-        )}
       </div>
     </PresentationThemeContext.Provider>
   );

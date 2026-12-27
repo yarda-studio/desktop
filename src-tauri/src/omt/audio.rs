@@ -69,10 +69,26 @@ pub fn extract_channel_fpa1(
         return planar[start..end].to_vec();
     }
 
-    // ChannelMode::Mix: average across channels (0.5 * (L + R) for stereo).
+    // ChannelMode::Mix: average active channels. For >2-channel broadcast feeds
+    // where auxiliary tracks (ch >= 2) are often dead silence, avoid attenuating
+    // a stereo pair down by 1/N.
+    let mix_channels = if channels > 2 {
+        let extra_has_signal = (2..channels).any(|ch| {
+            let plane = &planar[ch * samples_per_channel..(ch + 1) * samples_per_channel];
+            plane.iter().any(|&s| s.abs() > 1e-6)
+        });
+        if extra_has_signal {
+            channels
+        } else {
+            2
+        }
+    } else {
+        channels
+    };
+
     let mut out = vec![0.0f32; samples_per_channel];
-    let inv = 1.0f32 / channels as f32;
-    for ch in 0..channels {
+    let inv = 1.0f32 / mix_channels as f32;
+    for ch in 0..mix_channels {
         let plane = &planar[ch * samples_per_channel..(ch + 1) * samples_per_channel];
         for (dst, &src) in out.iter_mut().zip(plane.iter()) {
             *dst += src;
@@ -84,7 +100,59 @@ pub fn extract_channel_fpa1(
     out
 }
 
+/// Stateful 1-pole DC blocker (`y[n] = x[n] - x[n-1] + R * y[n-1]`) that removes
+/// true DC bias continuously across packet boundaries without per-batch step clicks.
+#[derive(Debug, Clone)]
+pub struct DcBlocker {
+    sample_rate: u32,
+    r: f32,
+    prev_x: f32,
+    prev_y: f32,
+}
+
+impl Default for DcBlocker {
+    fn default() -> Self {
+        Self::new(48_000)
+    }
+}
+
+impl DcBlocker {
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(1);
+        // ~15 Hz high-pass cutoff removes DC while keeping vocal fundamentals intact.
+        let r = (-2.0 * std::f32::consts::PI * 15.0 / sr as f32)
+            .exp()
+            .clamp(0.9, 0.9999);
+        Self {
+            sample_rate: sr,
+            r,
+            prev_x: 0.0,
+            prev_y: 0.0,
+        }
+    }
+
+    pub fn process(&mut self, samples: &mut [f32], sample_rate: u32) {
+        let sr = sample_rate.max(1);
+        if sr != self.sample_rate {
+            *self = Self::new(sr);
+        }
+        let r = self.r;
+        let mut prev_x = self.prev_x;
+        let mut prev_y = self.prev_y;
+        for s in samples.iter_mut() {
+            let x = *s;
+            let y = x - prev_x + r * prev_y;
+            prev_x = x;
+            prev_y = y;
+            *s = y;
+        }
+        self.prev_x = prev_x;
+        self.prev_y = prev_y;
+    }
+}
+
 /// Removes constant DC bias from mono audio when |mean| > 1e-4, matching `audioCapture.ts`.
+#[allow(dead_code)]
 pub fn remove_dc_offset(samples: &mut [f32]) {
     if samples.is_empty() {
         return;
@@ -176,6 +244,44 @@ mod tests {
         assert!((mixed[0] - 0.5).abs() < 1e-6);
         assert!((mixed[1] - 0.2).abs() < 1e-6);
         assert!((mixed[2] - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn extract_channel_ignores_silent_extra_channels_on_multichannel_mix() {
+        // 4 channels x 2 samples: L=0.8, R=0.4, aux1=0.0, aux2=0.0
+        let planar = [0.8f32, 0.4, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let mixed = extract_channel_fpa1(&planar, 4, 2, ChannelMode::Mix);
+        assert!((mixed[0] - 0.6).abs() < 1e-6);
+        assert!((mixed[1] - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dc_blocker_attenuates_constant_bias_without_boundary_steps() {
+        let mut blocker = DcBlocker::new(48_000);
+        // Feed ~1s of DC + 100 Hz tone in 20 ms chunks.
+        let mut chunk = vec![0.0f32; 960];
+        let mut max_boundary_jump = 0.0f32;
+        let mut last_out = 0.0f32;
+        for c in 0..50 {
+            for (i, s) in chunk.iter_mut().enumerate() {
+                let n = (c * 960 + i) as f32;
+                *s = 0.1 + 0.05 * (2.0 * std::f32::consts::PI * 100.0 * n / 48_000.0).sin();
+            }
+            blocker.process(&mut chunk, 48_000);
+            if c > 0 {
+                max_boundary_jump = max_boundary_jump.max((chunk[0] - last_out).abs());
+            }
+            last_out = *chunk.last().unwrap();
+        }
+        let mean: f32 = chunk.iter().sum::<f32>() / chunk.len() as f32;
+        assert!(
+            mean.abs() < 0.01,
+            "expected DC to settle near 0, got {mean}"
+        );
+        assert!(
+            max_boundary_jump < 0.01,
+            "expected smooth chunk boundary, got jump {max_boundary_jump}"
+        );
     }
 
     #[test]

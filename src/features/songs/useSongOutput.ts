@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useAppStore } from "../../store/app";
+import { selectEffectiveSongTheme } from "../../store/slices/presentationThemeSlice";
 import { useWebOutput } from "../remote/webOutput";
 import { useOutputState } from "../../hooks/useOutputState";
 import { emitPresentation, type PresentState, type SongSlidePayload } from "../../lib/presentation";
@@ -7,7 +8,8 @@ import { useSongsLive } from "./liveStore";
 
 /** A full output state carrying `slide`, with the rest filled from the app's current presentation settings. */
 export function useSongPresentState(slide: SongSlidePayload | null, next?: PresentState["next"]): PresentState {
-  return useOutputState({ slide: slide ?? { text: "", label: "" }, next });
+  const songTheme = useAppStore(selectEffectiveSongTheme);
+  return useOutputState({ slide: slide ?? { text: "", label: "" }, presentationTheme: songTheme, next });
 }
 
 /** The slide after the live one, for the stage display. */

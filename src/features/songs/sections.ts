@@ -1,8 +1,10 @@
 import type { SongSection } from "./api";
+import { sliceRichByPlainOffsets } from "./richText.ts";
 
 export const SECTION_KINDS = [
   { prefix: "v", name: "Verse", numbered: true },
   { prefix: "c", name: "Chorus", numbered: false },
+  { prefix: "ti", name: "Title", numbered: false },
   { prefix: "p", name: "Pre-Chorus", numbered: false },
   { prefix: "b", name: "Bridge", numbered: false },
   { prefix: "t", name: "Tag", numbered: false },
@@ -46,6 +48,7 @@ export function sectionKind(label: string): string {
   const w = label.trim().toLowerCase();
   if (/^(verse|v)\b|^v\d/.test(w)) return "v";
   if (/^(chorus|refrain|ref|ch|c)\b|^c\d/.test(w)) return "c";
+  if (/^(title|ti)\b|^ti\d/.test(w)) return "title";
   if (/^(pre[- ]?chorus|post[- ]?chorus|pre|pc|p)\b/.test(w)) return "p";
   if (/^(bridge|b)\b|^b\d/.test(w)) return "b";
   return "other";
@@ -54,11 +57,12 @@ export function sectionKind(label: string): string {
 /** Label-bar colour for a section name. Follows the name as it is typed. */
 export function sectionColor(label: string): string {
   switch (sectionKind(label)) {
-    case "v": return "rgb(59 91 182)";   // verse: blue
-    case "c": return "rgb(150 52 74)";   // chorus / refrain: crimson
-    case "b": return "rgb(46 125 90)";   // bridge: green
-    case "p": return "rgb(122 78 160)";  // pre-chorus: violet
-    default: return "rgb(110 110 118)";  // tag / intro / outro / other
+    case "v": return "rgb(59 91 182)";     // verse: blue
+    case "c": return "rgb(150 52 74)";     // chorus / refrain: crimson
+    case "title": return "rgb(180 120 24)"; // title: warm amber/gold
+    case "b": return "rgb(46 125 90)";     // bridge: green
+    case "p": return "rgb(122 78 160)";    // pre-chorus: violet
+    default: return "rgb(110 110 118)";    // tag / intro / outro / other
   }
 }
 
@@ -76,8 +80,7 @@ export function splitSlideInSection(
 ): string {
   const blocks = splitBlocks(lyrics);
   const block = blocks[blockIndex] ?? "";
-  const before = block.slice(0, selectionStart).replace(/\s+$/, "");
-  const after = block.slice(selectionEnd).replace(/^\s+/, "");
+  const { before, after } = sliceRichByPlainOffsets(block, selectionStart, selectionEnd);
   blocks.splice(blockIndex, 1, before, after);
   return blocks.join("\n\n");
 }
@@ -91,8 +94,7 @@ export function splitTextToNewSection(
 ): { currentLyrics: string; nextLyrics: string } {
   const blocks = splitBlocks(lyrics);
   const block = blocks[blockIndex] ?? "";
-  const before = block.slice(0, selectionStart).replace(/\s+$/, "");
-  const after = block.slice(selectionEnd).replace(/^\s+/, "");
+  const { before, after } = sliceRichByPlainOffsets(block, selectionStart, selectionEnd);
   const head = [...blocks.slice(0, blockIndex), ...(before || blockIndex === 0 ? [before] : [])];
   const tailRest = blocks.slice(blockIndex + 1);
   const tail = after === "" && tailRest.length > 0 ? tailRest : [after, ...tailRest];

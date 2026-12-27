@@ -452,7 +452,6 @@ mod sense_outline_tests {
         // outline from the screenshot: "1) name 1a) name 1b) reputation...".
         let line = "H0157\tH0157G =\tH0157G\tאָהֵב\ta.hav\tH:V\tto love: lover\t: lover<br>1) to love<br>1a) (Qal)<br>1a1) human love for another, includes family, and sexual<br>1a2) human appetite for objects such as food, drink, sleep, wisdom<br>2) to like";
         let entry = parse_row("H157", line).unwrap();
-        eprintln!("=== FORMATTED ===\n{}\n", entry.long_def);
 
         let lines: Vec<&str> = entry.long_def.lines().collect();
         // Each sense/sub-sense is its own line, not run together.
@@ -484,7 +483,6 @@ mod sense_outline_tests {
     fn formats_abbott_smith_groups_with_nested_sub_senses_in_order() {
         let line = "G0622\tG0622G =\tG0622G\tἀπόλλυμι\tapollymi\tG:V\tto destroy\t__1. Act., <BR /> __1 <b>to destroy</b>; <BR /> __2 <b>to lose</b>. <BR /> __2. Mid., <BR /> __1 <b>to perish</b>; <BR /> __(a) <b>of things</b>: <ref='Mat.5.29'>Mat.5:29</ref>, <ref='Jhn.6.12'>Jhn.6:12</ref>, <ref='Heb.1.11'>Heb.1:11</ref> (LXX, al.; <BR /> __(b) <b>of persons</b>: <ref='Mat.8.26'>Mat.8:26</ref>, al. Metaphorical, of loss of eternal life, <ref='Jhn.3.15-16; 10.28; 17.12'>Jhn.3:15-16 10:28 17:12</ref>, <ref='Rom.2.12'>Rom.2:12</ref>. In the perishing, contrasted in <ref='1Co.1.18'>1Co.1:18</ref>, al., with the saved.";
         let entry = parse_row("G622", line).unwrap();
-        eprintln!("=== FORMATTED ===\n{}\n", entry.long_def);
 
         // No dangling punctuation left behind by stripped <ref> lists.
         assert!(!entry.long_def.contains(" :,"));

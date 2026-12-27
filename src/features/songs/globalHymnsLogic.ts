@@ -142,6 +142,10 @@ export function globalHymnToSong(
 
 interface PreparedField {
   norm: string;
+  /** Words in original order (for ordered phrase/proximity matching). */
+  seqWords: string[];
+  seqMasks: Uint32Array;
+  /** Deduplicated words (for fast bag-of-words / field scoring). */
   words: string[];
   masks: Uint32Array;
 }
@@ -209,17 +213,37 @@ export function normalizeSearchText(text: string): string {
 
 function buildField(text: string): PreparedField {
   const norm = normalizeSearchText(text);
-  if (!norm) return { norm: "", words: [], masks: new Uint32Array(0) };
+  if (!norm) {
+    return {
+      norm: "",
+      seqWords: [],
+      seqMasks: new Uint32Array(0),
+      words: [],
+      masks: new Uint32Array(0),
+    };
+  }
+  const rawWords = norm.split(" ").filter(Boolean);
+  const seqMasks = new Uint32Array(rawWords.length);
   const seen = new Set<string>();
-  for (const w of norm.split(" ")) {
-    if (w) seen.add(w);
+  const words: string[] = [];
+  const wordMaskList: number[] = [];
+  for (let i = 0; i < rawWords.length; i++) {
+    const w = rawWords[i];
+    const m = wordBitMask(w);
+    seqMasks[i] = m;
+    if (!seen.has(w)) {
+      seen.add(w);
+      words.push(w);
+      wordMaskList.push(m);
+    }
   }
-  const words = [...seen];
-  const masks = new Uint32Array(words.length);
-  for (let i = 0; i < words.length; i++) {
-    masks[i] = wordBitMask(words[i]);
-  }
-  return { norm, words, masks };
+  return {
+    norm,
+    seqWords: rawWords,
+    seqMasks,
+    words,
+    masks: Uint32Array.from(wordMaskList),
+  };
 }
 
 function prepareHymn(h: GlobalHymn): PreparedHymn {
@@ -326,10 +350,12 @@ function tokenSimilarityWithMask(qt: string, qMask: number, wt: string, wMask: n
   if (wt === qt) return 1.0;
   if (wt.startsWith(qt)) return 0.9;
   const qlen = qt.length;
-  if (qlen >= 3 && wt.includes(qt)) return 0.72;
-  if (qlen < 3) return 0;
+  // Require 4+ chars for inner-substring or fuzzy edits so short words like
+  // "the", "his", "all", "god" never match hundreds of unrelated words.
+  if (qlen >= 4 && wt.includes(qt)) return 0.72;
+  if (qlen < 4) return 0;
 
-  const maxEdits = qlen <= 5 ? 1 : 2;
+  const maxEdits = qlen <= 6 ? 1 : 2;
   // Bitmask prefilter rejects ~95% of unrelated words without DP.
   const missingFromW = popcount32(qMask & ~wMask);
   if (missingFromW <= maxEdits && popcount32(wMask & ~qMask) <= maxEdits) {
@@ -348,6 +374,61 @@ function tokenSimilarityWithMask(qt: string, qMask: number, wt: string, wMask: n
   return 0;
 }
 
+/** Strict exact/prefix match with no edit distance (for high-precision tiers). */
+function fieldHasStrictToken(qt: string, field: PreparedField): boolean {
+  const words = field.words;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w === qt || w.startsWith(qt)) return true;
+  }
+  return false;
+}
+
+/**
+ * True when every query token matches in order within `field`, allowing at most
+ * `maxGap` skipped words between consecutive tokens (catches typos or a dropped
+ * word inside a long lyric line without matching scattered bag-of-words hits).
+ */
+function fieldHasOrderedNearPhrase(
+  tokens: string[],
+  masks: Uint32Array,
+  field: PreparedField,
+  maxGap = 2,
+): boolean {
+  const seq = field.seqWords;
+  const seqMasks = field.seqMasks;
+  const tLen = tokens.length;
+  if (tLen === 0 || seq.length === 0 || tLen > seq.length + 1) return false;
+
+  const first = tokens[0];
+  const firstMask = masks[0];
+  const maxStart = seq.length - 1;
+  for (let start = 0; start <= maxStart; start++) {
+    if (tokenSimilarityWithMask(first, firstMask, seq[start], seqMasks[start]) === 0) continue;
+    let pos = start;
+    let ok = true;
+    for (let ti = 1; ti < tLen; ti++) {
+      const qt = tokens[ti];
+      const qm = masks[ti];
+      const limit = Math.min(seq.length - 1, pos + 1 + maxGap);
+      let found = -1;
+      for (let j = pos + 1; j <= limit; j++) {
+        if (tokenSimilarityWithMask(qt, qm, seq[j], seqMasks[j]) > 0) {
+          found = j;
+          break;
+        }
+      }
+      if (found === -1) {
+        ok = false;
+        break;
+      }
+      pos = found;
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
 function bestFieldScore(qt: string, qMask: number, field: PreparedField): number {
   const words = field.words;
   const masks = field.masks;
@@ -363,9 +444,11 @@ function bestFieldScore(qt: string, qMask: number, field: PreparedField): number
 }
 
 function hymnContainsFuzzyToken(qt: string, qMask: number, p: PreparedHymn): boolean {
-  if (p.allText.includes(qt)) return true;
-  if (qt.length < 3) return false;
-  const maxEdits = qt.length <= 5 ? 1 : 2;
+  if (p.allText.includes(qt) && (qt.length >= 4 || p.allWords.some((w) => w === qt || w.startsWith(qt)))) {
+    return true;
+  }
+  if (qt.length < 4) return false;
+  const maxEdits = qt.length <= 6 ? 1 : 2;
   if (popcount32(qMask & ~p.allCharMask) > maxEdits) return false;
 
   const words = p.allWords;
@@ -453,21 +536,109 @@ export function scoreGlobalHymn(h: GlobalHymn, query: string): number {
   return scorePreparedHymn(prepareHymn(h), pq);
 }
 
+function matchTier(p: PreparedHymn, pq: ParsedQuery): 0 | 1 | 2 | 3 | 4 {
+  const { qNorm, tokens, masks } = pq;
+  const multiWord = tokens.length >= 2;
+
+  // Tier 1: exact consecutive phrase match in any primary field.
+  // (Handles single words cleanly and locks multi-word lyric searches onto exact quotes.)
+  if (
+    p.title.norm.includes(qNorm) ||
+    p.secondary.norm.includes(qNorm) ||
+    p.meta.norm.includes(qNorm) ||
+    p.lyrics.norm.includes(qNorm)
+  ) {
+    // For single short words (<4 chars), require exact/prefix token match rather than inner substring.
+    if (multiWord || qNorm.length >= 4) return 1;
+    if (
+      fieldHasStrictToken(tokens[0], p.title) ||
+      fieldHasStrictToken(tokens[0], p.secondary) ||
+      fieldHasStrictToken(tokens[0], p.meta) ||
+      fieldHasStrictToken(tokens[0], p.lyrics)
+    ) {
+      return 1;
+    }
+  }
+
+  // Tier 2: ordered near-phrase match (tolerates a typo or 1–2 skipped words inside a lyric line).
+  if (multiWord) {
+    if (
+      fieldHasOrderedNearPhrase(tokens, masks, p.title, 2) ||
+      fieldHasOrderedNearPhrase(tokens, masks, p.secondary, 2) ||
+      fieldHasOrderedNearPhrase(tokens, masks, p.lyrics, 2)
+    ) {
+      return 2;
+    }
+  }
+
+  // Tier 3: strict all-tokens match (exact/prefix, any order — e.g. "newton grace").
+  let allStrict = true;
+  for (let i = 0; i < tokens.length; i++) {
+    const qt = tokens[i];
+    if (
+      !fieldHasStrictToken(qt, p.title) &&
+      !fieldHasStrictToken(qt, p.secondary) &&
+      !fieldHasStrictToken(qt, p.meta) &&
+      !fieldHasStrictToken(qt, p.lyrics)
+    ) {
+      allStrict = false;
+      break;
+    }
+  }
+  if (allStrict) return 3;
+
+  // Tier 4: fuzzy fallback (all tokens match with tightened edit distance).
+  for (let i = 0; i < tokens.length; i++) {
+    if (!hymnContainsFuzzyToken(tokens[i], masks[i], p)) return 0;
+  }
+  return 4;
+}
+
 export function searchGlobalHymns(hymns: GlobalHymn[], query: string): GlobalHymn[] {
   const pq = parseSearchQuery(query);
   if (!pq) return hymns;
 
-  const scored: { hymn: GlobalHymn; score: number; idx: number }[] = [];
+  const isSpecificQuery = pq.tokens.length >= 2 || pq.qNorm.length >= 10;
+  const tiers: Array<Array<{ hymn: GlobalHymn; score: number; idx: number }>> = [
+    [],
+    [], // 1: exact phrase
+    [], // 2: ordered near-phrase
+    [], // 3: strict all-tokens
+    [], // 4: fuzzy fallback
+  ];
+
   for (let i = 0; i < hymns.length; i++) {
     const h = hymns[i];
-    const score = scorePreparedHymn(prepareHymn(h), pq);
-    if (score > 0) scored.push({ hymn: h, score, idx: i });
+    const p = prepareHymn(h);
+    const tier = matchTier(p, pq);
+    if (tier === 0) continue;
+    // Skip computing full field scores for weaker tiers once a stronger tier already hit.
+    if (isSpecificQuery && tier > 1 && tiers[1].length > 0) continue;
+    if (isSpecificQuery && tier > 2 && tiers[2].length > 0) continue;
+    if (isSpecificQuery && tier > 3 && tiers[3].length > 0) continue;
+    const score = scorePreparedHymn(p, pq);
+    if (score > 0) tiers[tier].push({ hymn: h, score, idx: i });
   }
-  scored.sort((a, b) => {
+
+  let selected: Array<{ hymn: GlobalHymn; score: number; idx: number }>;
+  if (isSpecificQuery) {
+    // Return only the strongest non-empty tier so long lyric queries never drown
+    // exact phrase matches in hundreds of unrelated bag-of-words or fuzzy hits.
+    if (tiers[1].length > 0) selected = tiers[1];
+    else if (tiers[2].length > 0) selected = tiers[2];
+    else if (tiers[3].length > 0) selected = tiers[3];
+    else selected = tiers[4];
+  } else {
+    // Single-word short queries: combine exact/strict hits, only using fuzzy when empty.
+    const exactAndStrict = [...tiers[1], ...tiers[2], ...tiers[3]];
+    selected = exactAndStrict.length > 0 ? exactAndStrict : tiers[4];
+  }
+
+  selected.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     return a.idx - b.idx;
   });
-  return scored.map((entry) => entry.hymn);
+  return selected.map((entry) => entry.hymn);
 }
 
 export function splitCatalog(all: GlobalHymn[]): {

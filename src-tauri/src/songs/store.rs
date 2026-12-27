@@ -182,8 +182,22 @@ fn backfill_defaults_and_sync(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-const FUZZY_FALLBACK_THRESHOLD: usize = 20;
+const FUZZY_FALLBACK_THRESHOLD: usize = 5;
 const SEARCH_RESULT_LIMIT: usize = 200;
+
+fn fts_phrase_query(input: &str) -> Option<String> {
+    let words: Vec<String> = input
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(|w| w.replace('"', ""))
+        .collect();
+    if words.len() < 2 {
+        None
+    } else {
+        // Prefix-match the trailing word so typing mid-word still locks onto the phrase.
+        Some(format!("\"{}\"*", words.join(" ")))
+    }
+}
 
 /// Turn free text into a safe FTS5 prefix query: every word quoted, last-token
 /// prefix-matched. Returns None when nothing searchable remains.
@@ -338,14 +352,15 @@ fn token_similarity_chars(
         return 90;
     }
     let qlen = qt.len();
-    if qlen >= 3 && wt.windows(qlen).any(|w| w == qt) {
+    // Require 4+ chars for inner-substring or fuzzy edits so short words don't flood results.
+    if qlen >= 4 && wt.windows(qlen).any(|w| w == qt) {
         return 72;
     }
-    if qlen < 3 {
+    if qlen < 4 {
         return 0;
     }
 
-    let max_edits = if qlen <= 5 { 1 } else { 2 };
+    let max_edits = if qlen <= 6 { 1 } else { 2 };
     let missing_from_w = (q_mask & !w_mask).count_ones() as usize;
     if missing_from_w <= max_edits && (w_mask & !q_mask).count_ones() as usize <= max_edits {
         let dist = damerau_levenshtein_chars(qt, wt, max_edits, scratch);
@@ -492,49 +507,75 @@ impl SongDb {
         let conn = self.conn();
         let cols = "s.id, s.title, s.author, s.ccli_number, s.favourite, s.updated_at, s.copyright, s.tags, s.org_id, s.remote_id, s.remote_version, s.source_hymn_id, s.source_hymn_hash";
         let q_trimmed = query.map(str::trim).filter(|q| !q.is_empty());
+        let fts_phrase = q_trimmed.and_then(fts_phrase_query);
         let fts_q = q_trimmed.and_then(fts_query);
+        let is_multi_word = fts_phrase.is_some();
 
-        let mut rows = match (fts_q.as_deref(), org_id) {
-            (Some(q), Some(oid)) => {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT {cols} FROM songs_fts f JOIN songs s ON s.id = f.rowid
-                     WHERE songs_fts MATCH ?1 AND (s.org_id IS NULL OR s.org_id = ?2)
-                     ORDER BY bm25(songs_fts, 10.0, 3.0, 1.0) LIMIT {SEARCH_RESULT_LIMIT}"
-                ))?;
-                let it = stmt.query_map(params![q, oid], row_to_summary)?;
-                it.collect::<rusqlite::Result<Vec<_>>>()?
-            }
-            (Some(q), None) => {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT {cols} FROM songs_fts f JOIN songs s ON s.id = f.rowid
-                     WHERE songs_fts MATCH ?1 AND s.org_id IS NULL
-                     ORDER BY bm25(songs_fts, 10.0, 3.0, 1.0) LIMIT {SEARCH_RESULT_LIMIT}"
-                ))?;
-                let it = stmt.query_map([q], row_to_summary)?;
-                it.collect::<rusqlite::Result<Vec<_>>>()?
-            }
-            (None, Some(oid)) => {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT {cols} FROM songs s
-                     WHERE s.org_id IS NULL OR s.org_id = ?1
-                     ORDER BY s.title COLLATE NOCASE LIMIT 5000"
-                ))?;
-                let it = stmt.query_map([oid], row_to_summary)?;
-                it.collect::<rusqlite::Result<Vec<_>>>()?
-            }
-            (None, None) => {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT {cols} FROM songs s
-                     WHERE s.org_id IS NULL
-                     ORDER BY s.title COLLATE NOCASE LIMIT 5000"
-                ))?;
-                let it = stmt.query_map([], row_to_summary)?;
-                it.collect::<rusqlite::Result<Vec<_>>>()?
+        let run_fts = |q: &str| -> Result<Vec<SongSummary>> {
+            match org_id {
+                Some(oid) => {
+                    let mut stmt = conn.prepare(&format!(
+                        "SELECT {cols} FROM songs_fts f JOIN songs s ON s.id = f.rowid
+                         WHERE songs_fts MATCH ?1 AND (s.org_id IS NULL OR s.org_id = ?2)
+                         ORDER BY bm25(songs_fts, 10.0, 3.0, 1.0) LIMIT {SEARCH_RESULT_LIMIT}"
+                    ))?;
+                    let it = stmt.query_map(params![q, oid], row_to_summary)?;
+                    Ok(it.collect::<rusqlite::Result<Vec<_>>>()?)
+                }
+                None => {
+                    let mut stmt = conn.prepare(&format!(
+                        "SELECT {cols} FROM songs_fts f JOIN songs s ON s.id = f.rowid
+                         WHERE songs_fts MATCH ?1 AND s.org_id IS NULL
+                         ORDER BY bm25(songs_fts, 10.0, 3.0, 1.0) LIMIT {SEARCH_RESULT_LIMIT}"
+                    ))?;
+                    let it = stmt.query_map([q], row_to_summary)?;
+                    Ok(it.collect::<rusqlite::Result<Vec<_>>>()?)
+                }
             }
         };
 
-        // Augment sparse/empty FTS5 results with fuzzy + normalized matching across
-        // titles, authors, tags, and lyrics (e.g. typos, apostrophes, diacritics).
+        let mut rows = if let Some(raw_q) = q_trimmed {
+            // For multi-word queries, prefer exact phrase FTS5 hits first so long lyric
+            // searches aren't flooded with unrelated bag-of-words matches.
+            let mut found = match fts_phrase.as_deref() {
+                Some(pq) => run_fts(pq).unwrap_or_default(),
+                None => Vec::new(),
+            };
+            if found.is_empty() {
+                if let Some(q) = fts_q.as_deref() {
+                    found = run_fts(q)?;
+                }
+            }
+            // Keep unused-variable warning away in older Rust editions.
+            let _ = raw_q;
+            found
+        } else {
+            match org_id {
+                Some(oid) => {
+                    let mut stmt = conn.prepare(&format!(
+                        "SELECT {cols} FROM songs s
+                         WHERE s.org_id IS NULL OR s.org_id = ?1
+                         ORDER BY s.title COLLATE NOCASE LIMIT 5000"
+                    ))?;
+                    let it = stmt.query_map([oid], row_to_summary)?;
+                    it.collect::<rusqlite::Result<Vec<_>>>()?
+                }
+                None => {
+                    let mut stmt = conn.prepare(&format!(
+                        "SELECT {cols} FROM songs s
+                         WHERE s.org_id IS NULL
+                         ORDER BY s.title COLLATE NOCASE LIMIT 5000"
+                    ))?;
+                    let it = stmt.query_map([], row_to_summary)?;
+                    it.collect::<rusqlite::Result<Vec<_>>>()?
+                }
+            }
+        };
+
+        // Augment empty (or sparse single-word) FTS5 results with fuzzy + normalized matching
+        // across titles, authors, tags, and lyrics (e.g. typos, apostrophes, diacritics).
+        // Multi-word queries that already matched FTS5 skip fuzzy expansion so long lyric
+        // searches stay tightly focused.
         if let Some(raw_q) = q_trimmed {
             let q_norm = normalize_search_text(raw_q);
             let q_tokens: Vec<(Vec<char>, u32)> = q_norm
@@ -546,7 +587,12 @@ impl SongDb {
                     (chars, mask)
                 })
                 .collect();
-            if !q_tokens.is_empty() && rows.len() < FUZZY_FALLBACK_THRESHOLD {
+            let need_fuzzy = if is_multi_word {
+                rows.is_empty()
+            } else {
+                rows.len() < FUZZY_FALLBACK_THRESHOLD
+            };
+            if !q_tokens.is_empty() && need_fuzzy {
                 let sql = if org_id.is_some() {
                     format!(
                         "SELECT {cols}, COALESCE(GROUP_CONCAT(ss.lyrics, ' '), '')

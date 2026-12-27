@@ -1,6 +1,19 @@
 import type { StateCreator } from "zustand";
 import type { AppState, VerseRef } from "../app";
 import type { StrongsDocPayload } from "../../lib/presentation";
+import type { StrongsVerse } from "../../features/strongs/strongsVerse";
+
+/** How a lookup is drawn on the output: under its verse, or over the whole screen. */
+export type StrongsOutputLayout = "verse" | "full";
+const STRONGS_LAYOUT_KEY = "scriptura.live.strongsLayout";
+
+function loadStrongsLayout(): StrongsOutputLayout {
+  try {
+    return localStorage.getItem(STRONGS_LAYOUT_KEY) === "full" ? "full" : "verse";
+  } catch {
+    return "verse";
+  }
+}
 
 export interface ReadingSlice {
   currentRef: VerseRef;
@@ -21,6 +34,13 @@ export interface ReadingSlice {
   selectedStrongs: string | null;
   /** Any new lookup (or closing the sheet) takes Strong's off the output screen. */
   setSelectedStrongs: (n: string | null) => void;
+
+  /** The verse the word was looked up from; null when it didn't come from one. Cleared by setSelectedStrongs, so set it after. */
+  strongsVerse: StrongsVerse | null;
+  setStrongsVerse: (v: StrongsVerse | null) => void;
+  /** Saved on this computer. */
+  strongsLayout: StrongsOutputLayout;
+  setStrongsLayout: (v: StrongsOutputLayout) => void;
 
   /**
    * Whether the Strong's lookup is on the output screen. A lookup is private to
@@ -66,7 +86,16 @@ export const createReadingSlice: StateCreator<AppState, [], [], ReadingSlice> = 
   setReadingFontSize: (readingFontSize) => set({ readingFontSize }),
 
   selectedStrongs: null,
-  setSelectedStrongs: (selectedStrongs) => set({ selectedStrongs, strongsLive: false, strongsPage: 0, strongsDoc: null }),
+  setSelectedStrongs: (selectedStrongs) => set({ selectedStrongs, strongsLive: false, strongsPage: 0, strongsDoc: null, strongsVerse: null }),
+
+  strongsVerse: null,
+  setStrongsVerse: (strongsVerse) => set({ strongsVerse }),
+  strongsLayout: loadStrongsLayout(),
+  setStrongsLayout: (strongsLayout) => {
+    try { localStorage.setItem(STRONGS_LAYOUT_KEY, strongsLayout); } catch { /* just won't persist */ }
+    // The other layout cuts the text differently, so its pages start over.
+    set({ strongsLayout, strongsPage: 0 });
+  },
 
   strongsLive: false,
   setStrongsLive: (strongsLive) => set({ strongsLive }),

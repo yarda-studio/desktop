@@ -26,16 +26,20 @@ pub mod block {
         Ok(out)
     }
 
+    /// `len` bytes starting at `offset`, or None when that runs past the end. Both numbers
+    /// come from module files, so the end is computed without trusting them to fit.
+    pub fn slice_at(data: &[u8], offset: usize, len: usize) -> Option<&[u8]> {
+        data.get(offset..offset.checked_add(len)?)
+    }
+
     /// Read a little-endian u32 from a byte slice at the given offset
     pub fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {
-        data.get(offset..offset + 4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        slice_at(data, offset, 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
     }
 
     /// Read a little-endian u16
     pub fn read_u16_le(data: &[u8], offset: usize) -> Option<u16> {
-        data.get(offset..offset + 2)
-            .map(|b| u16::from_le_bytes(b.try_into().unwrap()))
+        slice_at(data, offset, 2).map(|b| u16::from_le_bytes(b.try_into().unwrap()))
     }
 
     /// Read a null-terminated string from data at offset
@@ -44,6 +48,22 @@ pub mod block {
         let slice = &data[offset..];
         let end = slice.iter().position(|&b| b == 0)?;
         std::str::from_utf8(&slice[..end]).ok()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_corrupt_index_reads_as_missing_not_a_crash() {
+            let data = [1u8, 0, 0, 0, 9];
+            assert_eq!(read_u32_le(&data, 0), Some(1));
+            assert_eq!(slice_at(&data, 4, 1), Some(&[9u8][..]));
+            assert_eq!(slice_at(&data, 4, 2), None);
+            assert_eq!(slice_at(&data, usize::MAX, 2), None);
+            assert_eq!(read_u32_le(&data, usize::MAX), None);
+            assert_eq!(read_u16_le(&data, usize::MAX), None);
+        }
     }
 }
 

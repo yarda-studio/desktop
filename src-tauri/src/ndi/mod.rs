@@ -8,6 +8,7 @@
 //!
 //! NDI is a trademark of Vizrt NDI AB. See https://ndi.video.
 
+pub mod audio;
 pub mod capture;
 pub mod ffi;
 pub mod output;
@@ -17,5 +18,6 @@ pub mod sender;
 #[cfg(test)]
 mod tests;
 
+pub use audio::{discover_sources, NdiAudioReceiver};
 pub use output::Output;
 pub use runtime::runtime;

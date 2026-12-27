@@ -767,6 +767,9 @@ struct CalibrationJson {
     related_threshold: f32,
     #[serde(default = "default_pooling")]
     bi_pooling: String,
+    /// The reranker runs only when this is true, even if its files are present.
+    #[serde(default)]
+    use_reranker: bool,
 }
 
 fn default_match_th() -> f32 {
@@ -982,18 +985,19 @@ fn map_artifact_zip_path(raw: &Path) -> Option<PathBuf> {
                     | "verse_embeddings.npz"
                     | "verse_meta.json"
                     | "calibration.json"
+                    | "reranker.onnx"
                     | "version.txt"
             ) =>
         {
             Some(PathBuf::from(single))
         }
         [dir, file]
-            if dir == "bi_tokenizer"
+            if matches!(dir.as_str(), "bi_tokenizer" | "rr_tokenizer")
                 && !file.is_empty()
                 && !file.starts_with('.')
                 && !file.contains(['/', '\\']) =>
         {
-            Some(PathBuf::from("bi_tokenizer").join(file))
+            Some(PathBuf::from(dir).join(file))
         }
         _ => None,
     }
@@ -1094,12 +1098,14 @@ fn load_sermon_ml_from_dir(
                 match_threshold: DEFAULT_MATCH_THRESHOLD,
                 related_threshold: DEFAULT_RELATED_THRESHOLD,
                 bi_pooling: "cls".into(),
+                use_reranker: false,
             })
     } else {
         CalibrationJson {
             match_threshold: DEFAULT_MATCH_THRESHOLD,
             related_threshold: DEFAULT_RELATED_THRESHOLD,
             bi_pooling: "cls".into(),
+            use_reranker: false,
         }
     };
 
@@ -1154,7 +1160,8 @@ fn load_sermon_ml_from_dir(
                     biencoder = Some(sess);
                 }
             }
-            if biencoder.is_some() && rr_onnx.is_file() && rr_tok_json.is_file() {
+            if cal.use_reranker && biencoder.is_some() && rr_onnx.is_file() && rr_tok_json.is_file()
+            {
                 if let (Ok(rtok), Ok(rsess)) = (
                     BertWordPieceTokenizer::from_tokenizer_json(&rr_tok_json),
                     (|| -> ort::Result<Session> {
@@ -2089,6 +2096,11 @@ mod tests {
             .filter(|p| p.is_file());
         if let Some(ort) = home_ort {
             if let Ok(mut ml) = load_sermon_ml_from_dir(&dev_art, Some(&ort)) {
+                let raw = std::fs::read_to_string(dev_art.join("calibration.json")).unwrap();
+                let cal: CalibrationJson = serde_json::from_str(&raw).unwrap();
+                if !cal.use_reranker {
+                    assert!(ml.reranker.is_none(), "calibration.json turns it off");
+                }
                 for casual in [
                     "Next slide. sister Colin's wedding ceremony Next slide. Brother Polly's church close meeting.",
                     "And then, sister Ezekiel, we've discussed all this in details.",
@@ -2157,6 +2169,10 @@ mod tests {
             Some(PathBuf::from("bi_tokenizer").join("tokenizer.json"))
         );
         assert_eq!(
+            map_artifact_zip_path(Path::new("rr_tokenizer/tokenizer.json")),
+            Some(PathBuf::from("rr_tokenizer").join("tokenizer.json"))
+        );
+        assert_eq!(
             map_artifact_zip_path(Path::new("ml_artifacts/unexpected.sh")),
             None
         );
@@ -2206,6 +2222,14 @@ mod tests {
         );
         assert_eq!(delta_bytes_to_approx_mb(1_200_000, Some(67)), Some(2));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_reranker_is_off_unless_calibration_turns_it_on() {
+        let parse = |raw| serde_json::from_str::<CalibrationJson>(raw).unwrap();
+        assert!(!parse("{}").use_reranker);
+        assert!(!parse(r#"{"use_reranker": false}"#).use_reranker);
+        assert!(parse(r#"{"use_reranker": true}"#).use_reranker);
     }
 
     #[test]

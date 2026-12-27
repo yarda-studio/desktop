@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { api, type InstalledModule, type LocalSttDownloadProgress, type LocalSttModelSummary } from "../../lib/tauri.ts";
 import { useAppStore } from "../../store/app.ts";
 import {
+  formatNdiDeviceId,
   formatOmtDeviceId,
+  isNdiDeviceId,
   isOmtDeviceId,
   subscribeAudioDeviceChanges,
   type ChannelMode,
@@ -264,6 +266,7 @@ export function LiveListenSettings() {
   const omtSources = useLiveListenStore((s) => s.omtSources);
   const omtManualAddress = useLiveListenStore((s) => s.omtManualAddress);
   const omtError = useLiveListenStore((s) => s.omtError);
+  const ndiSources = useLiveListenStore((s) => s.ndiSources);
   const monitorEnabled = useLiveListenStore((s) => s.monitorEnabled);
   const monitorVolume = useLiveListenStore((s) => s.monitorVolume);
   const rmsLevel = useLiveListenStore((s) => s.rmsLevel);
@@ -469,9 +472,9 @@ export function LiveListenSettings() {
 
       <div className="set-row">
         <div className="min-w-0 flex-1 basis-48 sm:basis-64">
-          <span className="set-title block">Audio input &amp; channel (Mic or OMT LAN)</span>
+          <span className="set-title block">Audio input &amp; channel (Mic, OMT, or NDI LAN)</span>
           <p className="set-desc">
-            Select a microphone, soundboard, or OMT network audio source for Live Listen. Click Refresh to re-scan USB mics and LAN OMT senders.
+            Select a microphone, soundboard, OMT, or NDI network audio source for Live Listen. Click Refresh to re-scan USB mics and LAN senders.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 shrink-0 max-w-full">
@@ -507,6 +510,15 @@ export function LiveListenSettings() {
                 )}
               </optgroup>
             )}
+            {ndiSources.length > 0 && (
+              <optgroup label="NDI Network Audio (LAN)">
+                {ndiSources.map((src) => (
+                  <option key={`ndi:${src}`} value={formatNdiDeviceId(src)}>
+                    NDI: {src}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
 
           <select
@@ -539,7 +551,13 @@ export function LiveListenSettings() {
         <div className="min-w-0 flex-1 basis-48 sm:basis-64">
           <span className="set-title block">Audio monitoring</span>
           <p className="set-desc">
-            Play the selected {isOmtDeviceId(deviceId) ? "OMT LAN feed" : "audio input"} through your local speakers or headphones independently of Speech-to-Text.
+            Play the selected{" "}
+            {isOmtDeviceId(deviceId)
+              ? "OMT LAN feed"
+              : isNdiDeviceId(deviceId)
+                ? "NDI LAN feed"
+                : "audio input"}{" "}
+            through your local speakers or headphones independently of Speech-to-Text.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">

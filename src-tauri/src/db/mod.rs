@@ -949,7 +949,10 @@ impl Database {
         let rows = stmt.query_map([], |row| {
             let override_json: Option<String> = row.get(6)?;
             let presentation_override = override_json
-                .map(|json| serde_json::from_str(&json))
+                .as_deref()
+                .map(str::trim)
+                .filter(|json| !json.is_empty() && *json != "null")
+                .map(serde_json::from_str::<PresentationItemOverride>)
                 .transpose()
                 .map_err(|error| {
                     rusqlite::Error::FromSqlConversionFailure(
@@ -1257,7 +1260,8 @@ impl Database {
                             |row| {
                                 let override_str: Option<String> = row.get(5)?;
                                 let presentation_override = override_str
-                                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+                                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                                    .filter(|v| !v.is_null());
                                 Ok(serde_json::json!({
                                     "id": record_id,
                                     "book": row.get::<_, String>(0)?,
@@ -1586,8 +1590,10 @@ impl Database {
                         let text = d.get("text").and_then(|v| v.as_str()).unwrap_or("");
                         let module = d.get("module").and_then(|v| v.as_str()).unwrap_or("");
                         let position = d.get("position").and_then(|v| v.as_i64()).unwrap_or(0);
-                        let presentation_override =
-                            d.get("presentation_override").map(|v| v.to_string());
+                        let presentation_override = d
+                            .get("presentation_override")
+                            .filter(|v| !v.is_null())
+                            .map(|v| v.to_string());
 
                         tx.execute(
                             "INSERT INTO service_order_items (id, book, chapter, verse, text, module, presentation_override, position)
@@ -3609,6 +3615,17 @@ mod tests {
         let loaded = db.list_service_order().unwrap();
         assert_eq!(loaded[0].id, "b");
         assert_eq!(loaded[1].id, "a");
+
+        // Legacy sync-pulled literal "null" text must decode as None instead of failing startup.
+        db.conn()
+            .execute(
+                "UPDATE service_order_items SET presentation_override = 'null' WHERE id = 'b'",
+                [],
+            )
+            .unwrap();
+        let loaded = db.list_service_order().unwrap();
+        assert_eq!(loaded[0].id, "b");
+        assert!(loaded[0].presentation_override.is_none());
 
         cleanup(&path);
     }

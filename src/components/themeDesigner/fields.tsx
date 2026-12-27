@@ -141,8 +141,9 @@ export function ToggleRow({ label, hint, checked, onChange }: { label: string; h
   );
 }
 
-export function RangeRow({ label, value, min, max, step, format, onChange }: {
+export function RangeRow({ label, hint, value, min, max, step, format, onChange }: {
   label: string;
+  hint?: string;
   value: number;
   min: number;
   max: number;
@@ -154,6 +155,7 @@ export function RangeRow({ label, value, min, max, step, format, onChange }: {
     <label className="block">
       <span className="field-label flex justify-between"><span>{label}</span><span>{format(value)}</span></span>
       <input type="range" value={value} min={min} max={max} step={step} onChange={(e) => onChange(Number(e.target.value))} className="w-full accent-primary" />
+      {hint && <span className="block mt-1 font-body-ui text-[11px] text-on-surface-variant">{hint}</span>}
     </label>
   );
 }

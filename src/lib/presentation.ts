@@ -2,6 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import type { DisplayPrefs } from "../store/app";
 import type { PresentationTheme } from "./tauri";
 
+/** The verse a Strong's lookup came from, shown above its definition with the word marked. */
+export interface StrongsVersePayload {
+  label: string;
+  segments: { text: string; hit?: boolean }[];
+}
+
 /** A Strong's lookup, fully prepared by the operator: the output only draws it. */
 export interface StrongsDocPayload {
   number: string;
@@ -9,8 +15,12 @@ export interface StrongsDocPayload {
   transliteration: string;
   partOfSpeech: string;
   etymology: { number: string; lemma: string } | null;
+  /** The verse to keep on screen above the definition; null/absent shows the definition full screen. */
+  verse?: StrongsVersePayload | null;
   /** The definition, one sanitized-HTML string per page (bold / italic / references kept). */
   pages: string[];
+  /** The screen size the pages were cut for; a screen of another size scales the type to match. */
+  stage?: { w: number; h: number };
   /** The type the pages were cut for, so the output wraps identically. */
   fontFamily: string;
   fontPx: number;
@@ -30,7 +40,7 @@ export interface PresentState {
   strongsSource: string | null;
   /** Which page of the Strong's definition is on screen. Selection fields are null unless it is live. */
   strongsPage?: number;
-  /** The Strong's lookup to show full screen. Null/absent unless it is live. */
+  /** The Strong's lookup to show, with its verse or full screen. Null/absent unless it is live. */
   strongsDoc?: StrongsDocPayload | null;
   displayPrefs: DisplayPrefs;
   readingFontSize: number;

@@ -53,17 +53,17 @@ export function createAudioMonitorBuffer(
 ): AudioMonitorBuffer {
   const prebufferSamples = Math.max(
     1,
-    Math.round(((options.prebufferMs ?? 50) / 1000) * outputSampleRate),
+    Math.round(((options.prebufferMs ?? 100) / 1000) * outputSampleRate),
   );
   const maxSamples = Math.max(
     prebufferSamples * 2,
-    Math.round(((options.maxBufferMs ?? 240) / 1000) * outputSampleRate),
+    Math.round(((options.maxBufferMs ?? 360) / 1000) * outputSampleRate),
   );
   const targetSamples = Math.min(
     maxSamples,
     Math.max(
       prebufferSamples,
-      Math.round(((options.targetBufferMs ?? 80) / 1000) * outputSampleRate),
+      Math.round(((options.targetBufferMs ?? 140) / 1000) * outputSampleRate),
     ),
   );
 
@@ -73,18 +73,38 @@ export function createAudioMonitorBuffer(
   let count = 0;
   let primed = false;
 
+  // Continuous linear-resampler state so chunk boundaries never click when
+  // input sample rate differs from AudioContext.sampleRate (e.g. 48 kHz -> 44.1 kHz).
+  let lastInputRate = 0;
+  let resamplePos = 0;
+  let prevSample = 0;
+  let hasPrevSample = false;
+
   const dropOldest = (dropCount: number) => {
     const n = Math.min(dropCount, count);
     readIdx = (readIdx + n) % maxSamples;
     count -= n;
   };
 
-  return {
-    push(rawSamples, inputSampleRate = outputSampleRate) {
-      if (rawSamples.length === 0) return;
-      const resampled = resampleFloatPcm(rawSamples, inputSampleRate, outputSampleRate);
-      if (resampled.length >= maxSamples) {
-        const tail = resampled.subarray(resampled.length - targetSamples);
+  const pushOne = (sample: number) => {
+    if (count === maxSamples) {
+      readIdx = (readIdx + 1) % maxSamples;
+      count -= 1;
+    }
+    ring[writeIdx] = sample;
+    writeIdx = (writeIdx + 1) % maxSamples;
+    count += 1;
+  };
+
+  const pushContinuousResampled = (rawSamples: Float32Array, inputSampleRate: number) => {
+    if (inputSampleRate <= 0 || outputSampleRate <= 0 || inputSampleRate === outputSampleRate) {
+      lastInputRate = inputSampleRate;
+      resamplePos = 0;
+      prevSample = rawSamples[rawSamples.length - 1] ?? 0;
+      hasPrevSample = rawSamples.length > 0;
+
+      if (rawSamples.length >= maxSamples) {
+        const tail = rawSamples.subarray(rawSamples.length - targetSamples);
         readIdx = 0;
         writeIdx = tail.length % maxSamples;
         count = tail.length;
@@ -92,20 +112,65 @@ export function createAudioMonitorBuffer(
         primed = count >= prebufferSamples;
         return;
       }
-
-      if (count + resampled.length > maxSamples) {
-        const trimTo = Math.max(0, targetSamples - resampled.length);
+      if (count + rawSamples.length > maxSamples) {
+        const trimTo = Math.max(0, targetSamples - rawSamples.length);
         dropOldest(count - trimTo);
       }
-
-      for (let i = 0; i < resampled.length; i += 1) {
-        ring[writeIdx] = resampled[i];
+      for (let i = 0; i < rawSamples.length; i += 1) {
+        ring[writeIdx] = rawSamples[i];
         writeIdx = (writeIdx + 1) % maxSamples;
       }
-      count += resampled.length;
+      count += rawSamples.length;
       if (!primed && count >= prebufferSamples) {
         primed = true;
       }
+      return;
+    }
+
+    if (lastInputRate !== inputSampleRate) {
+      lastInputRate = inputSampleRate;
+      resamplePos = 0;
+      hasPrevSample = false;
+    }
+
+    const step = inputSampleRate / outputSampleRate;
+    const n = rawSamples.length;
+    const approxOut = Math.ceil((n + 1) / step);
+    if (count + approxOut > maxSamples) {
+      const trimTo = Math.max(0, targetSamples - approxOut);
+      dropOldest(count - trimTo);
+    }
+
+    while (resamplePos <= n - 1) {
+      let val: number;
+      if (resamplePos < 0) {
+        const a = hasPrevSample ? prevSample : rawSamples[0];
+        const frac = resamplePos + 1;
+        val = a + (rawSamples[0] - a) * frac;
+      } else {
+        const idx = Math.floor(resamplePos);
+        const frac = resamplePos - idx;
+        const a = rawSamples[idx];
+        const b = idx + 1 < n ? rawSamples[idx + 1] : a;
+        val = a + (b - a) * frac;
+      }
+      pushOne(val);
+      resamplePos += step;
+    }
+
+    prevSample = rawSamples[n - 1];
+    hasPrevSample = true;
+    resamplePos -= n;
+
+    if (!primed && count >= prebufferSamples) {
+      primed = true;
+    }
+  };
+
+  return {
+    push(rawSamples, inputSampleRate = outputSampleRate) {
+      if (rawSamples.length === 0) return;
+      pushContinuousResampled(rawSamples, inputSampleRate);
     },
 
     read(output) {
@@ -137,6 +202,10 @@ export function createAudioMonitorBuffer(
       writeIdx = 0;
       count = 0;
       primed = false;
+      lastInputRate = 0;
+      resamplePos = 0;
+      prevSample = 0;
+      hasPrevSample = false;
     },
 
     bufferedSamples() {
@@ -175,11 +244,11 @@ export function createWebAudioMonitor(
 
       ctx = new AudioCtx();
       buffer = createAudioMonitorBuffer(ctx.sampleRate);
-      processor = ctx.createScriptProcessor(1024, 0, 2);
+      processor = ctx.createScriptProcessor(2048, 0, 2);
       gainNode = ctx.createGain();
       gainNode.gain.value = enabled ? volume : 0;
 
-      const monoScratch = new Float32Array(1024);
+      const monoScratch = new Float32Array(2048);
       processor.onaudioprocess = (event) => {
         const outL = event.outputBuffer.getChannelData(0);
         const outR = event.outputBuffer.numberOfChannels > 1 ? event.outputBuffer.getChannelData(1) : null;
@@ -214,6 +283,9 @@ export function createWebAudioMonitor(
       if (!ctx) {
         void ensureGraph();
         return;
+      }
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => {});
       }
       buffer?.push(samples, sampleRate);
     },

@@ -13,6 +13,7 @@ import {
   computePcm16Rms,
   formatOmtDeviceId,
   listAudioInputs,
+  parseNdiDeviceAddress,
   parseOmtDeviceAddress,
   splitPcmFrames,
   startAudioCapture,
@@ -399,6 +400,9 @@ export interface LiveListenState {
   omtSources: string[];
   omtManualAddress: string;
   omtError: string | null;
+  ndiAvailable: boolean;
+  ndiSources: string[];
+  ndiError: string | null;
   monitorEnabled: boolean;
   monitorVolume: number;
   detectionMode: DetectionMode;
@@ -1053,6 +1057,9 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
   omtSources: [],
   omtManualAddress: initialPrefs.omtManualAddress,
   omtError: null,
+  ndiAvailable: false,
+  ndiSources: [],
+  ndiError: null,
   monitorEnabled: false,
   monitorVolume: initialPrefs.monitorVolume,
   detectionMode: initialPrefs.detectionMode,
@@ -1299,11 +1306,14 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
   },
 
   async refreshDevices(requestPermission = false, forceProbe = false) {
-    const [devicesRes, omtDiscoveryRes, omtStatusRes] = await Promise.allSettled([
-      listAudioInputs(requestPermission, forceProbe),
-      api.omtDiscoverSources(),
-      api.omtStatus(),
-    ]);
+    const [devicesRes, omtDiscoveryRes, omtStatusRes, ndiDiscoveryRes, ndiStatusRes] =
+      await Promise.allSettled([
+        listAudioInputs(requestPermission, forceProbe),
+        api.omtDiscoverSources(),
+        api.omtStatus(),
+        api.ndiDiscoverSources(),
+        api.ndiAudioStatus(),
+      ]);
 
     set((s) => {
       const devices = devicesRes.status === "fulfilled" ? devicesRes.value : s.devices;
@@ -1324,13 +1334,29 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
           ? omtDiscoveryRes.value.error
           : s.omtError;
 
+      const ndiAvailable =
+        ndiStatusRes.status === "fulfilled"
+          ? ndiStatusRes.value.available
+          : ndiDiscoveryRes.status === "fulfilled"
+            ? ndiDiscoveryRes.value.available
+            : s.ndiAvailable;
+      const ndiSources =
+        ndiDiscoveryRes.status === "fulfilled" ? ndiDiscoveryRes.value.sources : s.ndiSources;
+      const ndiError =
+        ndiDiscoveryRes.status === "fulfilled"
+          ? ndiDiscoveryRes.value.error
+          : s.ndiError;
+
       const selectedOmt = parseOmtDeviceAddress(s.deviceId);
+      const selectedNdi = parseNdiDeviceAddress(s.deviceId);
       const keepSelected = selectedOmt
         ? omtSources.includes(selectedOmt) ||
           selectedOmt === s.omtManualAddress.trim() ||
           s.listening ||
           s.monitorEnabled
-        : Boolean(s.deviceId && devices.some((d) => d.deviceId === s.deviceId));
+        : selectedNdi
+          ? ndiSources.includes(selectedNdi) || s.listening || s.monitorEnabled
+          : Boolean(s.deviceId && devices.some((d) => d.deviceId === s.deviceId));
 
       return {
         devices,
@@ -1338,6 +1364,9 @@ export const useLiveListenStore = create<LiveListenState>((set, get) => ({
         omtDownloadSupported,
         omtSources,
         omtError,
+        ndiAvailable,
+        ndiSources,
+        ndiError,
         deviceId: keepSelected ? s.deviceId : "",
       };
     });

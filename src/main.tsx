@@ -1,8 +1,11 @@
 import React, { Suspense, lazy } from "react";
 import ReactDOM from "react-dom/client";
 import ErrorBoundary from "./components/ErrorBoundary";
+import { captureErrors } from "./lib/errorReports";
 import "./styles/globals.css";
 import "./styles/accents.css";
+
+captureErrors();
 
 const App = lazy(() => import("./App"));
 const PresentationView = lazy(() => import("./views/PresentationView"));

@@ -1,9 +1,10 @@
 import { forPlatform, IS_MAC, MAC_WINDOW_BUTTONS_WIDTH } from "../lib/platform";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../store/app";
-import { api, type InstalledModule, type MonitorInfo, type PresentationTheme } from "../lib/tauri";
+import { api, type InstalledModule, type MonitorInfo, type PresentationTheme, type VerseText } from "../lib/tauri";
 import BookNavigator from "../components/BookNavigator";
 import StrongsSheet from "../components/StrongsSheet";
+import { openStrongs } from "../features/strongs/openStrongs";
 import CrossRefSheet from "../components/CrossRefSheet";
 import CompareSheet from "../components/CompareSheet";
 import CommentarySheet from "../components/CommentarySheet";
@@ -31,7 +32,7 @@ export default function ReadingView() {
     currentRef, setCurrentRef, primaryModule, parallelModule, parallelMode,
     setParallelMode, setParallelModule,
     showStrongs, showCrossRefs, showRedLetter, showCommentary, showNotes,
-    setSelectedStrongs, setStrongsGroup, strongsGroup, strongsSource, isFullscreen, setIsFullscreen,
+    strongsGroup, strongsSource, isFullscreen, setIsFullscreen,
     currentSearchResults, searchResultIndex, setSearchResultIndex, setCurrentRef: navTo,
     setView, readingFontSize, setReadingFontSize, setLastHistoryRef,
     displayPrefs, setDisplayPrefs, addToServiceOrder,
@@ -200,9 +201,9 @@ export default function ReadingView() {
     workspace, chapter,
   });
 
-  function handleStrongsClick(numbers: string[]) {
-    setSelectedStrongs(numbers[0] ?? null);
-    setStrongsGroup(numbers.length > 1 ? numbers : null);
+  function handleStrongsClick(numbers: string[], v: VerseText, moduleId = primaryModule) {
+    const ref = { book: currentRef.book, chapter: v.chapter, verse: v.verse };
+    openStrongs(numbers, { ref, label: `${ref.book} ${ref.chapter}:${ref.verse}${moduleId ? ` (${moduleId})` : ""}`, spans: v.spans });
   }
 
   function handleVerseClick(verse: number) {
@@ -592,7 +593,7 @@ export default function ReadingView() {
               <>
                 <div className="w-px bg-outline-variant shrink-0" />
                 {parallelChapter ? (
-                  <ParallelPane chapter={parallelChapter} onStrongsClick={handleStrongsClick} showStrongs={showStrongs} readingFontSize={readingFontSize} displayPrefs={displayPrefs} scrollContainerRef={parallelScrollRef} />
+                  <ParallelPane chapter={parallelChapter} onStrongsClick={(numbers, v) => handleStrongsClick(numbers, v, parallelChapter.module_id)} showStrongs={showStrongs} readingFontSize={readingFontSize} displayPrefs={displayPrefs} scrollContainerRef={parallelScrollRef} />
                 ) : (
                   <div className="flex-1 flex flex-col items-center justify-center gap-3 text-on-surface-variant px-8">
                     <span className="material-symbols-outlined text-[40px] opacity-40">splitscreen</span>
@@ -743,7 +744,7 @@ export default function ReadingView() {
               <>
                 <div className="w-px bg-outline-variant shrink-0" />
                 {parallelChapter ? (
-                  <ParallelPane chapter={parallelChapter} onStrongsClick={handleStrongsClick} showStrongs={showStrongs} readingFontSize={readingFontSize} displayPrefs={displayPrefs} scrollContainerRef={parallelScrollRef} />
+                  <ParallelPane chapter={parallelChapter} onStrongsClick={(numbers, v) => handleStrongsClick(numbers, v, parallelChapter.module_id)} showStrongs={showStrongs} readingFontSize={readingFontSize} displayPrefs={displayPrefs} scrollContainerRef={parallelScrollRef} />
                 ) : (
                   <div className="flex-1 flex flex-col items-center justify-center gap-3 text-on-surface-variant px-8">
                     <span className="material-symbols-outlined text-[40px] opacity-40">splitscreen</span>

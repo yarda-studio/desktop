@@ -71,7 +71,7 @@ export default function PlanSection({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col font-body-ui text-[12px] text-on-surface">
+    <div data-drop-zone={mode} className="flex min-h-0 flex-1 flex-col font-body-ui text-[12px] text-on-surface">
       <div
         onPointerDown={onHeaderPointerDown}
         className={`seg shrink-0 flex items-center gap-1.5 px-[var(--c-plan-px,12px)] pt-[var(--c-plan-pt,10px)] ${onHeaderPointerDown ? "cursor-grab" : ""}`}

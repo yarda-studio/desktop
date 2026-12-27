@@ -5,9 +5,9 @@
 /// It does NOT crash on unknown tags — unknown tags produce no output.
 ///
 /// Reference: https://crosswire.org/wiki/Markup_languages_for_digital_Bibles#GBF
-use crate::types::{Result, TextSpan};
+use crate::types::TextSpan;
 
-pub fn parse(raw: &str) -> Result<Vec<TextSpan>> {
+pub fn parse(raw: &str) -> Vec<TextSpan> {
     let mut spans = Vec::new();
     let mut current_strongs: Option<String> = None;
     let mut red_letter = false;
@@ -74,5 +74,5 @@ pub fn parse(raw: &str) -> Result<Vec<TextSpan>> {
         }
     }
 
-    Ok(spans)
+    spans
 }

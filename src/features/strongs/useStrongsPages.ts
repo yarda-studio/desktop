@@ -1,9 +1,11 @@
 import { useMemo } from "react";
 import { useStrongsEntry, type StrongsEntryData } from "../../hooks/useStrongsEntry";
-import type { StrongsDocPayload } from "../../lib/presentation";
+import type { StrongsDocPayload, StrongsVersePayload } from "../../lib/presentation";
 import type { PresentationTheme } from "../../lib/tauri";
 import type { DisplayPrefs } from "../../store/app";
-import { buildStrongsDoc, paginateStrongs, strongsType, type StrongsStage } from "./pagination";
+import { buildStrongsDoc, fitStrongsPages, strongsType, type StrongsStage } from "./pagination";
+
+const NO_PAGES: string[] = [];
 
 export interface StrongsPagesData extends StrongsEntryData {
   /** The definition split for the output screen (sanitized HTML); empty until an entry has loaded (or no stage is known). */
@@ -24,24 +26,37 @@ export function useStrongsPages(
   stage: StrongsStage | null,
   theme: PresentationTheme | null,
   displayPrefs: DisplayPrefs,
+  /** The verse the word came from: the definition is sized to match it. Must be a stable object. */
+  sourceVerse: StrongsVersePayload | null,
+  /** Keep that verse on the output above the definition, rather than giving the definition the whole screen. */
+  keepVerse: boolean,
 ): StrongsPagesData {
   const data = useStrongsEntry(numbers, source, primaryModule);
   const { entry, extraContentEntries, etymology } = data;
 
-  const type = stage ? strongsType(theme, displayPrefs, stage) : null;
+  const verse = keepVerse ? sourceVerse : null;
+  const withVerse = verse !== null;
+  // Measures the DOM, so only when something it depends on changes.
+  const type = useMemo(
+    () => (stage ? strongsType(theme, displayPrefs, stage, withVerse, sourceVerse?.segments.map((s) => s.text).join("").trim() ?? null) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [theme, displayPrefs, stage?.w, stage?.h, withVerse, sourceVerse],
+  );
   const { fontFamily, fontPx, lineHeight, letterSpacing } = type ?? {};
 
-  const pages = useMemo(
-    () => (entry && stage && type ? paginateStrongs(entry, extraContentEntries, stage, type) : []),
-    // `type` is rebuilt every render; its fields are its identity.
+  const fitted = useMemo(
+    () => (entry && stage && type ? fitStrongsPages(entry, extraContentEntries, stage, type, withVerse) : null),
+    // Only `type`'s fields matter: an equal type must not cut the pages again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [entry, extraContentEntries, stage?.w, stage?.h, fontFamily, fontPx, lineHeight, letterSpacing],
+    [entry, extraContentEntries, stage?.w, stage?.h, fontFamily, fontPx, lineHeight, letterSpacing, withVerse],
   );
 
+  const pages = fitted?.pages ?? NO_PAGES;
+
   const doc = useMemo(
-    () => (entry && type && pages.length > 0 ? buildStrongsDoc(entry, etymology, pages, type) : null),
+    () => (entry && fitted && stage ? buildStrongsDoc(entry, etymology, fitted.pages, fitted.type, verse && { label: verse.label, segments: verse.segments }, stage) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [entry, etymology, pages],
+    [entry, etymology, fitted, verse, stage?.w, stage?.h],
   );
 
   return { ...data, pages, doc };

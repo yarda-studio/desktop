@@ -8,7 +8,9 @@ import {
 import { parseSpokenScripture } from "./spokenRefParser.ts";
 import type { DetectedPassage } from "./sermonEngine.ts";
 import {
+  formatNdiDeviceId,
   formatOmtDeviceId,
+  isNdiDeviceId,
   isOmtDeviceId,
   subscribeAudioDeviceChanges,
   type ChannelMode,
@@ -171,6 +173,7 @@ export function LiveListenPanel({
   const omtInstallProgress = useLiveListenStore((s) => s.omtInstallProgress);
   const omtSources = useLiveListenStore((s) => s.omtSources);
   const omtManualAddress = useLiveListenStore((s) => s.omtManualAddress);
+  const ndiSources = useLiveListenStore((s) => s.ndiSources);
   const monitorEnabled = useLiveListenStore((s) => s.monitorEnabled);
   const monitorVolume = useLiveListenStore((s) => s.monitorVolume);
   const detectionMode = useLiveListenStore((s) => s.detectionMode);
@@ -452,7 +455,9 @@ export function LiveListenPanel({
                     ? "Muted"
                     : isOmtDeviceId(deviceId)
                       ? "OMT LAN input level"
-                      : "Microphone input level"
+                      : isNdiDeviceId(deviceId)
+                        ? "NDI LAN input level"
+                        : "Microphone input level"
             }
           >
             <div
@@ -491,6 +496,15 @@ export function LiveListenPanel({
             title="Receiving audio over LAN via Open Media Transport (OMT)"
           >
             OMT
+          </span>
+        )}
+
+        {isNdiDeviceId(deviceId) && (
+          <span
+            className="px-1.5 py-0.5 rounded bg-sky-500/12 text-sky-700 dark:text-sky-300 font-metadata-mono text-[10px] font-semibold uppercase shrink-0"
+            title="Receiving audio over LAN via NDI"
+          >
+            NDI
           </span>
         )}
 
@@ -677,6 +691,15 @@ export function LiveListenPanel({
                   )}
                 </optgroup>
               )}
+              {ndiSources.length > 0 && (
+                <optgroup label="NDI Network Audio (LAN)">
+                  {ndiSources.map((src) => (
+                    <option key={`ndi:${src}`} value={formatNdiDeviceId(src)}>
+                      NDI: {src}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
 
             <button
@@ -685,7 +708,7 @@ export function LiveListenPanel({
               disabled={listening}
               onClick={() => void refreshDevices(true, true)}
               className="w-7 h-7 flex items-center justify-center rounded-md border border-outline-variant/60 ctl text-on-surface-variant hover:text-on-surface disabled:opacity-50 shrink-0"
-              title="Refresh microphones and OMT LAN audio sources"
+              title="Refresh microphones, OMT, and NDI LAN audio sources"
               aria-label="Refresh audio inputs"
             >
               <span className="material-symbols-outlined text-[15px]">refresh</span>

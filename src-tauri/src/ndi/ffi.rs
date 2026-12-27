@@ -59,6 +59,69 @@ impl VideoFrameV2 {
     }
 }
 
+/// `NDIlib_recv_color_format_BGRX_BGRA`.
+pub const RECV_COLOR_BGRX_BGRA: i32 = 0;
+/// `NDIlib_recv_bandwidth_audio_only`: receive audio + metadata without video decode.
+pub const RECV_BANDWIDTH_AUDIO_ONLY: i32 = 10;
+/// `NDIlib_recv_bandwidth_highest`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const RECV_BANDWIDTH_HIGHEST: i32 = 100;
+/// `NDIlib_frame_type_video`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const FRAME_TYPE_VIDEO: i32 = 1;
+/// `NDIlib_frame_type_audio`.
+pub const FRAME_TYPE_AUDIO: i32 = 2;
+
+#[repr(C)]
+pub struct FindCreate {
+    pub show_local_sources: bool,
+    pub p_groups: *const c_char,
+    pub p_extra_ips: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Source {
+    pub p_ndi_name: *const c_char,
+    pub p_url_address: *const c_char,
+}
+
+#[repr(C)]
+pub struct RecvCreateV3 {
+    pub source_to_connect_to: Source,
+    pub color_format: i32,
+    pub bandwidth: i32,
+    pub allow_video_fields: bool,
+    pub p_ndi_recv_name: *const c_char,
+}
+
+#[repr(C)]
+pub struct AudioFrameV2 {
+    pub sample_rate: i32,
+    pub no_channels: i32,
+    pub no_samples: i32,
+    pub timecode: i64,
+    pub p_data: *mut f32,
+    pub channel_stride_in_bytes: i32,
+    pub p_metadata: *const c_char,
+    pub timestamp: i64,
+}
+
+impl AudioFrameV2 {
+    pub fn empty() -> Self {
+        Self {
+            sample_rate: 0,
+            no_channels: 0,
+            no_samples: 0,
+            timecode: 0,
+            p_data: std::ptr::null_mut(),
+            channel_stride_in_bytes: 0,
+            p_metadata: std::ptr::null(),
+            timestamp: 0,
+        }
+    }
+}
+
 // The C layout on a 64-bit computer: five ints and a float (24 bytes), the
 // format (28, padded to 32), the timecode, the data pointer, the stride
 // (padded to 8), the metadata pointer and the timestamp.
@@ -66,42 +129,5 @@ impl VideoFrameV2 {
 const _: () = assert!(std::mem::size_of::<VideoFrameV2>() == 72);
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<SendCreate>() == 24);
-
-#[cfg(test)]
-pub use test_structs::*;
-
-/// Only the tests look for sources and receive frames.
-#[cfg(test)]
-mod test_structs {
-    use super::*;
-
-    #[repr(C)]
-    pub struct FindCreate {
-        pub show_local_sources: bool,
-        pub p_groups: *const c_char,
-        pub p_extra_ips: *const c_char,
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    pub struct Source {
-        pub p_ndi_name: *const c_char,
-        pub p_url_address: *const c_char,
-    }
-
-    #[repr(C)]
-    pub struct RecvCreateV3 {
-        pub source_to_connect_to: Source,
-        pub color_format: i32,
-        pub bandwidth: i32,
-        pub allow_video_fields: bool,
-        pub p_ndi_recv_name: *const c_char,
-    }
-
-    /// `NDIlib_recv_color_format_BGRX_BGRA`.
-    pub const RECV_COLOR_BGRX_BGRA: i32 = 0;
-    /// `NDIlib_recv_bandwidth_highest`.
-    pub const RECV_BANDWIDTH_HIGHEST: i32 = 100;
-    /// `NDIlib_frame_type_video`.
-    pub const FRAME_TYPE_VIDEO: i32 = 1;
-}
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<AudioFrameV2>() == 56);

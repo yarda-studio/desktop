@@ -18,6 +18,7 @@ import PlanController from "./features/plan/PlanController";
 import { ResizeHandle, useResizable } from "./hooks/useResizable";
 import { OnboardingHost } from "./features/onboarding";
 import { initEntitlementSync } from "./features/entitlements";
+import { startErrorReports } from "./lib/errorReports";
 import { startSyncEngine, registerSyncParticipant, FirstDevicePrompt } from "./features/sync";
 import { planSyncParticipant } from "./features/plan/planSync";
 import { songsSyncParticipant } from "./features/songs/songsSync";
@@ -100,6 +101,9 @@ export default function App() {
   // The service plan and personal songs sync alongside the engine
   useEffect(() => registerSyncParticipant(planSyncParticipant), []);
   useEffect(() => registerSyncParticipant(songsSyncParticipant), []);
+
+  // Send logged errors to the admin portal (Settings → Help has the switch)
+  useEffect(() => startErrorReports(), []);
 
   // Background Cloud Sync engine
   useEffect(() => { return startSyncEngine(); }, []);
@@ -303,8 +307,9 @@ export default function App() {
           };
           setFirstRun({ required, installed: required.filter((id) => installedIds.has(id)) });
         }
-      } catch {
+      } catch (err) {
         // Backend not yet available (dev mode without Tauri) — show modules view
+        console.error("[startup] init failed", err);
         setView("modules");
       }
     }

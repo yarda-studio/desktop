@@ -1,3 +1,4 @@
+import RichLyricText from "./RichLyricText";
 import { sectionColor } from "./sections";
 import { groupSlides, type Slide } from "./slides";
 
@@ -65,7 +66,7 @@ export default function GroupedSlideList({
                       {grouped ? `Slide ${s.part} of ${s.parts}` : s.label}
                     </p>
                     <p className="font-body-ui text-[length:var(--c-card-text,13px)] leading-snug text-on-surface mt-0.5 whitespace-pre-line">
-                      {s.text}
+                      <RichLyricText text={s.text} />
                     </p>
                   </div>
                 </div>

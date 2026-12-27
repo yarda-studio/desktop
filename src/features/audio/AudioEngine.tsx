@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import ErrorBoundary from "../../components/ErrorBoundary";
-import { api, type ChapterText, type KjvAudioEnvelope } from "../../lib/tauri";
+import { api, type ChapterText } from "../../lib/tauri";
 import { useAppStore } from "../../store/app";
 import { formatAudioError } from "./audioErrors";
 import { useAudioStore, type AudioStyle } from "./audioStore";
@@ -52,8 +52,15 @@ function AudioEngineInner() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const loadSeqRef = useRef(0);
   const timingsRef = useRef<VerseTiming[]>([]);
-  const alignedCacheRef = useRef<Map<string, VerseTiming[]>>(new Map());
-  const envelopeRef = useRef<KjvAudioEnvelope | null>(null);
+  const alignedCacheRef = useRef<Map<string, { timings: VerseTiming[]; exact: boolean }>>(new Map());
+  // The recording being loaded, so timings can be redone if playback moves to another one.
+  const timingTargetRef = useRef<{
+    style: AudioStyle;
+    book: string;
+    chapter: number;
+    verses: Promise<PlainVerseInput[]>;
+    key: string;
+  } | null>(null);
   const versesRef = useRef<PlainVerseInput[]>([]);
   const activeStyleRef = useRef<AudioStyle>("normal");
   const metadataLoadedRef = useRef(false);
@@ -131,6 +138,78 @@ function AudioEngineInner() {
     [_setPlaybackState],
   );
 
+  const applyAlignedTimings = useCallback(
+    (key: string, timings: VerseTiming[], exact: boolean) => {
+      if (timings.length === 0) return;
+      // The quick pause-based result never replaces the exact one.
+      if (!exact && alignedCacheRef.current.get(key)?.exact) return;
+      // Kept even if the user has moved on, so coming back is exact at once.
+      alignedCacheRef.current.set(key, { timings, exact });
+      if (key !== timingTargetRef.current?.key || !metadataLoadedRef.current) return;
+
+      timingsRef.current = timings;
+      const el = audioRef.current;
+      if (!el) return;
+
+      // If metadata fired before alignment finished and we had jumped to an
+      // estimated verse/style-swap target moments ago, snap once to the exact spot.
+      const refine = refineTargetRef.current;
+      refineTargetRef.current = null;
+      if (refine && performance.now() - refine.requestedAtMs < 8000) {
+        const refinedSec = verseProgressSeekTime(timings, refine.verse, refine.verseFraction);
+        if (Math.abs(refinedSec - refine.initialSeekSec) > 1.0 && refinedSec < el.duration) {
+          el.currentTime = refinedSec;
+        }
+      }
+      syncTimeAndVerse(true);
+    },
+    [syncTimeAndVerse],
+  );
+
+  /**
+   * Gets verse timings for the recording at `source` in the chapter's list of
+   * URLs: a quick pause-based pass first, then exact word-matched timings.
+   */
+  const requestTimings = useCallback(
+    (source: number) => {
+      const target = timingTargetRef.current;
+      if (!target) return;
+      const { style, book, chapter, verses } = target;
+      const key = `${style}:${book.toLowerCase()}:${chapter}:${source}`;
+      target.key = key;
+      const known = alignedCacheRef.current.get(key);
+      if (known?.exact) return;
+
+      const exact = verses
+        .then((v) => (v.length > 0 ? api.getKjvAudioVerseTimings(style, book, chapter, v, source) : null))
+        .then((found) => {
+          if (found) applyAlignedTimings(key, found.timings, true);
+          return found !== null;
+        })
+        .catch((err) => {
+          console.warn("[audio] exact verse timings unavailable:", err);
+          return false;
+        });
+
+      if (known) return;
+      // Built-in and saved timings arrive at once; only then is the quick pass,
+      // which downloads the whole chapter, not worth starting.
+      const stillWaiting = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 400));
+      const envelope = async () => api.getKjvAudioEnvelope(style, book, chapter, source).catch((err) => {
+        console.warn("[audio] envelope alignment unavailable, retrying once:", err);
+        return api.getKjvAudioEnvelope(style, book, chapter, source);
+      });
+      void Promise.race([exact, stillWaiting])
+        .then(async (haveExact) => {
+          if (haveExact) return;
+          const [v, env] = await Promise.all([verses, envelope()]);
+          applyAlignedTimings(key, alignVerseTimingsFromEnvelope(v, env, style), false);
+        })
+        .catch((err) => console.warn("[audio] envelope alignment fallback:", err));
+    },
+    [applyAlignedTimings],
+  );
+
   const handlePlaybackFailure = useCallback(
     (err: unknown, seq: number, attemptUrl: string | null) => {
       if (seq !== loadSeqRef.current) return;
@@ -161,6 +240,10 @@ function AudioEngineInner() {
           const nextUrl = streamUrlsRef.current[nextIdx];
           streamUrlIndexRef.current = nextIdx;
           activeAttemptUrlRef.current = nextUrl;
+          // A different recording, read at a different pace.
+          metadataLoadedRef.current = false;
+          timingsRef.current = [];
+          requestTimings(nextIdx);
           el.src = nextUrl;
           el.playbackRate = useAudioStore.getState().playbackRate;
           el.load();
@@ -180,7 +263,7 @@ function AudioEngineInner() {
         failedBook: null,
       });
     },
-    [_setPlaybackState],
+    [_setPlaybackState, requestTimings],
   );
 
   // Hydrate persisted audio style / delivery mode / speed / toggles once at startup
@@ -272,12 +355,10 @@ function AudioEngineInner() {
     }
 
     const seq = ++loadSeqRef.current;
-    const cacheKey = `${playRequest.style}:${playRequest.book.toLowerCase()}:${playRequest.chapter}`;
     activeStyleRef.current = playRequest.style;
     metadataLoadedRef.current = false;
     isCachedRef.current = false;
     activeAttemptUrlRef.current = null;
-    envelopeRef.current = null;
     pendingSeekRef.current = {
       verse: preserveVerse,
       verseFraction: preserveFraction,
@@ -301,78 +382,14 @@ function AudioEngineInner() {
     });
 
     const plainVersesPromise = loadChapterPlainVerses(playRequest.book, playRequest.chapter);
-    const exactTimingsPromise = alignedCacheRef.current.has(cacheKey)
-      ? Promise.resolve(null)
-      : plainVersesPromise.then((verses) =>
-          verses.length > 0
-            ? api
-                .getKjvAudioVerseTimings(
-                  playRequest.style,
-                  playRequest.book,
-                  playRequest.chapter,
-                  verses,
-                )
-                .catch(() => null)
-            : null,
-        );
-    const envelopePromise = alignedCacheRef.current.has(cacheKey)
-      ? Promise.resolve(null)
-      : api.getKjvAudioEnvelope(playRequest.style, playRequest.book, playRequest.chapter).catch((err) => {
-          console.warn("[audio] envelope alignment unavailable, retrying once:", err);
-          return api
-            .getKjvAudioEnvelope(playRequest.style, playRequest.book, playRequest.chapter)
-            .catch((retryErr) => {
-              console.warn("[audio] envelope alignment fallback:", retryErr);
-              return null;
-            });
-        });
-
-    const applyAlignedTimings = (aligned: VerseTiming[]) => {
-      if (seq !== loadSeqRef.current || aligned.length === 0) return;
-      alignedCacheRef.current.set(cacheKey, aligned);
-      if (!metadataLoadedRef.current) return;
-
-      timingsRef.current = aligned;
-      const el = audioRef.current;
-      if (!el) return;
-
-      // If metadata fired before alignment finished and we had jumped to an
-      // estimated verse/style-swap target moments ago, snap once to the exact spot.
-      const refine = refineTargetRef.current;
-      refineTargetRef.current = null;
-      if (refine && performance.now() - refine.requestedAtMs < 8000) {
-        const refinedSec = verseProgressSeekTime(
-          aligned,
-          refine.verse,
-          refine.verseFraction,
-        );
-        if (Math.abs(refinedSec - refine.initialSeekSec) > 1.0 && refinedSec < el.duration) {
-          el.currentTime = refinedSec;
-        }
-      }
-      syncTimeAndVerse(true);
+    timingTargetRef.current = {
+      style: playRequest.style,
+      book: playRequest.book,
+      chapter: playRequest.chapter,
+      verses: plainVersesPromise,
+      key: "",
     };
-
-    // Apply fast speech-pause DP alignment first, then override with exact Moonshine
-    // word-aligned timestamps if/when Moonshine finishes.
-    void Promise.all([plainVersesPromise, envelopePromise]).then(([plainVerses, envelope]) => {
-      if (seq !== loadSeqRef.current) return;
-      versesRef.current = plainVerses;
-      if (envelope && !alignedCacheRef.current.has(cacheKey)) {
-        envelopeRef.current = envelope;
-        const aligned = alignVerseTimingsFromEnvelope(
-          plainVerses,
-          envelope,
-          playRequest.style,
-        );
-        applyAlignedTimings(aligned);
-      }
-    });
-
-    void exactTimingsPromise.then((exact) => {
-      if (seq !== loadSeqRef.current || !exact || exact.timings.length === 0) return;
-      applyAlignedTimings(exact.timings);
-    });
+    requestTimings(0);
 
     Promise.all([
       api.getKjvAudioChapter(
@@ -460,7 +477,7 @@ function AudioEngineInner() {
           failedBook: null,
         });
       });
-  }, [playRequest, _setPlaybackState, syncTimeAndVerse, handlePlaybackFailure]);
+  }, [playRequest, _setPlaybackState, requestTimings, handlePlaybackFailure]);
 
   // Handle Play/Pause toggle button
   useEffect(() => {
@@ -522,20 +539,10 @@ function AudioEngineInner() {
       if (!audio) return;
       metadataLoadedRef.current = true;
       const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
-      const state = useAudioStore.getState();
       const style = activeStyleRef.current;
-      const cacheKey = state.activeRef
-        ? `${style}:${state.activeRef.book.toLowerCase()}:${state.activeRef.chapter}`
-        : "";
-
-      let timings = cacheKey ? alignedCacheRef.current.get(cacheKey) : undefined;
-      if (!timings && envelopeRef.current) {
-        timings = alignVerseTimingsFromEnvelope(versesRef.current, envelopeRef.current, style);
-        if (timings.length > 0 && cacheKey) {
-          alignedCacheRef.current.set(cacheKey, timings);
-        }
-      }
-      const isExactAligned = Boolean(timings && timings.length > 0);
+      const key = timingTargetRef.current?.key;
+      let timings = key ? alignedCacheRef.current.get(key)?.timings : undefined;
+      const isAligned = Boolean(timings && timings.length > 0);
       if (!timings || timings.length === 0) {
         timings = estimateVerseTimings(versesRef.current, duration, undefined, style);
       }
@@ -551,7 +558,7 @@ function AudioEngineInner() {
         } else {
           startSec = verseSeekTime(timings, pending.verse);
         }
-        if (!isExactAligned && (pending.verse > 1 || (pending.verseFraction ?? 0) > 0)) {
+        if (!isAligned && (pending.verse > 1 || (pending.verseFraction ?? 0) > 0)) {
           refineTargetRef.current = {
             verse: pending.verse,
             verseFraction: pending.verseFraction ?? 0,

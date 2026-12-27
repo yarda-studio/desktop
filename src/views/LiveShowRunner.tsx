@@ -9,6 +9,9 @@ import { animateScrollBy } from "../lib/animateScroll";
 import { contentStrongs } from "../lib/strongsMarkers";
 import { FONT_FAMILY_CSS } from "../components/VersePanes";
 import StrongsSheet from "../components/StrongsSheet";
+import StrongsOutputActions from "../features/strongs/StrongsOutputActions";
+import { openStrongs } from "../features/strongs/openStrongs";
+import { isLookedUpWord } from "../features/strongs/strongsVerse";
 import ErrorBoundary from "../components/ErrorBoundary";
 import PlanSection from "../features/plan/PlanSection";
 import OutputStrip from "../features/songs/OutputStrip";
@@ -24,6 +27,7 @@ import TranslationBar from "../components/TranslationBar";
 import PresentationSearchBar, { type PresentationSearchBarHandle } from "../components/PresentationSearchBar";
 import { ChevronDownIcon, SubPartBranchIcon } from "../components/icons";
 import { ResizeHandle, useResizable } from "../hooks/useResizable";
+import { DragGhost, useDropToSchedule, type DropZone } from "../hooks/useDropToSchedule";
 import { LiveListenPanel, setLiveListenHandlers, useLiveListenStore } from "../features/liveListen";
 import { registerShortcuts, unregisterShortcut } from "../lib/shortcuts";
 import { columnLayoutClasses } from "../lib/consoleDensity";
@@ -81,7 +85,7 @@ export default function LiveShowRunner() {
     liveHistory, pushLiveHistory, popLiveHistory,
     versePart, setVersePart,
     setSelectedStrongs, setStrongsGroup, showStrongs, showRedLetter,
-    strongsLive, strongsPage, strongsDoc,
+    strongsLive, strongsPage, strongsDoc, strongsVerse, markerStrongs,
     splitConsoleColumns,
     consoleMergeAskListen, setConsoleMergeAskListen,
     consoleEditMode, setConsoleEditMode,
@@ -90,14 +94,13 @@ export default function LiveShowRunner() {
     consoleModuleWeights, setConsoleModuleWeights, resetConsoleLayout,
   } = useAppStore();
 
-  // Same click contract as ReadingView's handleStrongsClick. StrongsSheet
+  // Same click contract as ReadingView's handleStrongsClick, plus the verse the word is in. StrongsSheet
   // (docked in the Preview column) picks up selectedStrongs/strongsGroup
   // itself. The lookup stays private to the console until the operator
   // presses "Show on output" there.
-  const handleStrongsClick = useCallback((numbers: string[]) => {
-    setSelectedStrongs(numbers[0] ?? null);
-    setStrongsGroup(numbers.length > 1 ? numbers : null);
-  }, [setSelectedStrongs, setStrongsGroup]);
+  const handleStrongsClick = useCallback((numbers: string[], ref: VerseRef, spans: TextSpan[]) => {
+    openStrongs(numbers, { ref, label: `${refLabel(ref)}${primaryModule ? ` (${primaryModule})` : ""}`, spans });
+  }, [primaryModule]);
 
   // Active scheduled item in the Schedule list (if any)
   const [activeQueueItemId, setActiveQueueItemId] = useState<string | null>(
@@ -121,6 +124,7 @@ export default function LiveShowRunner() {
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [centerTick, setCenterTick] = useState(0);
   const skipNextCenterRef = useRef(false);
+  const verseDraggingRef = useRef(false);
   const clickSettleTimerRef = useRef<number | null>(null);
   const verseListRef = useRef<HTMLDivElement>(null);
   useEffect(() => setPreviewPart(0), [previewRef.book, previewRef.chapter, previewRef.verse]);
@@ -302,6 +306,20 @@ export default function LiveShowRunner() {
     };
   }, [pointerDrag?.fromSlot, swapConsoleSlots]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Opening a lookup shortens the preview list, so bring the verse it came from back into view.
+  const previewListRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const list = previewListRef.current;
+    const el = strongsVerse && list?.querySelector<HTMLElement>("[data-looked-up]");
+    if (!list || !el) return;
+    const box = list.getBoundingClientRect();
+    const word = el.querySelector<HTMLElement>("[data-looked-up-word]")?.getBoundingClientRect();
+    const top = el.getBoundingClientRect().top;
+    // In a short column the start of the verse could leave the word itself out of sight: go to the word.
+    const hidden = word && word.bottom - top + 8 > box.height;
+    list.scrollTop += (hidden ? word.top - 4 : top - 8) - box.top;
+  }, [strongsVerse]);
+
   // On narrow screens where only one module is visible, opening a
   // Strong's lookup from the verse list jumps straight to Preview so the user sees it.
   useEffect(() => {
@@ -384,6 +402,7 @@ export default function LiveShowRunner() {
       skipNextCenterRef.current = false;
       return;
     }
+    if (verseDraggingRef.current) return;
     const list = verseListRef.current;
     if (!list || !loadedChapterMatches) return;
     const el =
@@ -403,7 +422,10 @@ export default function LiveShowRunner() {
   // Sends a specific verse/part to the output. Takes the target explicitly so
   // a double-click can send the row it landed on without waiting for the
   // preview state its first click set to settle.
-  const sendLive = useCallback((ref: VerseRef, part: number) => {
+  const sendLive = useCallback((ref: VerseRef, part: number, opts?: { keepLookup?: boolean }) => {
+    // Sending a verse by hand means "show this": take a Strong's lookup off the output, or the
+    // verse would go out unseen. Live Listen's own sends leave the operator's lookup up.
+    if (!opts?.keepLookup) useAppStore.getState().setStrongsLive(false);
     const sameVerse = sameRef(ref, currentRef);
     if (sameVerse && part === versePart) return;
     if (!sameVerse) pushLiveHistory(currentRef);
@@ -497,6 +519,44 @@ export default function LiveShowRunner() {
       });
     }
   }, [primaryModule, previewChapter?.verses, selectedVerses, previewRef, addToServiceOrder]);
+
+  const verseDrag = useDropToSchedule<number>(
+    (verseNum, zone: DropZone) => {
+      if (!primaryModule || !previewChapter?.verses) return;
+      const min = Math.min(selectedRange.start, selectedRange.end);
+      const max = Math.max(selectedRange.start, selectedRange.end);
+      const dragRange = min !== max && verseNum >= min && verseNum <= max;
+      const startVerse = dragRange ? min : verseNum;
+      const endVerse = dragRange ? max : verseNum;
+      const first = previewChapter.verses.find((v) => v.verse === startVerse);
+      if (!first) return;
+      if (zone === "plan") {
+        void addVerseToPlan(
+          { book: previewRef.book, chapter: previewRef.chapter, verse: startVerse },
+          primaryModule,
+          endVerse > startVerse ? endVerse : undefined,
+        );
+        return;
+      }
+      addToServiceOrder({
+        book: previewRef.book,
+        chapter: previewRef.chapter,
+        verse: startVerse,
+        ...(endVerse > startVerse ? { verse_end: endVerse } : {}),
+        text: first.spans.map((s) => s.text).join(""),
+        module: primaryModule,
+      });
+    },
+    {
+      onDragStart: () => {
+        verseDraggingRef.current = true;
+        cancelPendingClickSettle();
+      },
+      onDragEnd: () => {
+        verseDraggingRef.current = false;
+      },
+    },
+  );
 
   const stepQueue = useCallback((delta: number) => {
     if (serviceOrder.length === 0) return;
@@ -596,7 +656,9 @@ export default function LiveShowRunner() {
   const goBack = useCallback(() => {
     useLiveListenStore.getState().markManualNavigation();
     const prev = popLiveHistory();
-    if (prev) setCurrentRef(prev);
+    if (!prev) return;
+    useAppStore.getState().setStrongsLive(false);
+    setCurrentRef(prev);
   }, [popLiveHistory, setCurrentRef]);
 
   // Steps by verse inside the current chapter, crossing into the adjacent
@@ -977,7 +1039,7 @@ export default function LiveShowRunner() {
         }
       },
       onGoLive(item) {
-        sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0);
+        sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0, { keepLookup: true });
       },
       onFollowStep(step, followRef) {
         const matchesLive =
@@ -1074,6 +1136,7 @@ export default function LiveShowRunner() {
   const overridden = liveBlack || liveEmergency;
   // A Strong's lookup is being shown on the output: the Live column mirrors it (instead of the live verse)
   // so the operator can see what is on air and step its pages from here.
+  const lookupPreviewed = !!selectedStrongs && !!strongsDoc && strongsDoc.pages.length > 0;
   const strongsOnAir = strongsLive && !!selectedStrongs && !!strongsDoc && strongsDoc.pages.length > 0;
   const layout = columnLayoutClasses("preview", splitConsoleColumns);
 
@@ -1193,7 +1256,7 @@ export default function LiveShowRunner() {
                   {serviceOrder.length === 0 ? (
                     <div className="p-3 text-center">
                       <p className="font-body-ui text-[12px] text-on-surface-variant leading-relaxed">
-                        Nothing scheduled yet. Add verses from the library below with Queue (Ctrl+Q).
+                        Nothing scheduled yet. Drag a verse from the library below, or click Queue (Ctrl+Q).
                       </p>
                     </div>
                   ) : (
@@ -1386,7 +1449,7 @@ export default function LiveShowRunner() {
                 <button
                   data-tour="live-golive"
                   onClick={goLive}
-                  disabled={currentPreviewSlide ? (sameRef(currentPreviewSlide.ref, currentRef) && currentPreviewSlide.part === versePart) : (sameRef(previewRef, currentRef) && previewPart === versePart)}
+                  disabled={!strongsOnAir && (currentPreviewSlide ? (sameRef(currentPreviewSlide.ref, currentRef) && currentPreviewSlide.part === versePart) : (sameRef(previewRef, currentRef) && previewPart === versePart))}
                   className="flex items-center gap-1 px-[var(--c-golive-px,12px)] !min-h-0 h-[var(--c-golive-h,32px)] rounded-md btn-primary font-body-ui !text-[length:var(--c-golive-text,13px)] font-bold disabled:opacity-40 disabled:cursor-not-allowed transition-opacity"
                   title="Send the previewed verse live (Enter, or double-click it)"
                   aria-label="Go Live"
@@ -1457,22 +1520,20 @@ export default function LiveShowRunner() {
               </div>
             )}
 
-            {selectedStrongs ? (
-              <ErrorBoundary
-                key={`${selectedStrongs}|${strongsGroup?.join(",") ?? ""}`}
-                compact
-                label="Strong's lookup"
-                onError={() => setSelectedStrongs(null)}
-              >
-                <StrongsSheet docked output={{ stage, theme: activePresentationTheme }} />
-              </ErrorBoundary>
-            ) : (
-            <div className="flex-1 min-h-0 overflow-y-auto p-[var(--c-list-pad,10px)] flex flex-col gap-[var(--c-list-gap,6px)]">
+            {/* The previewed verses keep their place; a Strong's lookup docks below them, or
+                beside them when the column is short and wide (see .preview-split in globals.css). */}
+            <div className="preview-split flex-1 min-h-0">
+            <div className="preview-split-inner h-full">
+            <div
+              ref={previewListRef}
+              className={`${selectedStrongs ? "preview-split-verses" : "flex-1 min-h-0"} overflow-y-auto p-[var(--c-list-pad,10px)] flex flex-col gap-[var(--c-list-gap,6px)]`}
+            >
               {previewSlides.map((slide, i) => {
                 const active = i === activeSlideIndex;
                 return (
                   <div
                     key={`${slide.ref.book}-${slide.ref.chapter}-${slide.ref.verse}-${slide.part}-${i}`}
+                    data-looked-up={strongsVerse && sameRef(strongsVerse.ref, slide.ref) && slide.spans?.some((sp) => isLookedUpWord(sp, strongsVerse.numbers, markerStrongs)) ? "" : undefined}
                     role="button"
                     tabIndex={0}
                     onClick={() => {
@@ -1515,7 +1576,8 @@ export default function LiveShowRunner() {
                             spans={slide.spans}
                             showStrongs={showStrongs}
                             showRedLetter={showRedLetter}
-                            onStrongsClick={handleStrongsClick}
+                            onStrongsClick={(n) => handleStrongsClick(n, slide.ref, slide.spans ?? [])}
+                            lookedUp={strongsVerse && sameRef(strongsVerse.ref, slide.ref) ? strongsVerse.numbers : undefined}
                           />
                         ) : (
                           slide.text || "—"
@@ -1526,14 +1588,29 @@ export default function LiveShowRunner() {
                 );
               })}
             </div>
+
+            {selectedStrongs && (
+              <div className="preview-split-lookup flex-1 min-w-0 min-h-0 flex flex-col border-gold/50">
+                <ErrorBoundary
+                  key={`${selectedStrongs}|${strongsGroup?.join(",") ?? ""}`}
+                  compact
+                  label="Strong's lookup"
+                  onError={() => setSelectedStrongs(null)}
+                >
+                  <StrongsSheet docked output={{ stage, theme: activePresentationTheme }} />
+                </ErrorBoundary>
+              </div>
             )}
+            </div>
+            </div>
 
             <OutputStrip
               title="Preview Output"
-              label={currentPreviewSlide?.label ?? slideLabel(previewRef, previewSplit ? previewPart : null, primaryModule)}
-              slide={activeSlideIndex}
-              slides={previewSlides.length}
+              label={lookupPreviewed && strongsDoc ? `Strong's ${strongsDoc.number} — ${strongsDoc.lemma}` : currentPreviewSlide?.label ?? slideLabel(previewRef, previewSplit ? previewPart : null, primaryModule)}
+              slide={lookupPreviewed && strongsDoc ? Math.min(strongsPage, strongsDoc.pages.length - 1) : activeSlideIndex}
+              slides={lookupPreviewed && strongsDoc ? strongsDoc.pages.length : previewSlides.length}
               onSlide={(n) => {
+                if (lookupPreviewed) { useAppStore.getState().setStrongsPage(n); return; }
                 setActiveSlideIndex(n);
                 const s = previewSlides[n];
                 if (s) {
@@ -1542,6 +1619,7 @@ export default function LiveShowRunner() {
                 }
               }}
               stage={stage}
+              actions={selectedStrongs ? <StrongsOutputActions /> : undefined}
             >
               <OutputPreview state={previewOutputState} chapter={previewChapter} parallelChapter={previewParallelChapter} stage={stage} outputOpen />
             </OutputStrip>
@@ -1582,7 +1660,7 @@ export default function LiveShowRunner() {
               )}
               {strongsOnAir && strongsDoc ? (
                 <>
-                  <style>{`.strongs-card .sref{color:var(--color-primary, #8ab4f8)}.strongs-card b{font-weight:700}`}</style>
+                  <style>{`.strongs-card .sref{color:rgb(var(--col-primary))}.strongs-card b{font-weight:700}`}</style>
                   <div className="flex items-center gap-[var(--c-card-gap,10px)] px-[var(--c-card-px,12px)] py-[var(--c-card-py,8px)] rounded-lg border border-primary/30 row-selected">
                     <span className="material-symbols-outlined !text-[16px] text-primary shrink-0" aria-hidden="true">menu_book</span>
                     <div className="min-w-0 flex-1">
@@ -1729,8 +1807,17 @@ export default function LiveShowRunner() {
                       tabIndex={0}
                       data-verse-head={v.verse}
                       aria-expanded={split ? open : undefined}
+                      onPointerDown={(e) => {
+                        const min = Math.min(selectedRange.start, selectedRange.end);
+                        const max = Math.max(selectedRange.start, selectedRange.end);
+                        const dragRange = min !== max && v.verse >= min && v.verse <= max;
+                        const label = dragRange
+                          ? `${previewRef.book} ${previewRef.chapter}:${min}–${max}`
+                          : `${previewRef.book} ${previewRef.chapter}:${v.verse}`;
+                        verseDrag.startDrag(e, { item: v.verse, label, icon: "menu_book" });
+                      }}
                       onClick={(e) => {
-                        if (e.detail > 1) return;
+                        if (e.detail > 1 || verseDrag.suppressClickRef.current) return;
                         handleVerseClick(v.verse, e.shiftKey, true);
                       }}
                       onDoubleClick={() => {
@@ -1769,7 +1856,7 @@ export default function LiveShowRunner() {
                           spans={split && open ? sliceSpansForPart(v.spans, parts, 0) : v.spans}
                           showStrongs={showStrongs}
                           showRedLetter={showRedLetter}
-                          onStrongsClick={handleStrongsClick}
+                          onStrongsClick={(n) => handleStrongsClick(n, { ...previewRef, verse: v.verse }, v.spans)}
                           compact
                         />
                       </span>
@@ -1822,7 +1909,7 @@ export default function LiveShowRunner() {
                                     className="font-body-reading text-[length:var(--c-verse-text,14px)] text-on-surface flex-1 min-w-0 whitespace-normal break-words"
                                     style={{ lineHeight: "var(--c-verse-lh, 1.35)" }}
                                   >
-                                    <VerseSpans spans={sliceSpansForPart(v.spans, parts, i)} showStrongs={showStrongs} showRedLetter={showRedLetter} onStrongsClick={handleStrongsClick} compact />
+                                    <VerseSpans spans={sliceSpansForPart(v.spans, parts, i)} showStrongs={showStrongs} showRedLetter={showRedLetter} onStrongsClick={(n) => handleStrongsClick(n, { ...previewRef, verse: v.verse }, v.spans)} compact />
                                   </span>
                                 </div>
                               </div>
@@ -2147,6 +2234,7 @@ export default function LiveShowRunner() {
           </span>
         </div>
       )}
+      <DragGhost drag={verseDrag.drag} />
     </div>
   );
 
@@ -2169,11 +2257,13 @@ function slideLabel(ref: VerseRef, part: number | null, module: string | null) {
  * selectedStrongs/strongsGroup state. Only used for unsplit verses (see
  * split-verse handling above) since split parts are plain measured
  * substrings with no span boundaries to render markup against. */
-function VerseSpans({ spans, showStrongs, showRedLetter, onStrongsClick, compact = false }: {
+function VerseSpans({ spans, showStrongs, showRedLetter, onStrongsClick, lookedUp, compact = false }: {
   spans: TextSpan[];
   showStrongs: boolean;
   showRedLetter: boolean;
   onStrongsClick: (numbers: string[]) => void;
+  /** The number(s) of the open lookup when it came from this verse: those words are marked. */
+  lookedUp?: string[];
   compact?: boolean;
 }) {
   const markerStrongs = useAppStore((s) => s.markerStrongs);
@@ -2197,7 +2287,8 @@ function VerseSpans({ spans, showStrongs, showRedLetter, onStrongsClick, compact
           return (
             <span
               key={i}
-              className={`strongs-word relative group/word border-b border-dashed hover:bg-secondary/10 pb-[3px] ${span.is_title ? "font-bold" : ""} ${red ? "text-red-600 dark:text-red-400 border-red-400/70" : "border-primary/50"}`}
+              data-looked-up-word={lookedUp && isLookedUpWord(span, lookedUp, markerStrongs) ? "" : undefined}
+              className={`strongs-word relative group/word border-b border-dashed hover:bg-secondary/10 pb-[3px] ${lookedUp && isLookedUpWord(span, lookedUp, markerStrongs) ? "bg-gold/20 rounded-sm" : ""} ${span.is_title ? "font-bold" : ""} ${red ? "text-red-600 dark:text-red-400 border-red-400/70" : "border-primary/50"}`}
               title={strongsNumbers.length === 1 ? "Option/Alt-click to look up in concordance" : "Option/Alt-click to look up this phrase's Strong's numbers"}
               onClick={(e) => { if (e.altKey) { e.stopPropagation(); onStrongsClick(strongsNumbers); } }}
             >

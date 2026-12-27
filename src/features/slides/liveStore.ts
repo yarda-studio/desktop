@@ -41,6 +41,9 @@ async function persist(ids: number[]) {
   try { await slidesApi.setSchedule(ids); } catch (e) { console.error("[slides] failed to save schedule", e); }
 }
 
+// Guards against rapid clicks resolving an older preview fetch after a newer one.
+let previewSeq = 0;
+
 export const useSlidesLive = create<LiveState>((set, get) => ({
   schedule: [],
   previewId: null,
@@ -115,9 +118,12 @@ export const useSlidesLive = create<LiveState>((set, get) => ({
   },
 
   preview: async (id, page = 0) => {
+    const seq = ++previewSeq;
     try {
       const slide = await slidesApi.get(id);
-      set({ previewId: id, previewSlide: slide, previewPage: clampIndex(page, slide.pages.length) });
+      if (seq === previewSeq) {
+        set({ previewId: id, previewSlide: slide, previewPage: clampIndex(page, slide.pages.length) });
+      }
     } catch (e) {
       console.error("[slides] failed to load slide", e);
     }
@@ -129,7 +135,10 @@ export const useSlidesLive = create<LiveState>((set, get) => ({
   },
 
   goLive: async (id) => {
-    if (id !== undefined && id !== get().previewId) await get().preview(id);
+    if (id !== undefined && (id !== get().previewId || !get().previewSlide)) {
+      await get().preview(id);
+    }
+    if (id !== undefined && get().previewId !== id) return;
     const { previewSlide, previewPage } = get();
     if (previewSlide) set({ live: previewSlide, livePage: previewPage });
   },

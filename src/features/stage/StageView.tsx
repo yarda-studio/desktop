@@ -4,6 +4,8 @@ import { listenPresentation, type PresentState } from "../../lib/presentation";
 import { api, type ChapterText, type VerseText } from "../../lib/tauri";
 import { formatRemaining, remainingMs, type CountdownPayload } from "../countdown/model";
 import { listenCountdown } from "../countdown/relay";
+import RichLyricText from "../songs/RichLyricText";
+import { stripRichTags } from "../songs/richText";
 
 interface Block { label: string; text: string }
 
@@ -64,7 +66,7 @@ function useBox() {
 function TextPanel({ title, block, max, emptyText, accent }: { title: string; block: Block | null; max: number; emptyText: string; accent?: boolean }) {
   const { ref, w, h } = useBox();
   const text = block?.text ?? "";
-  const size = fitFont(text, w, h, max);
+  const size = fitFont(stripRichTags(text), w, h, max);
   return (
     <section className={`min-h-0 flex flex-col rounded-2xl p-5 ${accent ? "bg-white/10" : "bg-white/5"}`} aria-label={title}>
       <div className="flex items-baseline justify-between gap-4 shrink-0">
@@ -73,7 +75,7 @@ function TextPanel({ title, block, max, emptyText, accent }: { title: string; bl
       </div>
       <div ref={ref} className="flex-1 min-h-0 overflow-hidden flex items-center">
         {text
-          ? <p className="m-0 w-full whitespace-pre-wrap font-semibold text-white" style={{ fontSize: size, lineHeight: 1.25 }}>{text}</p>
+          ? <p className="m-0 w-full whitespace-pre-wrap font-semibold text-white" style={{ fontSize: size, lineHeight: 1.25 }}><RichLyricText text={text} /></p>
           : <p className="m-0 w-full text-center text-white/30 text-[clamp(14px,2.4vh,26px)]">{emptyText}</p>}
       </div>
     </section>

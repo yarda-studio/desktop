@@ -5,7 +5,7 @@ import { forPlatform } from "../../lib/platform";
 import DetailsPane, { PlayOrderPane } from "./DetailsPane";
 import PasteLyrics from "./PasteLyrics";
 import SlideCanvas from "./SlideCanvas";
-import WordsPane from "./WordsPane";
+import WordsPane, { type WordsPaneHandle } from "./WordsPane";
 import { isBool, isLines, MAX_LINES_KEY, usePref } from "./prefs";
 import { sectionColor } from "./sections";
 import { buildSlides, DEFAULT_MAX_LINES, MAX_LINES, MIN_LINES, slideIndexForBlock } from "./slides";
@@ -32,6 +32,8 @@ export default function SongEditorDialog() {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [maxLines, setMaxLines] = usePref(MAX_LINES_KEY, DEFAULT_MAX_LINES, isLines);
   const [showCopyright, setShowCopyright] = usePref("scriptura.songs.showCopyright", true, isBool);
+  const [activeFormats, setActiveFormats] = useState({ italic: false, underline: false });
+  const wordsRef = useRef<WordsPaneHandle>(null);
 
   const slides = useMemo(
     () => (draft ? buildSlides(draft, maxLines) : []),
@@ -236,19 +238,47 @@ export default function SongEditorDialog() {
               </div>
 
               {leftTab === "words" && (
-                <span className="hidden xl:inline font-body-ui text-[11.5px] text-on-surface-variant">
-                  Blank line = new slide
-                </span>
+                <div className="flex items-center gap-2.5">
+                  <div role="group" aria-label="Text formatting" className="flex ctl rounded-lg overflow-hidden">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => wordsRef.current?.applyFormat("italic")}
+                      aria-pressed={activeFormats.italic}
+                      title={forPlatform("Italic (Ctrl+I)")}
+                      aria-label="Italic"
+                      className={`px-2 py-1 transition-colors ${activeFormats.italic ? "ctl-active text-primary" : "hover:bg-on-surface/10"}`}
+                    >
+                      <span className="material-symbols-outlined !text-[17px] leading-none block">format_italic</span>
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => wordsRef.current?.applyFormat("underline")}
+                      aria-pressed={activeFormats.underline}
+                      title={forPlatform("Underline (Ctrl+U)")}
+                      aria-label="Underline"
+                      className={`px-2 py-1 transition-colors border-l border-outline-variant/60 ${activeFormats.underline ? "ctl-active text-primary" : "hover:bg-on-surface/10"}`}
+                    >
+                      <span className="material-symbols-outlined !text-[17px] leading-none block">format_underlined</span>
+                    </button>
+                  </div>
+                  <span className="hidden xl:inline font-body-ui text-[11.5px] text-on-surface-variant">
+                    Blank line = new slide
+                  </span>
+                </div>
               )}
             </div>
 
             <div key={leftTab} className="motion-fade flex-1 min-h-0 flex flex-col">
               {leftTab === "words" && (
                 <WordsPane
+                  ref={wordsRef}
                   song={draft}
                   onChange={update}
                   maxLines={maxLines}
                   onFocusSection={(k, bi = 0) => setSelected(slideIndexForBlock(draft, k, bi, maxLines))}
+                  onFormatsChange={setActiveFormats}
                   onPasteTab={() => setLeftTab("paste")}
                 />
               )}

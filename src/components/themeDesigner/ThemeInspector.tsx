@@ -4,6 +4,7 @@ import { api, type PresentationThemeInput } from "../../lib/tauri";
 import { useMediaUrl } from "../../lib/mediaUrl";
 import { fileToBackgroundDataUrl } from "../../lib/imageToDataUrl";
 import { FRAME_H, FRAME_W, boxKey, readabilityWarnings, type ThemeElement } from "../../lib/themeDraft";
+import { minFontFor } from "../../lib/verseSplit";
 import Dropdown from "../Dropdown";
 import { ColorField, FieldLabel, InspectorSection, NumberField, RangeRow, Segmented, ToggleRow } from "./fields";
 
@@ -19,7 +20,7 @@ interface Props {
   onLockAspect: (locked: boolean) => void;
 }
 
-const WEIGHTS = [
+export const WEIGHTS = [
   { value: 300, label: "Light" },
   { value: 400, label: "Regular" },
   { value: 500, label: "Medium" },
@@ -195,7 +196,16 @@ export default function ThemeInspector({ draft, onChange, selected, onSelect, lo
               <RangeRow label="Letter spacing" value={draft.letter_spacing} min={0} max={1} step={0.05} format={(v) => `${(v * 0.1).toFixed(2)}em`} onChange={(letter_spacing) => onChange({ letter_spacing })} />
               <ToggleRow label="Auto-fit long verses" hint="Shrink text to stay inside its box." checked={draft.auto_layout} onChange={(auto_layout) => onChange({ auto_layout })} />
               {draft.auto_layout && (
-                <RangeRow label="Smallest auto-fit size" value={draft.min_font_scale} min={0.5} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(min_font_scale) => onChange({ min_font_scale })} />
+                <RangeRow
+                  label="Smallest auto-fit size"
+                  hint={`Shrinks down to ${Math.round(minFontFor(draft, draft.font_size * (draft.font_scale ?? 1)))} px before splitting.`}
+                  value={draft.min_font_scale}
+                  min={0.5}
+                  max={1}
+                  step={0.05}
+                  format={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(min_font_scale) => onChange({ min_font_scale })}
+                />
               )}
             </InspectorSection>
 
@@ -318,7 +328,7 @@ export default function ThemeInspector({ draft, onChange, selected, onSelect, lo
   );
 }
 
-function BackgroundSection({ draft, onChange }: { draft: PresentationThemeInput; onChange: (patch: Patch) => void }) {
+export function BackgroundSection({ draft, onChange }: { draft: PresentationThemeInput; onChange: (patch: Patch) => void }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

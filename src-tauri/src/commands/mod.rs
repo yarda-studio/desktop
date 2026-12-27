@@ -10,6 +10,8 @@
 //! internal organization, not a change to the command names or wiring.
 
 mod audio;
+#[cfg(test)]
+mod audio_timing_pack;
 mod bible;
 mod bookmarks;
 mod legacy_import;

@@ -6,6 +6,7 @@ import { useCountdown } from "../countdown/countdownStore";
 import { useSlidesLive } from "../slides/liveStore";
 import { pageText } from "../slides/pages";
 import { useSongsLive } from "../songs/liveStore";
+import { stripRichTags } from "../songs/richText";
 import { remoteApi, type RemoteAction } from "./api";
 import { runRemoteCommand } from "./commands";
 import { useRemoteStore } from "./remoteStore";
@@ -78,7 +79,7 @@ export function useRemoteBridge() {
     if (view === "songs") {
       tab = "songs";
       const slide = songLive?.slides[songLive.index];
-      if (songLive && slide) { label = `${songLive.title} — ${slide.label}`; text = slide.text; }
+      if (songLive && slide) { label = `${songLive.title} — ${slide.label}`; text = stripRichTags(slide.text); }
     } else if (view === "slides") {
       tab = "slides";
       if (slideLive) {

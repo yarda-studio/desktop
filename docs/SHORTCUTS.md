@@ -127,10 +127,10 @@ Results show text from the Bible you have open. A result that doesn't exist in t
 | Click a slide in the Preview column | Select that slide (part) of the previewed verse |
 | **Double-click** a slide in the Preview column, or an item in the Schedule | **Send it to the live output** |
 | Click a slide in the Live column, or the arrows under Live Output | Change which part of the live verse is on screen |
-| Arrows under Preview Output | Step through the previewed verse's slides |
+| Arrows under Preview Output | Step through the previewed verse's slides, or the definition's pages while a Strong's lookup is open |
 | Click a part (`p2`, `p3`, …) | Select that part into Preview |
 | **Double-click** a verse or a part | **Send it to the live output** (works on any word in the row too) |
-| **Option/Alt-click** a word (Strong's on) | Open the Strong's concordance for that word, without sending anything live |
+| **Option/Alt-click** a word (Strong's on) | Open the Strong's concordance for that word next to the previewed verses, without sending anything live |
 | Click the small number tag (`H430`) that appears above a word on hover | Open the Strong's lookup for that number |
 | Click another verse | Folds any open split verse |
 | Drag a panel divider | Resize the panel. Sizes are remembered |

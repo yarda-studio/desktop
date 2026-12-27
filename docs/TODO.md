@@ -24,10 +24,10 @@ These are the highest-leverage features left to implement, in priority order:
 
 ### 2. Live speech-to-verse detection (PewBeam parity — top product priority)
 
-**Status:** implemented in codebase (`src/features/liveListen/`, `src-tauri/src/commands/{stt.rs,moonshine.rs,sermon_ml.rs}`, `services/sermon-engine/`, `supabase/functions/sermon-detect|stt-token|engine-session`); remaining: publish initial Sermon AI assets to GitHub Releases (`sermon-ml-latest` + `sermon-ml-v*`), optional cloud fallback secrets (`SERMON_ENGINE_WS_URL`, `SERMON_ENGINE_AUTH_SECRET`, `DEEPGRAM_API_KEY`), and live audio hardware QA.
+**Status:** implemented in codebase (`src/features/liveListen/`, `src-tauri/src/commands/{stt.rs,moonshine.rs,sermon_ml.rs}`, `services/sermon-engine/`, `supabase/functions/sermon-detect|stt-token|engine-session`); Sermon AI assets were published on 2026-12-20 (`sermon-ml-v2026.12.20`); remaining: optional hosted engine secrets (`SERMON_ENGINE_WS_URL`, `SERMON_ENGINE_AUTH_SECRET`) and live audio hardware QA.
 
 - **Built:** Audio input device + `Mix / Left / Right` soundboard capture, Smart Listen 10-second sleep buffer & **10s Audio Search**, **Native Rust Moonshine (`libmoonshine` + ONNX Runtime wheel auto-installer, live streaming + batch)**, **Native Rust Sermon AI (Parts B & C: TF-IDF Intent Gate + BM25/Soundex + `biencoder.onnx` via `ort` + per-file SHA-256 incremental OTA updater)**, **Hosted Engine (`services/sermon-engine` + Claude Sonnet + KJV verification)**, **Cloud Deepgram Nova-3**, **Offline Whisper (`whisper-cli` + `tiny/base/small.en-q5_1`) fallback**, **Local Engine Sidecar (`ws://127.0.0.1`) fallback**, deterministic spoken reference/self-correction/Strong's parser, follow-along matcher, Preview-first gating, and guarded Auto-Live with Undo.
-- **Remaining QA / Ops:** Run `npm run sermon-ml:publish` (see [RELEASING.md](RELEASING.md#updating-sermon-ml-artifacts)) to publish `sermon-ml-v*` + `sermon-ml-latest` to GitHub Releases, optionally deploy Supabase + Modal/VPS hosted endpoints, and test with live sanctuary mic / soundboard hardware on macOS & Windows.
+- **Remaining QA / Ops:** Optionally deploy Supabase + Modal/VPS hosted endpoints, and test with live sanctuary mic / soundboard hardware on macOS & Windows.
 
 ### 3. Modern licensed Bible translations (e-Sword one-time purchase model)
 
@@ -80,7 +80,7 @@ These are the highest-leverage features left to implement, in priority order:
 
 ### 9. Pricing & packaging decisions (Pro / Team plans finalized in codebase)
 
-**Status:** implemented in codebase (`src/features/entitlements/pricing.ts`, `PlanComparisonSection.tsx`, `OrgSettingsPanel.tsx`, `supabase/migrations/20261205000000_monthly_quotas_and_pricing.sql`, interval bundle support in `products.ts` & `billing-checkout/handler.ts`); remaining ops: create matching USD/NGN product IDs in Polar Dashboard and set `POLAR_PRODUCT_PRO_MONTHLY/YEARLY`, `POLAR_PRODUCT_TEAM_5_MONTHLY/YEARLY`, and `POLAR_PRODUCT_TEAM_10_MONTHLY/YEARLY` secrets in Supabase.
+**Status:** implemented in codebase (`src/features/entitlements/pricing.ts`, `PlanComparisonSection.tsx`, `OrgSettingsPanel.tsx`, `supabase/migrations/20261205000000_monthly_quotas_and_pricing.sql`, interval bundle support in `products.ts` & `billing-checkout/handler.ts`); remaining ops: create matching USD/NGN product IDs in Polar Dashboard and set `POLAR_PRODUCT_PRO_MONTHLY/YEARLY`, `POLAR_PRODUCT_TEAM_5_MONTHLY/YEARLY`, and `POLAR_PRODUCT_TEAM_10_MONTHLY/YEARLY` secrets in Supabase, along with `POLAR_ACCESS_TOKEN` and `POLAR_WEBHOOK_SECRET` (no `POLAR_*` secret was set as of 2026-12-26).
 
 - **Free (`$0` / `₦0`):** watermark-free projection, offline Moonshine + Strong's lexicons, BSB/WEB/KJV, **5 AI searches / day**.
 - **Pro (1 seat — `$10/mo · $100/yr` USD | `₦10,000/mo · ₦100,000/yr` NGN):** **500 AI searches / month**, 500 MB Cloud Sync & backups.
@@ -104,15 +104,9 @@ These are the highest-leverage features left to implement, in priority order:
 
 ---
 
-## Dependency advisories (`zip` 4 inside the updater)
+## Dependency notes (`zip`, `quick-xml`)
 
-**Status:** known and ignored in `.cargo/audit.toml` (2026-11-07). The Dependency audit job passes only because of that list; any new advisory still fails it. The `quick-xml` advisories and our own `zip` dependency were fixed on 2026-11-07 (`quick-xml` 0.41, `zip` 9).
-
-| Crate | Advisories | Why it is not fixed yet | Real exposure |
-|---|---|---|---|
-| `zip` 4.6.1 (only via `tauri-plugin-updater` v2.10.1) | RUSTSEC-2026-0367, -0368, -0369, -0429 (up to critical), plus -0548 and -0545 (added 2026-11-22) | `tauri-plugin-updater` `2.10.1` is the latest stable Tauri 2.x release (`3.0.0-alpha.3` targets Tauri 3) and still depends on `zip` 4.x (`zip` 9.4.1 is used for all app code) | None we can see: every advisory sits in `ZipArchive::extract` / `ZipStreamReader::extract` / AES code paths, and the updater verifies packages with Yarda's minisign signature before unpacking |
-
-Re-check on each Dependabot update of `tauri-plugin-updater` (`cargo tree -i zip@4.6.1`); when `zip` 4 is gone, delete the ignored IDs from `.cargo/audit.toml` and this section.
+**Status:** no ignored advisories. `tauri-plugin-updater` 2.14.1 moved to `zip` 9, so the `zip` 4 entries were removed from `.cargo/audit.toml` (2026-12-20). `cargo audit` still prints five allowed warnings from transitive crates (`chrono`, `proc-macro-error`, `glib`, `rustix`, `tokio`); they clear when upstream updates.
 
 ### `zip` 9 migration notes (done)
 - `ZipFile::name()` now returns a `Result` (it fails on a name that is not valid text). The backup restore skips such an entry, the EasyWorship reader treats it as not `main.db`, and the module installer logs the raw name.

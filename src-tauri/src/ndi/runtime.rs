@@ -2,7 +2,9 @@
 //! computer. Nothing about NDI is built into the app: if the runtime is not
 //! there, `runtime()` says so and everything else carries on as before.
 
-use super::ffi::{Instance, SendCreate, VideoFrameV2};
+use super::ffi::{
+    AudioFrameV2, FindCreate, Instance, RecvCreateV3, SendCreate, Source, VideoFrameV2,
+};
 use crate::types::{AppError, Result};
 use libloading::Library;
 use std::os::raw::c_int;
@@ -14,6 +16,15 @@ pub(super) type SendCreateFn = unsafe extern "C" fn(*const SendCreate) -> Instan
 pub(super) type SendDestroyFn = unsafe extern "C" fn(Instance);
 pub(super) type SendVideoFn = unsafe extern "C" fn(Instance, *const VideoFrameV2);
 pub(super) type SendConnectionsFn = unsafe extern "C" fn(Instance, u32) -> c_int;
+pub(super) type FindCreateFn = unsafe extern "C" fn(*const FindCreate) -> Instance;
+pub(super) type FindDestroyFn = unsafe extern "C" fn(Instance);
+pub(super) type FindWaitFn = unsafe extern "C" fn(Instance, u32) -> bool;
+pub(super) type FindSourcesFn = unsafe extern "C" fn(Instance, *mut u32) -> *const Source;
+pub(super) type RecvCreateFn = unsafe extern "C" fn(*const RecvCreateV3) -> Instance;
+pub(super) type RecvDestroyFn = unsafe extern "C" fn(Instance);
+pub(super) type RecvCaptureFn =
+    unsafe extern "C" fn(Instance, *mut VideoFrameV2, *mut AudioFrameV2, *mut u8, u32) -> c_int;
+pub(super) type RecvFreeAudioFn = unsafe extern "C" fn(Instance, *const AudioFrameV2);
 
 /// The loaded NDI library and the functions of it we call.
 pub struct Runtime {
@@ -24,6 +35,14 @@ pub struct Runtime {
     pub(super) send_destroy: SendDestroyFn,
     pub(super) send_video: SendVideoFn,
     pub(super) send_connections: SendConnectionsFn,
+    pub(super) find_create: FindCreateFn,
+    pub(super) find_destroy: FindDestroyFn,
+    pub(super) find_wait: FindWaitFn,
+    pub(super) find_sources: FindSourcesFn,
+    pub(super) recv_create: RecvCreateFn,
+    pub(super) recv_destroy: RecvDestroyFn,
+    pub(super) recv_capture: RecvCaptureFn,
+    pub(super) recv_free_audio: RecvFreeAudioFn,
 }
 
 /// The runtime's file name on this operating system.
@@ -108,6 +127,14 @@ impl Runtime {
                 send_destroy: Self::find(&lib, b"NDIlib_send_destroy\0")?,
                 send_video: Self::find(&lib, b"NDIlib_send_send_video_v2\0")?,
                 send_connections: Self::find(&lib, b"NDIlib_send_get_no_connections\0")?,
+                find_create: Self::find(&lib, b"NDIlib_find_create_v2\0")?,
+                find_destroy: Self::find(&lib, b"NDIlib_find_destroy\0")?,
+                find_wait: Self::find(&lib, b"NDIlib_find_wait_for_sources\0")?,
+                find_sources: Self::find(&lib, b"NDIlib_find_get_current_sources\0")?,
+                recv_create: Self::find(&lib, b"NDIlib_recv_create_v3\0")?,
+                recv_destroy: Self::find(&lib, b"NDIlib_recv_destroy\0")?,
+                recv_capture: Self::find(&lib, b"NDIlib_recv_capture_v2\0")?,
+                recv_free_audio: Self::find(&lib, b"NDIlib_recv_free_audio_v2\0")?,
                 lib,
             };
             if !initialize() {

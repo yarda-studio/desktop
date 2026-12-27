@@ -563,6 +563,23 @@ button:not(:disabled):not([role="tab"]):active, [role="button"]:not([aria-disabl
 .strongs-word:hover .strongs-tag,
 .strongs-word:focus-visible .strongs-tag { opacity: 1; }
 
+/* ── Live Show Preview: verses + Strong's lookup ────────────────────────── */
+/* Stacked by default; side by side when the column is too short to hold both. */
+.preview-split { container-type: size; }
+.preview-split-inner { display: flex; flex-direction: column; }
+.preview-split-verses { flex-shrink: 0; max-height: min(42%, calc(100% - 122px)); }
+.preview-split-lookup { border-top-width: 2px; }
+@container (max-height: 300px) and (min-width: 440px) {
+  .preview-split-inner { flex-direction: row; }
+  .preview-split-verses { width: 42%; max-height: none; }
+  .preview-split-lookup { border-top-width: 0; border-left-width: 2px; }
+}
+
+/* Button words that only fit in a wide output strip. */
+.output-strip { container-type: inline-size; }
+.strip-wide { display: none; }
+@container (min-width: 400px) { .strip-wide { display: inline; } }
+
 /* ── Text selection ─────────────────────────────────────────────────────── */
 ::selection {
   background: rgb(var(--col-secondary-container));
@@ -590,6 +607,16 @@ input[type="range"].range::-moz-range-track { height: 4px; border-radius: 9999px
 input[type="range"].range::-moz-range-thumb {
   width: 12px; height: 12px; border-radius: 9999px;
   background: rgb(var(--col-primary)); border: 3px solid rgb(var(--col-surface)); outline: 1px solid rgb(var(--col-outline));
+}
+
+/* ── Drag-to-schedule / plan drop target ────────────────────────────────── */
+[data-drop-zone] {
+  border-radius: inherit;
+}
+[data-drop-zone][data-drop-active="true"] {
+  box-shadow: inset 0 0 0 2px rgb(var(--col-primary) / 0.7);
+  background: rgb(var(--col-primary) / 0.06);
+  transition: box-shadow 140ms ease, background-color 140ms ease;
 }
 
 /* A browser output opened with ?alpha=1 is keyed over video (OBS, vMix): no backdrop, just the text. */

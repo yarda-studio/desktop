@@ -6,7 +6,7 @@
 //! native-rate float32 PCM (for low-latency Web Audio monitoring).
 
 use super::audio::{
-    compute_rms, downsample_to_16k_i16, extract_channel_fpa1, remove_dc_offset, ChannelMode,
+    compute_rms, downsample_to_16k_i16, extract_channel_fpa1, ChannelMode, DcBlocker,
 };
 use super::ffi::{
     OmtReceive, OMT_CODEC_FPA1, OMT_FRAME_TYPE_AUDIO, OMT_PREFERRED_VIDEO_FORMAT_UYVY,
@@ -29,7 +29,9 @@ use tauri::{AppHandle, Emitter};
 static DISCOVERY_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
 const RECEIVE_TIMEOUT_MS: c_int = 50;
-const BATCH_TARGET_MS: u32 = 40;
+// Flush ~20 ms batches so 960-sample (vMix) and 1024-sample (OBS) 48 kHz frames
+// go straight to the jitter buffer without holding an extra frame of latency.
+const BATCH_TARGET_MS: u32 = 20;
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ReceiverStatus {
@@ -157,46 +159,48 @@ impl OmtAudioReceiver {
                     let mut batch_rate: u32 = 0;
                     let mut batch_channels: u32 = 0;
                     let mut frames_count: u64 = 0;
+                    let mut dc_blocker = DcBlocker::default();
 
-                    let flush_batch = |batch: &mut Vec<f32>, sample_rate: u32, channels: u32| {
-                        if batch.is_empty() || sample_rate == 0 {
-                            batch.clear();
-                            return;
-                        }
-                        remove_dc_offset(batch);
-                        let rms = compute_rms(batch);
-                        let pcm16 = downsample_to_16k_i16(batch, sample_rate);
-
-                        let mut pcm_bytes = Vec::with_capacity(pcm16.len() * 2);
-                        for s in &pcm16 {
-                            pcm_bytes.extend_from_slice(&s.to_le_bytes());
-                        }
-                        let pcm16_b64 =
-                            base64::engine::general_purpose::STANDARD.encode(&pcm_bytes);
-
-                        let monitor_f32_b64 = if monitor_enabled.load(Ordering::Relaxed) {
-                            let mut f32_bytes = Vec::with_capacity(batch.len() * 4);
-                            for &s in batch.iter() {
-                                f32_bytes.extend_from_slice(&s.to_le_bytes());
+                    let mut flush_batch =
+                        |batch: &mut Vec<f32>, sample_rate: u32, channels: u32| {
+                            if batch.is_empty() || sample_rate == 0 {
+                                batch.clear();
+                                return;
                             }
-                            Some(base64::engine::general_purpose::STANDARD.encode(&f32_bytes))
-                        } else {
-                            None
-                        };
+                            dc_blocker.process(batch, sample_rate);
+                            let rms = compute_rms(batch);
+                            let pcm16 = downsample_to_16k_i16(batch, sample_rate);
 
-                        let _ = app.emit(
-                            "omt-audio-frame",
-                            OmtAudioFramePayload {
-                                source: source_name.clone(),
-                                sample_rate,
-                                channels,
-                                rms,
-                                pcm16_b64,
-                                monitor_f32_b64,
-                            },
-                        );
-                        batch.clear();
-                    };
+                            let mut pcm_bytes = Vec::with_capacity(pcm16.len() * 2);
+                            for s in &pcm16 {
+                                pcm_bytes.extend_from_slice(&s.to_le_bytes());
+                            }
+                            let pcm16_b64 =
+                                base64::engine::general_purpose::STANDARD.encode(&pcm_bytes);
+
+                            let monitor_f32_b64 = if monitor_enabled.load(Ordering::Relaxed) {
+                                let mut f32_bytes = Vec::with_capacity(batch.len() * 4);
+                                for &s in batch.iter() {
+                                    f32_bytes.extend_from_slice(&s.to_le_bytes());
+                                }
+                                Some(base64::engine::general_purpose::STANDARD.encode(&f32_bytes))
+                            } else {
+                                None
+                            };
+
+                            let _ = app.emit(
+                                "omt-audio-frame",
+                                OmtAudioFramePayload {
+                                    source: source_name.clone(),
+                                    sample_rate,
+                                    channels,
+                                    rms,
+                                    pcm16_b64,
+                                    monitor_f32_b64,
+                                },
+                            );
+                            batch.clear();
+                        };
 
                     while !stop.load(Ordering::Relaxed) {
                         // SAFETY: `wrapped.0` is exclusively owned by this thread until drop.

@@ -37,7 +37,7 @@ export default function SchedulePanel({ width, className = "flex" }: { width: nu
       <div className="flex-1 min-h-0 overflow-y-auto px-[var(--c-sched-list-px,12px)] py-[var(--c-sched-list-py,8px)]">
         {schedule.length === 0 ? (
           <p className="p-3 text-center font-body-ui text-[12px] text-on-surface-variant leading-relaxed">
-            Nothing scheduled yet. Double-click a slide in the library below to add it.
+            Nothing scheduled yet. Drag a slide from the library below to add it.
           </p>
         ) : (
           <ul className="space-y-1">

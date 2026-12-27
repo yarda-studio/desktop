@@ -1343,6 +1343,38 @@ unsafe fn extract_stream_chunks(
     out
 }
 
+/// Transcribes recordings outside the app, for the timing pack builder.
+#[cfg(test)]
+pub(super) struct BatchTranscriber {
+    api: MoonshineApi,
+    handle: i32,
+}
+
+#[cfg(test)]
+impl BatchTranscriber {
+    pub(super) fn open(stt_dir: &Path) -> Self {
+        let spec = &MOONSHINE_MODELS[0];
+        let lib_dir = stt_dir.join("moonshine");
+        let ort = std::fs::read_dir(&lib_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().contains("onnxruntime"));
+        let api = MoonshineApi::load(&lib_dir.join("libmoonshine.dylib"), ort.as_deref()).unwrap();
+        let handle = api
+            .load_transcriber(&stt_dir.join("models").join(spec.dir_name), spec.arch)
+            .unwrap();
+        Self { api, handle }
+    }
+
+    pub(super) fn lines(
+        &self,
+        pcm_16k: &[f32],
+    ) -> std::result::Result<Vec<MoonshineTimedLine>, AppError> {
+        self.api
+            .transcribe_batch_lines(self.handle, pcm_16k, 16_000)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

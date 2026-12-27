@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef } from "react";
-import type { ChapterText, TextSpan, PresentationTheme } from "../lib/tauri";
+import type { VerseText, ChapterText, TextSpan, PresentationTheme } from "../lib/tauri";
 import { useAppStore, type DisplayPrefs } from "../store/app";
 import { PART_LABELS, type ThemeForSplit } from "../lib/verseSplit";
 import { contentStrongs } from "../lib/strongsMarkers";
@@ -22,7 +22,7 @@ export function PrimaryPane({
   loading: boolean;
   error: string | null;
   currentVerse: number;
-  onStrongsClick: (numbers: string[]) => void;
+  onStrongsClick: (numbers: string[], verse: VerseText) => void;
   onVerseClick: (verse: number) => void;
   onPlayAudioClick?: (verse: number) => void;
   audioPlayingVerse?: number | null;
@@ -113,7 +113,7 @@ export function PrimaryPane({
             spans={v.spans}
             active={v.verse === currentVerse}
             audioPlaying={audioPlayingVerse === v.verse}
-            onStrongsClick={onStrongsClick}
+            onStrongsClick={(numbers) => onStrongsClick(numbers, v)}
             onVerseClick={() => onVerseClick(v.verse)}
             onPlayAudioClick={onPlayAudioClick && (() => onPlayAudioClick(v.verse))}
             onCrossRefClick={() => onCrossRefClick(v.verse)}
@@ -143,7 +143,7 @@ export function PrimaryPane({
   );
 }
 
-export function ParallelPane({ chapter, onStrongsClick, showStrongs, readingFontSize, displayPrefs, scrollContainerRef }: { chapter: ChapterText; onStrongsClick: (numbers: string[]) => void; showStrongs: boolean; readingFontSize: number; displayPrefs: DisplayPrefs; scrollContainerRef?: React.RefObject<HTMLDivElement | null> }) {
+export function ParallelPane({ chapter, onStrongsClick, showStrongs, readingFontSize, displayPrefs, scrollContainerRef }: { chapter: ChapterText; onStrongsClick: (numbers: string[], verse: VerseText) => void; showStrongs: boolean; readingFontSize: number; displayPrefs: DisplayPrefs; scrollContainerRef?: React.RefObject<HTMLDivElement | null> }) {
   const horizPadding = `max(16px, ${displayPrefs.margins / 2}%)`;
   const textStyle: React.CSSProperties = {
     fontSize: `${readingFontSize}px`,
@@ -164,7 +164,7 @@ export function ParallelPane({ chapter, onStrongsClick, showStrongs, readingFont
             verse={v.verse}
             spans={v.spans}
             active={false}
-            onStrongsClick={onStrongsClick}
+            onStrongsClick={(numbers) => onStrongsClick(numbers, v)}
             onVerseClick={() => {}}
             onCrossRefClick={() => {}}
             onCompareClick={() => {}}

@@ -140,4 +140,49 @@ describe("globalHymns", () => {
     assert.equal(graceHits.length, 2);
     assert.equal(graceHits[0].id, "amazing-grace");
   });
+
+  test("searchGlobalHymns narrows long lyric queries to exact/ordered phrases instead of scattered words", () => {
+    const hymns = [
+      sampleHymn(),
+      sampleHymn({
+        id: "scattered-common-words",
+        title: "Random Hymn",
+        first_line: "Like a river that flows",
+        authors: [],
+        sections: [
+          {
+            key: "v1",
+            label: "Verse 1",
+            lines: [
+              "That morning we sang a glad song",
+              "He saved us and lifted me up",
+              "Like sunlight that shines over all",
+              "A wretched old world fades away",
+            ],
+          },
+        ],
+      }),
+      sampleHymn({
+        id: "unrelated-short-word",
+        title: "His Peace",
+        first_line: "This whisper fills the father heart",
+        authors: [],
+        sections: [
+          { key: "v1", label: "Verse 1", lines: ["This whisper fills the father heart"] },
+        ],
+      }),
+    ];
+
+    // Exact multi-word lyric phrase must return only Amazing Grace, not the hymn
+    // with the same words scattered across unrelated lines.
+    const phraseHits = searchGlobalHymns(hymns, "that saved a wretch like me");
+    assert.deepEqual(phraseHits.map((h) => h.id), ["amazing-grace"]);
+
+    // Ordered near-phrase with a typo still matches Amazing Grace without drowning it.
+    const typoPhraseHits = searchGlobalHymns(hymns, "that saved a wrech like me");
+    assert.deepEqual(typoPhraseHits.map((h) => h.id), ["amazing-grace"]);
+
+    // Short 3-letter words shouldn't match via inner substring ("his" != "this", "his" != "whisper").
+    assert.deepEqual(searchGlobalHymns(hymns, "his").map((h) => h.id), ["unrelated-short-word"]);
+  });
 });

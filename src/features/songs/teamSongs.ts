@@ -132,6 +132,15 @@ export async function deleteSongFromTeam(orgId: string, remoteId: string): Promi
   await syncOrgSongsToLocalCache(orgId, useSharedLibraryStore.getState().resources);
 }
 
+/** Delete multiple songs from the org's `org_resources` table and refresh local cache once. */
+export async function deleteSongsFromTeam(orgId: string, remoteIds: string[]): Promise<void> {
+  const store = useSharedLibraryStore.getState();
+  for (const remoteId of remoteIds) {
+    await store.deleteResource(orgId, remoteId);
+  }
+  await syncOrgSongsToLocalCache(orgId, useSharedLibraryStore.getState().resources);
+}
+
 /**
  * Keep the active organization's shared songs mirrored into local `songs.db`
  * in real time so teammates see new/edited songs immediately.

@@ -62,10 +62,33 @@ Offline Sermon AI (`src-tauri/src/commands/sermon_ml.rs`) downloads its model fi
 
 **Notes for future updates:**
 - **`--min-app`:** Defaults to `package.json`'s `version`. If the new ML pack still works with older app versions (no schema/model-format change in `sermon_ml.rs`), pass `--min-app <older-version>` so existing installs can still download it without updating the app first.
-- **Reranker:** `scripts/package-sermon-ml.mjs` currently packages `intent_gate.json`, `biencoder.onnx`, `verse_embeddings.npz`, `verse_meta.json`, `calibration.json`, and `bi_tokenizer/*`. If `calibration.json` ever enables `"use_reranker": true`, update `package-sermon-ml.mjs` to include `reranker.onnx` and `rr_tokenizer/` too.
+- **Reranker:** `scripts/package-sermon-ml.mjs` currently packages `intent_gate.json`, `biencoder.onnx`, `verse_embeddings.npz`, `verse_meta.json`, `calibration.json`, and `bi_tokenizer/*`. When `calibration.json` has `"use_reranker": true` it adds `reranker.onnx` and `rr_tokenizer/*`, and the app runs the reranker only with that setting on. App versions up to 0.8.1 reject a pack containing it, so such a pack needs `--min-app 0.8.2` or later (the script enforces this).
 - **Rollback:** Because each version's `.gz` files live under its own `sermon-ml-v*` tag, you can roll back by downloading that tag's `sermon-ml-manifest.json` (or re-running `package-sermon-ml.mjs` with `--tag sermon-ml-v<old>`) and uploading it to `sermon-ml-latest` with `gh release upload sermon-ml-latest dist-ml/sermon-ml-manifest.json --repo yarda-studio/desktop --clobber`.
 
 ## Not done yet
 
 - Windows code signing (needs a certificate or a cloud signing service).
-- Hardened runtime is on, with no entitlements. If the signed app misbehaves in a way the unsigned one did not (a blocked microphone, a blocked helper), an entitlements file is the first thing to look at.
+- Hardened runtime is on, with two entitlements in `src-tauri/Entitlements.plist`: microphone access (`audio-input`) and loading the downloaded NDI, OMT and speech libraries (`disable-library-validation`). If the signed app misbehaves in a way the unsigned one did not, look there first.
+
+## KJV audio timings
+
+`src-tauri/src/commands/kjv_verse_timings.json.gz` holds when each verse starts in
+every archive.org KJV recording, Normal and Theatrical. The app uses it first and
+only works timings out itself when a recording is missing from it or its size differs.
+
+Rebuild it only if the recordings or the aligner change. It needs a Mac with the KJV
+module and the Moonshine small streaming model installed through the app. From `src-tauri`:
+
+```bash
+cargo test --lib transcribe_recordings -- --ignored --nocapture
+```
+
+This downloads about 5 GB (kept in memory only) and takes many hours. Stop and rerun it
+freely: finished recordings are saved in `target/audio-timings`, which `cargo clean` deletes.
+
+```bash
+cargo test --lib write_timing_pack -- --ignored --nocapture
+```
+
+This takes seconds and can be rerun alone after changing the aligner. Add
+`TIMINGS_ONLY="John 3,Psalms 23"` before either command to limit it to some chapters.

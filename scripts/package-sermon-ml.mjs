@@ -43,6 +43,20 @@ const RUNTIME_FILES = [
   "verse_meta.json",
   "calibration.json",
 ];
+const TOKENIZER_DIRS = ["bi_tokenizer"];
+
+// The app runs the reranker only when calibration.json turns it on, so only then is it
+// worth the extra download. App versions up to 0.8.1 refuse a manifest that lists it:
+// publish such a pack with a later --min-app.
+const calibration = JSON.parse(fs.readFileSync(path.join(srcDir, "calibration.json"), "utf8"));
+if (calibration.use_reranker === true) {
+  RUNTIME_FILES.push("reranker.onnx");
+  TOKENIZER_DIRS.push("rr_tokenizer");
+  if (/^0\.([0-7]\.|8\.[01]$)/.test(minAppVersion)) {
+    console.error("A pack with the reranker needs --min-app 0.8.2 or later.");
+    process.exit(1);
+  }
+}
 
 function sha256Hex(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
@@ -58,19 +72,21 @@ for (const f of RUNTIME_FILES) {
   entries.push({ relKey: f, assetName: `${f}.gz`, srcPath: full });
 }
 
-const tokDir = path.join(srcDir, "bi_tokenizer");
-if (!fs.existsSync(path.join(tokDir, "tokenizer.json"))) {
-  console.error(`Missing bi_tokenizer/tokenizer.json in ${srcDir}`);
-  process.exit(1);
-}
-for (const entry of fs.readdirSync(tokDir)) {
-  const full = path.join(tokDir, entry);
-  if (fs.statSync(full).isFile()) {
-    entries.push({
-      relKey: `bi_tokenizer/${entry}`,
-      assetName: `bi_tokenizer__${entry}.gz`,
-      srcPath: full,
-    });
+for (const dirName of TOKENIZER_DIRS) {
+  const tokDir = path.join(srcDir, dirName);
+  if (!fs.existsSync(path.join(tokDir, "tokenizer.json"))) {
+    console.error(`Missing ${dirName}/tokenizer.json in ${srcDir}`);
+    process.exit(1);
+  }
+  for (const entry of fs.readdirSync(tokDir)) {
+    const full = path.join(tokDir, entry);
+    if (fs.statSync(full).isFile()) {
+      entries.push({
+        relKey: `${dirName}/${entry}`,
+        assetName: `${dirName}__${entry}.gz`,
+        srcPath: full,
+      });
+    }
   }
 }
 

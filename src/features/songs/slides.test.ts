@@ -59,4 +59,22 @@ describe("song slides grouping and block mapping", () => {
       },
     );
   });
+
+  it("keeps inline italic and underline balanced across split slides and sections", () => {
+    const formattedSong = {
+      sections: [
+        { key: "v1", label: "Verse 1", lyrics: "<i>Line 1\nLine 2\nLine 3</i>" },
+      ],
+      arrangement: [],
+    };
+    const slides = buildSlides(formattedSong, 2);
+    assert.equal(slides.length, 2);
+    assert.equal(slides[0].text, "<i>Line 1</i>\n<i>Line 2</i>");
+    assert.equal(slides[1].text, "<i>Line 3</i>");
+
+    assert.equal(
+      splitSlideInSection("<i><u>First line</u> second line</i>", 0, 10, 11),
+      "<i><u>First line</u></i>\n\n<i>second line</i>",
+    );
+  });
 });

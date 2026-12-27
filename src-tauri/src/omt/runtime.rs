@@ -25,7 +25,7 @@ type SendConnectionsFn = unsafe extern "C" fn(OmtSend) -> c_int;
 type SendGetAddressFn = unsafe extern "C" fn(OmtSend, *mut c_char, c_int) -> c_int;
 type SetLoggingFilenameFn = unsafe extern "C" fn(*const c_char);
 
-#[allow(dead_code)] // send_* symbols are loaded for a future sender; receive-only today.
+/// `libomt`'s functions: `receive_*` for audio input, `send_*` for the live video output.
 pub struct Runtime {
     /// Kept loaded after `libomt` is unloaded on exit; `libvmx` is pre-loaded on
     /// Windows/macOS when sitting beside `libomt` in the app-data runtime folder.

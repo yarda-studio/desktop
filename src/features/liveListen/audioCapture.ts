@@ -13,6 +13,7 @@ import { api, type OmtAudioFramePayload } from "../../lib/tauri.ts";
 export type ChannelMode = "mix" | "left" | "right";
 
 export const OMT_DEVICE_PREFIX = "omt:";
+export const NDI_DEVICE_PREFIX = "ndi:";
 
 export function isOmtDeviceId(deviceId?: string | null): boolean {
   return Boolean(deviceId && deviceId.startsWith(OMT_DEVICE_PREFIX));
@@ -25,6 +26,20 @@ export function formatOmtDeviceId(address: string): string {
 export function parseOmtDeviceAddress(deviceId?: string | null): string | null {
   if (!deviceId || !deviceId.startsWith(OMT_DEVICE_PREFIX)) return null;
   const addr = deviceId.slice(OMT_DEVICE_PREFIX.length).trim();
+  return addr || null;
+}
+
+export function isNdiDeviceId(deviceId?: string | null): boolean {
+  return Boolean(deviceId && deviceId.startsWith(NDI_DEVICE_PREFIX));
+}
+
+export function formatNdiDeviceId(address: string): string {
+  return `${NDI_DEVICE_PREFIX}${address.trim()}`;
+}
+
+export function parseNdiDeviceAddress(deviceId?: string | null): string | null {
+  if (!deviceId || !deviceId.startsWith(NDI_DEVICE_PREFIX)) return null;
+  const addr = deviceId.slice(NDI_DEVICE_PREFIX.length).trim();
   return addr || null;
 }
 
@@ -397,10 +412,21 @@ export interface AudioCaptureSession {
   stop(): Promise<void>;
 }
 
-async function startOmtAudioCapture(
+async function startNetworkAudioCapture(
+  protocol: "omt" | "ndi",
   address: string,
   opts: StartAudioCaptureOptions,
 ): Promise<AudioCaptureSession> {
+  const eventName = protocol === "ndi" ? "ndi-audio-frame" : "omt-audio-frame";
+  const startReceive =
+    protocol === "ndi" ? api.ndiStartReceive : api.omtStartReceive;
+  const stopReceive =
+    protocol === "ndi" ? api.ndiStopReceive : api.omtStopReceive;
+  const setBackendChannelMode =
+    protocol === "ndi" ? api.ndiSetChannelMode : api.omtSetChannelMode;
+  const setBackendMonitorEnabled =
+    protocol === "ndi" ? api.ndiSetMonitorEnabled : api.omtSetMonitorEnabled;
+
   let channelMode: ChannelMode = opts.channelMode ?? "mix";
   let paused = Boolean(opts.paused);
   let standby = Boolean(opts.standby);
@@ -412,7 +438,7 @@ async function startOmtAudioCapture(
   const rolling = createRollingAudioBuffer(DEFAULT_MAX_RECORDING_MS);
 
   let stopped = false;
-  const unlisten = await listen<OmtAudioFramePayload>("omt-audio-frame", (event) => {
+  const unlisten = await listen<OmtAudioFramePayload>(eventName, (event) => {
     if (stopped) return;
     const payload = event.payload;
     if (!payload) return;
@@ -441,7 +467,7 @@ async function startOmtAudioCapture(
   });
 
   try {
-    await api.omtStartReceive(address, channelMode, monitorEnabled);
+    await startReceive(address, channelMode, monitorEnabled);
   } catch (err) {
     unlisten();
     throw err;
@@ -450,7 +476,7 @@ async function startOmtAudioCapture(
   return {
     setChannelMode(mode) {
       channelMode = mode;
-      void api.omtSetChannelMode(mode).catch(() => {});
+      void setBackendChannelMode(mode).catch(() => {});
     },
     setPaused(nextPaused) {
       if (nextPaused && !paused) {
@@ -468,7 +494,7 @@ async function startOmtAudioCapture(
     },
     setMonitorEnabled(enabled) {
       monitorEnabled = enabled;
-      void api.omtSetMonitorEnabled(enabled).catch(() => {});
+      void setBackendMonitorEnabled(enabled).catch(() => {});
     },
     clearRollingBuffer() {
       rolling.clear();
@@ -486,7 +512,7 @@ async function startOmtAudioCapture(
         vad?.flush();
       }
       unlisten();
-      await api.omtStopReceive().catch(() => {});
+      await stopReceive().catch(() => {});
     },
   };
 }
@@ -496,7 +522,11 @@ export async function startAudioCapture(
 ): Promise<AudioCaptureSession> {
   const omtAddress = parseOmtDeviceAddress(opts.deviceId);
   if (omtAddress) {
-    return startOmtAudioCapture(omtAddress, opts);
+    return startNetworkAudioCapture("omt", omtAddress, opts);
+  }
+  const ndiAddress = parseNdiDeviceAddress(opts.deviceId);
+  if (ndiAddress) {
+    return startNetworkAudioCapture("ndi", ndiAddress, opts);
   }
 
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {

@@ -1,6 +1,7 @@
 mod backup_extras;
 mod commands;
 mod db;
+mod error_reports;
 mod markup;
 mod modules;
 mod ndi;
@@ -25,6 +26,7 @@ pub(crate) fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    error_reports::install_logger();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -68,8 +70,9 @@ pub fn run() {
             // And for the service plan, which only refers to songs and slides by id.
             app.manage(plan::PlanStore::open(&data_dir.join("plan.db")));
 
-            // NDI output is off until the operator switches it on.
+            // NDI output & audio receiver: off until the operator switches them on.
             app.manage(commands::NdiState::default());
+            app.manage(commands::NdiAudioState::default());
 
             // OMT audio receiver & video sender: optional LAN/Wi-Fi sound input and live presentation output.
             omt::set_runtime_dir(data_dir.join("omt"));
@@ -183,6 +186,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            error_reports::record_client_error,
+            error_reports::take_error_reports,
             commands::get_chapter,
             commands::get_verse,
             commands::get_kjv_audio_chapter,
@@ -272,6 +277,12 @@ pub fn run() {
             commands::ndi_status,
             commands::ndi_start,
             commands::ndi_stop,
+            commands::ndi_audio_status,
+            commands::ndi_discover_sources,
+            commands::ndi_start_receive,
+            commands::ndi_stop_receive,
+            commands::ndi_set_channel_mode,
+            commands::ndi_set_monitor_enabled,
             commands::omt_status,
             commands::omt_discover_sources,
             commands::omt_install_runtime,
@@ -332,6 +343,7 @@ pub fn run() {
         ) {
             commands::stop_local_engine_sidecar();
             let _ = commands::stop_moonshine_stream_inner(app_handle);
+            app_handle.state::<commands::NdiAudioState>().stop();
             app_handle.state::<commands::OmtState>().stop();
             app_handle.state::<commands::OmtVideoState>().stop();
             window_state::persist_on_exit(app_handle);
