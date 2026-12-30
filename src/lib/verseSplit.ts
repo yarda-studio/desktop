@@ -61,9 +61,9 @@ const ACTIVE_ROW_HEIGHT_VH: Record<2 | 3, number> = { 2: 60, 3: 50 };
 const SCROLL_ACTIVE_MAX_HEIGHT_VH = 75;
 
 /**
- * The smallest font a verse will ever be shrunk to before splitting should
- * be considered: the theme's "Smallest auto-fit size". See verseFit.ts, which
- * applies it to the output and to the split decision.
+ * The smallest font the output shrinks a verse to while auto-split is on: the
+ * theme's "Smallest auto-fit size". Whether to split is decided at the full size
+ * (see `splitLiveVerse` in verseFit.ts).
  */
 export function minFontFor(theme: ThemeForSplit | null | undefined, maxFontSize: number): number {
   if (!theme) return 24;

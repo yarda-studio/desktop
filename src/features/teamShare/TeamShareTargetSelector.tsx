@@ -44,7 +44,7 @@ export default function TeamShareTargetSelector({ compact = false }: { compact?:
         <span className="material-symbols-outlined !text-[15px] text-primary/80">
           {isAll ? "groups" : "person"}
         </span>
-        <span className={`hidden min-[960px]:inline truncate ${compact ? "max-w-[70px]" : "max-w-[110px]"}`}>
+        <span className={`hidden min-[1100px]:inline truncate ${compact ? "max-w-[70px]" : "max-w-[110px]"}`}>
           {targetLabel}
         </span>
         <span className="material-symbols-outlined !text-[14px] text-on-surface-variant/70">

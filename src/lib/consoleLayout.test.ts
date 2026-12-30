@@ -188,8 +188,8 @@ describe("consoleLayout", () => {
   });
 
   it("shares one tabbed panel between Ask and Listen only in narrow windows, when both sit in one row", () => {
-    assert.equal(shouldTabAskListen(DEFAULT_CONSOLE_SLOTS, 768), true);
-    assert.equal(shouldTabAskListen(DEFAULT_CONSOLE_SLOTS, 1024), false);
+    assert.equal(shouldTabAskListen(DEFAULT_CONSOLE_SLOTS, 960), true);
+    assert.equal(shouldTabAskListen(DEFAULT_CONSOLE_SLOTS, 1200), false);
     assert.equal(shouldTabAskListen(["ask", "preview", "live", "library", "schedule", "listen"], 768), false);
     assert.equal(shouldTabAskListen(removeModuleFromSlots(DEFAULT_CONSOLE_SLOTS, "listen"), 768), false);
   });

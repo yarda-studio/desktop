@@ -276,8 +276,11 @@ export function mergeSlotsAskListen(slots: readonly ConsoleSlotValue[], merge: b
   return next;
 }
 
-/** Below this window width, Ask Scripture and Live Listen are too narrow side by side. */
-export const TAB_ASK_LISTEN_BELOW = 1024;
+/**
+ * Below this width, Ask Scripture and Live Listen are too narrow side by side. In CSS px, so it is
+ * above what half a 1920-wide screen comes to once the console has been scaled down (displayScale.ts).
+ */
+export const TAB_ASK_LISTEN_BELOW = 1200;
 
 /**
  * Whether Ask Scripture and Live Listen should share one tabbed panel because the window is narrow.

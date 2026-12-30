@@ -211,20 +211,67 @@ pub async fn list_monitors(app: AppHandle) -> std::result::Result<Vec<MonitorInf
 #[tauri::command]
 pub async fn get_presentation_window_size(
     app: AppHandle,
-    mode: State<'_, VirtualOutputMode>,
 ) -> std::result::Result<Option<(f64, f64)>, String> {
     let Some(window) = app.get_webview_window("presentation") else {
         return Ok(None);
     };
-    if mode.0.load(Ordering::Acquire) {
-        return Ok(Some((1920.0, 1080.0)));
-    }
     let size = window.inner_size().map_err(|e| e.to_string())?;
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     Ok(Some((
         size.width as f64 / scale,
         size.height as f64 / scale,
     )))
+}
+
+/// Builder for an output or stage window. On Windows every window shares one WebView2
+/// profile, which only opens for windows started with the same browser arguments, so
+/// these reuse the main window's (`additionalBrowserArgs` in tauri.conf.json). Those keep
+/// a covered or off-screen window drawing; otherwise its NDI/OMT feed is black or frozen.
+fn output_builder<'a>(
+    app: &'a AppHandle,
+    label: &str,
+) -> tauri::WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let builder =
+        tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()));
+    let main = app.config().app.windows.first();
+    match main.and_then(|w| w.additional_browser_args.as_deref()) {
+        Some(args) => builder.additional_browser_args(args),
+        None => builder,
+    }
+}
+
+/// How far left of the displays the invisible output sits, in physical pixels. Beyond any
+/// real layout, but inside the 16-bit range Windows keeps window positions in.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const OFFSCREEN_X: i32 = -20_000;
+
+/// Keep the invisible output drawing. macOS slows a page to one tick a second and stops its
+/// animation while its window is not on screen, so the window is "shown" fully transparent,
+/// away from every display, and WebKit is told not to check whether it can be seen.
+#[cfg(target_os = "macos")]
+fn keep_invisible_output_drawing(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    window.with_webview(|wv| {
+        use objc2::{msg_send, runtime::AnyObject, sel};
+        use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+        // SAFETY: Tauri runs this on the main thread with the window's own live WKWebView and NSWindow.
+        unsafe {
+            let webview: *mut AnyObject = wv.inner().cast();
+            let check = sel!(_setWindowOcclusionDetectionEnabled:);
+            let known: bool = msg_send![webview, respondsToSelector: check];
+            if known {
+                let _: () = msg_send![webview, _setWindowOcclusionDetectionEnabled: false];
+            }
+            let ns_window = &*(wv.ns_window() as *const NSWindow);
+            ns_window.setAlphaValue(0.0);
+            ns_window.setIgnoresMouseEvents(true);
+            ns_window.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::Stationary
+                    | NSWindowCollectionBehavior::IgnoresCycle,
+            );
+            let _: () = msg_send![ns_window, orderBack: std::ptr::null::<AnyObject>()];
+        }
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -428,21 +475,18 @@ fn build_output_window(
     app: &AppHandle,
     fullscreen: bool,
 ) -> std::result::Result<tauri::WebviewWindow, String> {
-    use tauri::{WebviewUrl, WebviewWindowBuilder};
-
-    let window =
-        WebviewWindowBuilder::new(app, "presentation", WebviewUrl::App("index.html".into()))
-            .title("Yarda Live")
-            .inner_size(1024.0, 640.0)
-            .background_color(tauri::window::Color(0, 0, 0, 255))
-            .decorations(!fullscreen)
-            .shadow(!fullscreen)
-            // Taking the focus would send the operator's next key presses to the output.
-            .focused(false)
-            .visible_on_all_workspaces(fullscreen)
-            .initialization_script("window.__SCRIPTURA_PRESENTATION__ = true;")
-            .build()
-            .map_err(|e| e.to_string())?;
+    let window = output_builder(app, "presentation")
+        .title("Yarda Live")
+        .inner_size(1024.0, 640.0)
+        .background_color(tauri::window::Color(0, 0, 0, 255))
+        .decorations(!fullscreen)
+        .shadow(!fullscreen)
+        // Taking the focus would send the operator's next key presses to the output.
+        .focused(false)
+        .visible_on_all_workspaces(fullscreen)
+        .initialization_script("window.__SCRIPTURA_PRESENTATION__ = true;")
+        .build()
+        .map_err(|e| e.to_string())?;
 
     // The operator can also close a windowed output with its own close button.
     let app_for_close = app.clone();
@@ -479,8 +523,6 @@ pub async fn open_presentation_window(
     monitor_index: Option<usize>,
     fullscreen: bool,
 ) -> std::result::Result<(), String> {
-    use tauri::{WebviewUrl, WebviewWindowBuilder};
-
     let invisible = mode.0.load(Ordering::Acquire);
 
     if invisible && app.get_webview_window("presentation").is_some() {
@@ -488,24 +530,36 @@ pub async fn open_presentation_window(
     }
 
     if invisible {
-        let builder =
-            WebviewWindowBuilder::new(&app, "presentation", WebviewUrl::App("index.html".into()))
-                .title("Yarda Live")
-                .decorations(false)
-                .inner_size(1920.0, 1080.0)
-                .initialization_script("window.__SCRIPTURA_PRESENTATION__ = true;");
+        let builder = output_builder(&app, "presentation")
+            .title("Yarda Live")
+            .decorations(false)
+            // A shadow would take a few pixels off the 1920x1080 picture on Windows.
+            .shadow(false)
+            .focused(false)
+            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+            .inner_size(1920.0, 1080.0)
+            .initialization_script("window.__SCRIPTURA_PRESENTATION__ = true;");
 
         #[cfg(target_os = "macos")]
         let builder = builder.visible(false);
         #[cfg(target_os = "windows")]
-        let builder = builder.skip_taskbar(true).position(-32000.0, -32000.0);
+        let builder = builder.skip_taskbar(true).visible(false);
 
         let window = builder.build().map_err(|e| e.to_string())?;
         #[cfg(target_os = "windows")]
         {
-            let _ = window.set_size(tauri::PhysicalSize::new(1920u32, 1080u32));
             configure_offscreen_tool_window(&window);
+            window
+                .set_position(tauri::PhysicalPosition::new(OFFSCREEN_X, 0))
+                .and_then(|_| window.set_size(tauri::PhysicalSize::new(1920u32, 1080u32)))
+                .and_then(|_| window.show())
+                .map_err(|e| e.to_string())?;
         }
+        #[cfg(target_os = "macos")]
+        window
+            .set_position(tauri::PhysicalPosition::new(OFFSCREEN_X, 0))
+            .and_then(|_| keep_invisible_output_drawing(&window))
+            .map_err(|e| e.to_string())?;
 
         let app_for_close = app.clone();
         window.on_window_event(move |event| {
@@ -572,8 +626,6 @@ pub async fn open_stage_window(
     app: AppHandle,
     monitor_index: Option<usize>,
 ) -> std::result::Result<(), String> {
-    use tauri::{WebviewUrl, WebviewWindowBuilder};
-
     if let Some(w) = app.get_webview_window("stage") {
         let _ = w.set_focus();
         return Ok(());
@@ -585,7 +637,7 @@ pub async fn open_stage_window(
             .and_then(|monitors| monitors.into_iter().nth(idx))
     });
 
-    let window = WebviewWindowBuilder::new(&app, "stage", WebviewUrl::App("index.html".into()))
+    let window = output_builder(&app, "stage")
         .title("Yarda Stage")
         .inner_size(1024.0, 640.0)
         .initialization_script("window.__SCRIPTURA_STAGE__ = true;")

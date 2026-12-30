@@ -1,11 +1,15 @@
 import React, { Suspense, lazy } from "react";
 import ReactDOM from "react-dom/client";
 import ErrorBoundary from "./components/ErrorBoundary";
+import { blockBrowserShortcuts } from "./lib/browserKeys";
 import { captureErrors } from "./lib/errorReports";
+import { IS_MAC } from "./lib/platform";
 import "./styles/globals.css";
 import "./styles/accents.css";
 
 captureErrors();
+// Reloading stays available while developing.
+if (!IS_MAC && import.meta.env.PROD) blockBrowserShortcuts();
 
 const App = lazy(() => import("./App"));
 const PresentationView = lazy(() => import("./views/PresentationView"));

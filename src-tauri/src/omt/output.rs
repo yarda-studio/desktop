@@ -45,17 +45,19 @@ impl Drop for SendableOmtSend {
 }
 
 pub(crate) fn validate_bgra_frame(frame: &Frame) -> Result<(c_int, c_int, c_int, c_int)> {
-    if frame.width == 0 || frame.height == 0 {
+    if frame.width < 2 || frame.height == 0 {
         return Err(AppError::Other(
             "The presentation window picture has no visible size.".into(),
         ));
     }
-    let width = c_int::try_from(frame.width)
+    // OMT silently sends nothing for an odd width, so the last column is left out.
+    let width = c_int::try_from(frame.width & !1)
         .map_err(|_| AppError::Other("The presentation window is too wide for OMT.".into()))?;
     let height = c_int::try_from(frame.height)
         .map_err(|_| AppError::Other("The presentation window is too tall for OMT.".into()))?;
-    let stride = width
-        .checked_mul(4)
+    let stride = c_int::try_from(frame.width)
+        .ok()
+        .and_then(|w| w.checked_mul(4))
         .ok_or_else(|| AppError::Other("The presentation window picture is too large.".into()))?;
     let needed = (stride as usize)
         .checked_mul(height as usize)
@@ -223,6 +225,14 @@ mod tests {
             bgra: vec![0u8; 16 * 9 * 4],
         };
         assert_eq!(validate_bgra_frame(&valid).unwrap(), (16, 9, 64, 576));
+
+        // A window can be any width; OMT only sends even ones.
+        let odd = Frame {
+            width: 17,
+            height: 9,
+            bgra: vec![0u8; 17 * 9 * 4],
+        };
+        assert_eq!(validate_bgra_frame(&odd).unwrap(), (16, 9, 68, 612));
 
         let short = Frame {
             width: 16,

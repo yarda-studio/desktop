@@ -4,6 +4,19 @@ All notable changes to Scriptura are listed here, newest first.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-30
+
+### Fixed
+- **Auto-split splits long verses again.** 0.9.0 shrank a verse to the theme's smallest auto-fit size before splitting it, so on a full-size output almost no verse was ever split. A verse is now split as soon as it does not fit at the theme's font size.
+- **Windows: video backgrounds, saved slide pictures and downloaded Bible audio load.** The app's security rules blocked the address Windows serves them from.
+- **Windows: F5, Ctrl+R and other browser shortcuts no longer act on the app**, so the console cannot be reloaded by accident during a service.
+- Offline Whisper works straight after it is installed, without restarting the app.
+- **The presentation console fits beside another app.** In a window under about 1120 pixels wide, text, icons and spacing shrink together, down to 80%, instead of crowding the panels.
+- The buttons in the top bar no longer overlap in a half-screen window on a Mac.
+- **Windows: the invisible NDI/OMT output keeps drawing.** Windows stops drawing pages it considers out of sight, which could leave the feed black or frozen. The same applied to an output window covered by another program, such as OBS.
+- **Mac: the invisible NDI/OMT output plays animation and video at full speed** instead of updating once a second.
+- OMT sends the output whatever the window's width. An odd number of pixels used to send nothing, without an error.
+
 ## [0.9.0] - 2026-12-30
 
 ### Added

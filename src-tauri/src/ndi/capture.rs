@@ -395,6 +395,10 @@ pub fn capture_window(hwnd_raw: isize) -> Result<Frame> {
                 "Windows could not read pixels from the presentation window.".into(),
             ));
         }
+        // GDI leaves the alpha byte undefined, and NDI receivers would show 0 as see-through.
+        for px in bgra.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
 
         Ok(Frame {
             width: u_width,

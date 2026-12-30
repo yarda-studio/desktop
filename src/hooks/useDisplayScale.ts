@@ -7,8 +7,9 @@ import { displayScaleFor } from "../lib/displayScale";
  * Keeps the console's zoom matched to its window, including when it moves to another display.
  * Measures the native window rather than `innerWidth`, which itself changes with the zoom.
  * Only the main window uses this; the audience and stage outputs size themselves.
+ * `forConsole` is whether the presentation console is showing, which also shrinks to fit a narrow window.
  */
-export function useDisplayScale(): void {
+export function useDisplayScale(forConsole: boolean): void {
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let stopped = false;
@@ -26,7 +27,7 @@ export function useDisplayScale(): void {
           const win = getCurrentWindow();
           const [size, factor] = await Promise.all([win.innerSize(), win.scaleFactor()]);
           if (stopped || size.width === 0 || size.height === 0) continue; // minimized
-          const next = displayScaleFor(size.width / factor, size.height / factor);
+          const next = displayScaleFor(size.width / factor, size.height / factor, forConsole);
           if (next === applied) continue;
           await getCurrentWebview().setZoom(next);
           applied = next;
@@ -47,5 +48,5 @@ export function useDisplayScale(): void {
       stopped = true;
       unlisten.forEach((off) => off());
     };
-  }, []);
+  }, [forConsole]);
 }

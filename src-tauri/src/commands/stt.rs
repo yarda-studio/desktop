@@ -329,6 +329,10 @@ fn ensure_whisper_binary_installed(app: &AppHandle, db: &Database) {
         }
     }
 
+    // The search above noted it as missing, which would hide what was just installed until a restart.
+    if let Ok(mut misses) = BINARY_SCAN_MISSES.lock() {
+        misses.remove(BINARY_PATH_META_KEY);
+    }
     let _ = find_whisper_binary(app, db);
 }
 

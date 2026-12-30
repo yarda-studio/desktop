@@ -16,8 +16,7 @@ const TYPICAL_VERSE =
 /**
  * The size scripture is really shown at. The theme's font size is only where a
  * verse starts: the output shrinks it until the verse fits its box. With long
- * verses split into parts it stops at the theme's smallest auto-fit size, and
- * the parts of a longer verse are drawn at the full size. This runs the same fit, so a definition can be
+ * verses split into parts, the parts are drawn at the full size. This runs the same fit, so a definition can be
  * set to match the verse on screen instead of the raw setting.
  *
  * `area` replaces the theme's verse box when the verse is drawn somewhere else

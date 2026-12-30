@@ -63,9 +63,9 @@ export function verseFontRange(theme: PresentationTheme | null): { max: number; 
 }
 
 /**
- * The parts a long verse is shown in. A verse that fits at the theme's smallest
- * auto-fit size stays whole (the output shrinks it); a longer one is split into
- * parts at the full size.
+ * The parts a long verse is shown in, each at the theme's full size. A verse is
+ * split as soon as it does not fit at that size: shrinking it first would keep
+ * nearly every verse whole on a large output, and auto-split would never act.
  */
 export function splitLiveVerse(
   text: string,
@@ -77,24 +77,18 @@ export function splitLiveVerse(
   const prefs = liveDisplayPrefs(base, theme);
   const box = liveVerseBox(theme, base, stage, parallel);
   const followsVerse = (base.presentationContext ?? 1) !== 4;
-  const partsAt = (px: number) =>
-    measureVersePartsDOM(
-      text.trim(),
-      box.w,
-      box.h - (followsVerse ? relativeReferenceReservedHeight(theme, box.h, px) : 0),
-      {
-        fontFamily: FONT_FAMILY_CSS[prefs.fontFamily] ?? FONT_FAMILY_CSS.system,
-        fontSizePx: px,
-        lineHeight: 1 + prefs.lineSpacing,
-        fontWeight: theme?.text_font_weight ?? 600,
-        textAlign: prefs.textAlign,
-        letterSpacing: `${prefs.letterSpacing * 0.1}em`,
-      },
-    );
-  const { max, min } = verseFontRange(theme);
-  if (min < max) {
-    const whole = partsAt(min);
-    if (whole.length === 1) return whole;
-  }
-  return partsAt(max);
+  const px = verseFontRange(theme).max;
+  return measureVersePartsDOM(
+    text.trim(),
+    box.w,
+    box.h - (followsVerse ? relativeReferenceReservedHeight(theme, box.h, px) : 0),
+    {
+      fontFamily: FONT_FAMILY_CSS[prefs.fontFamily] ?? FONT_FAMILY_CSS.system,
+      fontSizePx: px,
+      lineHeight: 1 + prefs.lineSpacing,
+      fontWeight: theme?.text_font_weight ?? 600,
+      textAlign: prefs.textAlign,
+      letterSpacing: `${prefs.letterSpacing * 0.1}em`,
+    },
+  );
 }

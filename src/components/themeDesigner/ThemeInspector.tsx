@@ -4,7 +4,6 @@ import { api, type PresentationThemeInput } from "../../lib/tauri";
 import { useMediaUrl } from "../../lib/mediaUrl";
 import { fileToBackgroundDataUrl } from "../../lib/imageToDataUrl";
 import { FRAME_H, FRAME_W, boxKey, readabilityWarnings, type ThemeElement } from "../../lib/themeDraft";
-import { minFontFor } from "../../lib/verseSplit";
 import { useAppStore } from "../../store/app";
 import Dropdown from "../Dropdown";
 import { ColorField, FieldLabel, InspectorSection, NumberField, RangeRow, Segmented, ToggleRow } from "./fields";
@@ -201,8 +200,8 @@ export default function ThemeInspector({ draft, onChange, selected, onSelect, lo
                 <RangeRow
                   label="Smallest auto-fit size"
                   hint={splitLongVerses
-                    ? `Never smaller than ${Math.round(minFontFor(draft, draft.font_size * (draft.font_scale ?? 1)))} px. Longer verses are split into parts at full size.`
-                    : "Applies when Auto-split long verses is on in Settings. While it is off, a verse shrinks until all of it fits."}
+                    ? "Auto-split long verses is on in Settings, so a verse that doesn't fit is split at full size instead of shrinking."
+                    : "Auto-split long verses is off in Settings, so a verse shrinks until all of it fits, even below this size."}
                   value={draft.min_font_scale}
                   min={0.5}
                   max={1}

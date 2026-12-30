@@ -52,7 +52,7 @@ export default function App() {
     hydrateWorkspace, workspace, accent, setAccent, setMarkerStrongs, consoleCompactness,
   } = useAppStore();
   const presenting = workspace === "presentation";
-  useDisplayScale();
+  useDisplayScale(presenting);
   const showSideNav = !presenting && !isFullscreen && SIDE_NAV_VIEWS.includes(view);
   // Set on a fresh install: the app is held behind a setup screen until the
   // KJV and Strong's lexicons have fully downloaded.

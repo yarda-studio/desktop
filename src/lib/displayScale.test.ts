@@ -21,6 +21,18 @@ describe("displayScaleFor", () => {
     assert.equal(displayScaleFor(3440, 990), 1.1);
   });
 
+  it("shrinks the console, and only the console, when it shares the screen", () => {
+    assert.equal(displayScaleFor(960, 1000, true), 0.85);
+    assert.equal(displayScaleFor(1040, 1000, true), 0.9);
+    assert.equal(displayScaleFor(960, 1000), 1);
+  });
+
+  it("never shrinks the console below 80%, or at all once it has room", () => {
+    assert.equal(displayScaleFor(720, 520, true), 0.8);
+    assert.equal(displayScaleFor(1280, 800, true), 1);
+    assert.equal(displayScaleFor(1920, 1017, true), 1.1);
+  });
+
   it("falls back to 100% for unusable sizes", () => {
     assert.equal(displayScaleFor(0, 0), 1);
     assert.equal(displayScaleFor(NaN, 900), 1);
