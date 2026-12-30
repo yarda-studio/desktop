@@ -1,8 +1,8 @@
+import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { getSupabase } from "../../lib/supabase.ts";
 import type { Song } from "./api.ts";
 import {
-  CHECK_INTERVAL_MS,
   globalHymnToSong as toSong,
   splitCatalog,
   syncCatalogWithTransport,
@@ -13,11 +13,13 @@ import {
   type CatalogTransport,
   type GlobalHymn,
 } from "./globalHymnsLogic.ts";
+import { loadCatalogCache, saveCatalogCache, type CatalogFile } from "./catalogCache.ts";
 import { readDefaultCollection } from "./prefs";
 
 export {
   CHECK_INTERVAL_MS,
   formatGlobalAuthors,
+  rankGlobalHymns,
   scoreGlobalHymn,
   scoreTitleForQuery,
   searchGlobalHymns,
@@ -33,8 +35,6 @@ export {
   type GlobalHymnSection,
 } from "./globalHymnsLogic.ts";
 
-const CACHE_KEY = "scriptura.songs.globalHymns.v1";
-
 function readManifestOverrideUrl(): string | null {
   const metaEnv =
     typeof import.meta !== "undefined"
@@ -44,31 +44,13 @@ function readManifestOverrideUrl(): string | null {
   return u || null;
 }
 
-function readCache(): CachedCatalog | null {
-  try {
-    const raw = localStorage.getItem(CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<CachedCatalog>;
-    if (typeof parsed.version === "string" && Array.isArray(parsed.hymns)) {
-      return {
-        version: parsed.version,
-        generated_at: typeof parsed.generated_at === "string" ? parsed.generated_at : "",
-        checked_at: typeof parsed.checked_at === "number" ? parsed.checked_at : 0,
-        hymns: parsed.hymns,
-      };
-    }
-  } catch {
-    // ignore corrupt cache
-  }
-  return null;
-}
+const catalogFile: CatalogFile = {
+  read: () => invoke<string | null>("read_hymn_cache"),
+  write: (json) => invoke<void>("write_hymn_cache", { json }),
+};
 
-function writeCache(cache: CachedCatalog): void {
-  try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    // ignore storage quota errors
-  }
+function legacyStorage(): Storage | null {
+  return typeof localStorage === "undefined" ? null : localStorage;
 }
 
 export function globalHymnToSong(
@@ -86,7 +68,6 @@ interface GlobalHymnsState {
   error: string | null;
   lastCheckedAt: number | null;
 
-  hydrate: () => void;
   syncCatalog: (force?: boolean) => Promise<void>;
 }
 
@@ -131,67 +112,53 @@ function scheduleWarmCache(hymns: GlobalHymn[]): void {
 }
 
 export const useGlobalHymnsStore = create<GlobalHymnsState>((set, get) => {
-  const initial = typeof window !== "undefined" ? readCache() : null;
-  const split = splitCatalog(initial?.hymns ?? []);
-  scheduleWarmCache(split.active);
+  // The full saved copy, including withdrawn hymns; null until read from disk.
+  let cached: CachedCatalog | null = null;
+  let onDisk = false;
+  let loaded = false;
+
+  const show = (cache: CachedCatalog) => {
+    const parts = splitCatalog(cache.hymns);
+    scheduleWarmCache(parts.active);
+    set({
+      hymns: parts.active,
+      withdrawn: parts.withdrawn,
+      version: cache.version,
+      lastCheckedAt: cache.checked_at,
+    });
+  };
 
   return {
-    hymns: split.active,
-    withdrawn: split.withdrawn,
-    version: initial?.version ?? null,
+    hymns: [],
+    withdrawn: {},
+    version: null,
     loading: false,
     error: null,
-    lastCheckedAt: initial?.checked_at ?? null,
-
-    hydrate: () => {
-      const cached = readCache();
-      if (!cached) return;
-      const parts = splitCatalog(cached.hymns);
-      scheduleWarmCache(parts.active);
-      set({
-        hymns: parts.active,
-        withdrawn: parts.withdrawn,
-        version: cached.version,
-        lastCheckedAt: cached.checked_at,
-      });
-    },
+    lastCheckedAt: null,
 
     syncCatalog: async (force = false) => {
       if (get().loading) return;
-      const transport = defaultTransport();
-      if (!transport) {
-        set({ error: "Global hymns are unavailable (no Supabase connection configured)." });
-        return;
-      }
-
-      const cached = readCache();
-      const now = Date.now();
-      if (!force && cached && cached.hymns.length > 0 && now - cached.checked_at < CHECK_INTERVAL_MS) {
-        return;
-      }
-
       set({ loading: true, error: null });
       try {
-        const res = await syncCatalogWithTransport(transport, cached, { force, now });
-        if (res.status === "skipped") {
-          set({ loading: false });
-          return;
+        // Show the saved hymns first, so they are there offline and before the check ends.
+        if (!loaded) {
+          ({ cache: cached, onDisk } = await loadCatalogCache(catalogFile, legacyStorage()));
+          loaded = true;
+          if (cached) show(cached);
         }
-        writeCache(res.cache);
-        if (res.status === "unchanged") {
-          set({ loading: false, lastCheckedAt: res.cache.checked_at, error: null });
-          return;
+
+        const transport = defaultTransport();
+        if (!transport) {
+          throw new Error("Global hymns are unavailable (no Supabase connection configured).");
         }
-        const parts = splitCatalog(res.cache.hymns);
-        scheduleWarmCache(parts.active);
-        set({
-          hymns: parts.active,
-          withdrawn: parts.withdrawn,
-          version: res.cache.version,
-          loading: false,
-          error: null,
-          lastCheckedAt: res.cache.checked_at,
-        });
+        const res = await syncCatalogWithTransport(transport, cached, { force });
+        cached = res.cache;
+        if (res.status === "updated") {
+          onDisk = false;
+          show(res.cache);
+        }
+        set({ loading: false, lastCheckedAt: res.cache.checked_at });
+        if (!onDisk) onDisk = await saveCatalogCache(catalogFile, legacyStorage(), res.cache);
       } catch (err) {
         set({
           loading: false,

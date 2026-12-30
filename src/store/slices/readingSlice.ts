@@ -1,3 +1,4 @@
+import type { LiveSource } from "../../lib/livePayload";
 import type { StateCreator } from "zustand";
 import type { AppState, VerseRef } from "../app";
 import type { StrongsDocPayload } from "../../lib/presentation";
@@ -49,6 +50,8 @@ export interface ReadingSlice {
    */
   strongsLive: boolean;
   setStrongsLive: (v: boolean) => void;
+  /** What was on the output before the lookup covered it, so closing the lookup puts that back. */
+  sourceBeforeStrongs: LiveSource | null;
   /** Which page (0-indexed) of the definition the output shows. */
   strongsPage: number;
   setStrongsPage: (n: number) => void;
@@ -71,7 +74,7 @@ export interface ReadingSlice {
   setStrongsSource: (source: string | null) => void;
 }
 
-export const createReadingSlice: StateCreator<AppState, [], [], ReadingSlice> = (set) => ({
+export const createReadingSlice: StateCreator<AppState, [], [], ReadingSlice> = (set, get) => ({
   currentRef: { book: "John", chapter: 3, verse: 16 },
   setCurrentRef: (currentRef) => set({ currentRef }),
 
@@ -86,7 +89,10 @@ export const createReadingSlice: StateCreator<AppState, [], [], ReadingSlice> = 
   setReadingFontSize: (readingFontSize) => set({ readingFontSize }),
 
   selectedStrongs: null,
-  setSelectedStrongs: (selectedStrongs) => set({ selectedStrongs, strongsLive: false, strongsPage: 0, strongsDoc: null, strongsVerse: null }),
+  setSelectedStrongs: (selectedStrongs) => {
+    get().setStrongsLive(false);
+    set({ selectedStrongs, strongsPage: 0, strongsDoc: null, strongsVerse: null });
+  },
 
   strongsVerse: null,
   setStrongsVerse: (strongsVerse) => set({ strongsVerse }),
@@ -98,7 +104,18 @@ export const createReadingSlice: StateCreator<AppState, [], [], ReadingSlice> = 
   },
 
   strongsLive: false,
-  setStrongsLive: (strongsLive) => set({ strongsLive }),
+  sourceBeforeStrongs: null,
+  setStrongsLive: (strongsLive) => {
+    const s = get();
+    if (strongsLive === s.strongsLive) return;
+    if (strongsLive) {
+      const before = s.liveSource;
+      s.takeLive("scripture");
+      set({ strongsLive, sourceBeforeStrongs: before });
+    } else {
+      set({ strongsLive, liveSource: s.sourceBeforeStrongs ?? s.liveSource, sourceBeforeStrongs: null });
+    }
+  },
   strongsPage: 0,
   setStrongsPage: (strongsPage) => set({ strongsPage: Math.max(0, strongsPage) }),
   strongsDoc: null,

@@ -4,6 +4,8 @@ import NetworkOutputs from "../features/outputs/NetworkOutputs";
 import { useWebOutput } from "../features/remote/webOutput";
 import type { useStageWindow } from "../features/stage/useStageWindow";
 import type { usePresentationOutput } from "../hooks/usePresentationOutput";
+import { fileToBackgroundDataUrl } from "../lib/imageToDataUrl";
+import { findDisplay, pickOutputDisplay } from "../lib/outputDisplay";
 import { useAppStore } from "../store/app";
 import { api } from "../lib/tauri";
 
@@ -22,7 +24,7 @@ type OutputTab = "displays" | "broadcast" | "web";
  */
 export default function OutputsPanel({ output, stage, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const { presentationActive, monitors, lastMonitorIndex, open, close } = output;
+  const { presentationActive, monitors, saved, current, windowed, setWindowed, open, close } = output;
   const ndiOmtMode = useAppStore((s) => s.ndiOmtMode);
   const setNdiOmtMode = useAppStore((s) => s.setNdiOmtMode);
   const web = useWebOutput();
@@ -62,7 +64,7 @@ export default function OutputsPanel({ output, stage, onClose }: Props) {
   if (netFlags.ndiRunning) activeLabels.push("NDI");
   if (web.status.enabled) activeLabels.push("Web");
 
-  const defaultMonitor = lastMonitorIndex ?? monitors.find((m) => m.is_primary)?.index ?? monitors[0]?.index ?? 0;
+  const target = presentationActive ? findDisplay(monitors, current) : pickOutputDisplay(monitors, saved);
 
   return (
     <div
@@ -166,19 +168,32 @@ export default function OutputsPanel({ output, stage, onClose }: Props) {
                 </div>
               </div>
             ) : (
+              <>
               <DisplayCard
                 title="Presentation screen"
                 subtitle="Main projector or congregation display"
                 active={presentationActive}
                 closeLabel="Stop"
-                onClose={close}
+                onClose={() => void close()}
                 monitors={monitors}
-                isSelected={(m) =>
-                  presentationActive &&
-                  (lastMonitorIndex ?? monitors.find((mm) => mm.is_primary)?.index) === m.index
-                }
-                onPick={(m) => open(m.index)}
+                isSelected={(m) => m.index === target?.index}
+                onPick={(m) => void open(m.index)}
               />
+              <label className="flex items-start justify-between gap-3 rounded-xl border border-outline-variant/70 bg-surface-container-lowest/75 px-3 py-2.5 cursor-pointer">
+                <span>
+                  <span className="block font-body-ui text-[12.5px] font-semibold text-on-surface">Fill the whole display</span>
+                  <span className="block font-body-ui text-[11px] text-on-surface-variant mt-0.5 leading-snug">
+                    Turn off to use an ordinary window, for example to capture it in OBS. The display this console is on always gets a window.
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={!windowed}
+                  onChange={(e) => setWindowed(!e.target.checked)}
+                  className="accent-primary mt-0.5 h-4 w-4 shrink-0 cursor-pointer"
+                />
+              </label>
+              </>
             )}
             <DisplayCard
               title="Stage display"
@@ -190,6 +205,7 @@ export default function OutputsPanel({ output, stage, onClose }: Props) {
               isSelected={() => false}
               onPick={(m) => void stage.open(m.index)}
             />
+            <LogoCard />
           </>
         )}
 
@@ -213,7 +229,7 @@ export default function OutputsPanel({ output, stage, onClose }: Props) {
             </label>
             <NetworkOutputs
               onStatusChange={setNetFlags}
-              onOpenPresentation={() => open(defaultMonitor)}
+              onOpenPresentation={() => open()}
             />
           </>
         )}
@@ -355,9 +371,9 @@ function DisplayCard({
                   <span className="truncate">{m.name ?? `Display ${m.index + 1}`}</span>
                 </span>
                 <span className="flex items-center gap-1.5 shrink-0 font-metadata-mono text-[11px] text-on-surface-variant">
-                  {m.is_primary && (
+                  {m.is_console && (
                     <span className="px-1.5 py-0.5 rounded bg-surface-container font-body-ui text-[10px] font-medium">
-                      Primary
+                      This screen
                     </span>
                   )}
                   <span>{m.width}×{m.height}</span>
@@ -367,6 +383,48 @@ function DisplayCard({
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Chooses the picture the LOGO button shows. */
+function LogoCard() {
+  const logoImage = useAppStore((s) => s.logoImage);
+  const setLogoImage = useAppStore((s) => s.setLogoImage);
+  const [error, setError] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+
+  async function choose(file: File | undefined) {
+    if (!file) return;
+    setError(null);
+    try {
+      // Saved on this computer beside other settings, which have limited room.
+      const image = await fileToBackgroundDataUrl(file, 1280, 600_000);
+      if (!setLogoImage(image)) setError("The logo could not be saved. Try a smaller picture.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "That picture could not be read.");
+    }
+  }
+
+  return (
+    <div className="rounded-xl border border-outline-variant/70 bg-surface-container-lowest/75 px-3 py-2.5">
+      <div className="flex items-center gap-3">
+        <div className="flex h-10 w-[71px] shrink-0 items-center justify-center rounded bg-black p-1">
+          {logoImage && <img src={logoImage} alt="Your logo" className="max-h-full max-w-full object-contain" />}
+        </div>
+        <div className="min-w-0 flex-1">
+          <span className="block font-body-ui text-[12.5px] font-semibold text-on-surface">Logo</span>
+          <span className="block font-body-ui text-[11px] text-on-surface-variant">Shown on black by the LOGO button</span>
+        </div>
+        {logoImage && (
+          <button type="button" onClick={() => setLogoImage(null)} className="ghost shrink-0 rounded-lg px-2 py-1 font-body-ui text-[11.5px] text-on-surface-variant">Remove</button>
+        )}
+        <button type="button" onClick={() => input.current?.click()} className="ctl shrink-0 rounded-lg px-2.5 py-1 font-body-ui text-[11.5px] font-medium text-on-surface">
+          {logoImage ? "Change" : "Choose"}
+        </button>
+        <input ref={input} type="file" accept="image/*" className="hidden" onChange={(e) => { void choose(e.target.files?.[0]); e.target.value = ""; }} />
+      </div>
+      {error && <p role="alert" className="mt-1.5 font-body-ui text-[11.5px] text-error">{error}</p>}
     </div>
   );
 }

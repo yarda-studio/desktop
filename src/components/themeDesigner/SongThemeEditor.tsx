@@ -3,13 +3,15 @@ import type { PresentationThemeInput } from "../../lib/tauri";
 import {
   FRAME_H,
   FRAME_W,
-  computeSongFontSize,
   contrastingMutedColor,
   contrastingTextColor,
   fontFamilyCss,
   isLightBackground,
   resolveThemeBackgroundHex,
 } from "../../lib/themeDraft";
+import LyricText from "../../features/songs/LyricText";
+import { liveSlidePayload } from "../../features/songs/useSongOutput";
+import { useSongsLive } from "../../features/songs/liveStore";
 import Dropdown from "../Dropdown";
 import ThemeBackdrop from "../ThemeBackdrop";
 import GridMenu from "./GridMenu";
@@ -61,6 +63,7 @@ export function SongThemeCanvas({
   canRedo,
   onUndo,
   onRedo,
+  onLyricSize,
 }: {
   draft: PresentationThemeInput;
   onChange: (next: PresentationThemeInput) => void;
@@ -70,7 +73,11 @@ export function SongThemeCanvas({
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  /** Reports the size the lyrics are really drawn at, in px on a 1920×1080 screen. */
+  onLyricSize: (px: number) => void;
 }) {
+  // Design against the lyrics on air, so what fits here is what fits on the output.
+  const slide = liveSlidePayload(useSongsLive((s) => s.live)) ?? SAMPLE_SLIDE;
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = useState(100);
   const [stage, setStage] = useState({ w: 960, h: 540 });
@@ -184,7 +191,6 @@ export function SongThemeCanvas({
   const textColor = contrastingTextColor(effectiveBgHex, draft.text_color ?? "#ffffff");
   const mutedColor = contrastingMutedColor(effectiveBgHex);
   const lightBg = isLightBackground(effectiveBgHex);
-  const fontSize = computeSongFontSize(SAMPLE_SLIDE.text, draft, stage);
   const lineHeight = 1 + draft.line_spacing;
   const letterSpacing = draft.letter_spacing * 0.1;
 
@@ -237,15 +243,19 @@ export function SongThemeCanvas({
               width: `${draft.verse_box_width}%`,
               height: `${draft.verse_box_height}%`,
               ...(draft.verse_box_fill ? { background: draft.verse_box_fill } : {}),
+              // Same insets as the output, so lyrics wrap at the same place.
+              padding: draft.verse_box_fill ? "0 1.2%" : 0,
             }}
             onPointerDown={(e) => beginDrag(e, false)}
             onResizePointerDown={(e) => beginDrag(e, true)}
           >
             <div className="h-full w-full flex items-center overflow-hidden">
-              <p
-                className="m-0 w-full whitespace-pre-wrap"
+              <LyricText
+                text={slide.text}
+                theme={draft}
+                stageH={stage.h}
+                onSize={(size) => onLyricSize((size * FRAME_H) / stage.h)}
                 style={{
-                  fontSize,
                   lineHeight,
                   letterSpacing: letterSpacing ? `${letterSpacing.toFixed(3)}em` : undefined,
                   textAlign: (draft.text_align as React.CSSProperties["textAlign"]) ?? "center",
@@ -254,18 +264,16 @@ export function SongThemeCanvas({
                   fontWeight: draft.text_font_weight,
                   textShadow: draft.text_shadow && !lightBg ? "0 2px 12px rgba(0,0,0,.75)" : undefined,
                 }}
-              >
-                {SAMPLE_SLIDE.text}
-              </p>
+              />
             </div>
           </CanvasBox>
 
-          {showCopyright && (
+          {showCopyright && slide.copyright && (
             <p
               className="absolute bottom-0 inset-x-0 m-0 truncate text-center pointer-events-none"
               style={{ fontSize: Math.max(10, stage.h * 0.022), padding: `${stage.h * 0.012}px ${stage.w * 0.03}px`, color: mutedColor }}
             >
-              {SAMPLE_SLIDE.copyright}
+              {slide.copyright}
             </p>
           )}
         </div>
@@ -300,6 +308,7 @@ export function SongThemeInspector({
   onLockAspect,
   showCopyright,
   onShowCopyright,
+  lyricSize,
 }: {
   draft: PresentationThemeInput;
   onChange: (patch: Partial<PresentationThemeInput>) => void;
@@ -308,7 +317,11 @@ export function SongThemeInspector({
   onLockAspect: (locked: boolean) => void;
   showCopyright: boolean;
   onShowCopyright: (show: boolean) => void;
+  /** The size the canvas is drawing the lyrics at, or null before it has measured. */
+  lyricSize: number | null;
 }) {
+  const setSize = draft.font_size * (draft.font_scale ?? 1);
+  const limitedTo = draft.auto_layout && lyricSize !== null && lyricSize < setSize - 2 ? Math.round(lyricSize) : null;
   const box = readLyricsBox(draft);
   const setBox = (next: Partial<BoxRect>) => {
     const merged = { ...box, ...next };
@@ -426,6 +439,12 @@ export function SongThemeInspector({
               />
             </div>
           </div>
+          {limitedTo !== null && (
+            <p className="font-body-ui text-[12px] leading-snug text-on-surface-variant" role="status">
+              These lyrics fill the box at about {limitedTo} px, so auto-fit stops there. For larger text, make the
+              lyrics box bigger, put fewer lines on each slide, or turn off auto-fit.
+            </p>
+          )}
 
           <div>
             <FieldLabel>Color</FieldLabel>

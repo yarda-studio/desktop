@@ -897,7 +897,7 @@ export default function Settings() {
             </SubRow>
             <SubRow
               label="Auto-split long verses"
-              description="When on, a long verse is split into labelled parts (a, b, c…) sized to fit the screen at your font size. A panel appears on the left of the operator console so you can send each part to the screen in sequence."
+              description="When on, a verse too long to fit at the theme's smallest auto-fit size is split into labelled parts (a, b, c…) at the full font size. A panel appears on the left of the operator console so you can send each part to the screen in sequence."
             >
               <Toggle value={displayPrefs.splitLongVerses} onChange={(v) => setDisplayPrefs({ splitLongVerses: v })} />
             </SubRow>

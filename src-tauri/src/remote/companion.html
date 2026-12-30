@@ -97,7 +97,7 @@
   }
 
   function updateFromPresentation(p) {
-    if (!p || p.black || p.emergency) {
+    if (!p || p.black || p.emergency || p.logo || p.hideText) {
       $("kicker").textContent = "Live Service";
       $("ref").textContent = p && p.emergency ? "Standby" : "Waiting for next item";
       $("content").textContent = "";

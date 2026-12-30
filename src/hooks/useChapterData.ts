@@ -21,27 +21,32 @@ export function useChapterData(
 
   useEffect(() => {
     if (!primaryModule) return;
+    let current = true;
     setLoading(true);
     setError(null);
     api
       .getChapter(primaryModule, book, chapter)
       .then((ch) => {
+        if (!current) return; // a newer chapter was asked for while this one loaded
         setPrimaryChapter(ch);
         const prev = chapter - 1;
         const next = chapter + 1;
         if (prev >= 1) api.getChapter(primaryModule, book, prev).catch(() => {});
         api.getChapter(primaryModule, book, next).catch(() => {});
       })
-      .catch((e) => setError(String(e)))
-      .finally(() => setLoading(false));
+      .catch((e) => { if (current) setError(String(e)); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
   }, [primaryModule, book, chapter]);
 
   useEffect(() => {
     if (!parallelMode || !parallelModule) { setParallelChapter(null); return; }
+    let current = true;
     api
       .getChapter(parallelModule, book, chapter)
-      .then(setParallelChapter)
-      .catch(() => setParallelChapter(null));
+      .then((ch) => { if (current) setParallelChapter(ch); })
+      .catch(() => { if (current) setParallelChapter(null); });
+    return () => { current = false; };
   }, [parallelMode, parallelModule, book, chapter]);
 
   return { chapter: primaryChapter, parallelChapter, loading, error };

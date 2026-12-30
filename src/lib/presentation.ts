@@ -49,6 +49,10 @@ export interface PresentState {
   black?: boolean;
   /** A dedicated "something's wrong" screen, overriding black and live content alike. */
   emergency?: boolean;
+  /** Hide the words but keep the background. */
+  hideText?: boolean;
+  /** Cover the content with the church logo; null when it is off. */
+  logo?: { image: string | null } | null;
   /**
    * Which part of a split verse is currently displayed (0 = part a, 1 = part b, …).
    * Only meaningful when displayPrefs.splitLongVerses is true and the verse splits into
@@ -113,12 +117,20 @@ declare global {
   }
 }
 
+let lastState: PresentState | null = null;
+
+/** What was last sent to the output, so a screen without its own content can keep it up. */
+export function lastPresentation(): PresentState | null {
+  return lastState;
+}
+
 // Route through the Rust backend. The backend stores the latest state and pushes
 // it into the presentation window via WebviewWindow::eval — see relay_presentation
 // in src-tauri/src/commands/mod.rs for why (macOS throttles JS timers/events in
 // unfocused WKWebViews, but an externally-driven eval() call is not throttled).
-export function emitPresentation(state: PresentState) {
-  invoke("relay_presentation", { payload: state }).catch(console.error);
+export function emitPresentation(state: PresentState): Promise<void> {
+  lastState = state;
+  return invoke<void>("relay_presentation", { payload: state });
 }
 
 // Installs a global hook that the Rust backend calls directly via eval() whenever

@@ -6,10 +6,12 @@ import { useSlidesLive } from "../slides/liveStore";
 import { useSongsLive } from "../songs/liveStore";
 import type { RemoteAction } from "./api";
 import { stepScripture } from "./registry";
+import { phoneTarget, usePhoneTab } from "./target";
 
-/** Move the live content one step in whichever presentation tab is open. */
+/** Move the live content one step. */
 function step(delta: 1 | -1) {
-  const view = useAppStore.getState().view;
+  const app = useAppStore.getState();
+  const view = phoneTarget(app.liveSource, app.view, usePhoneTab.getState().tab);
   // A running service plan steps the whole running order, across tabs.
   const plan = usePlan.getState();
   if (planOwnsView(plan.items[plan.activeIndex], view)) {
@@ -29,6 +31,11 @@ function step(delta: 1 | -1) {
   }
 }
 
+function goTo(tab: "live" | "songs" | "slides") {
+  usePhoneTab.setState({ tab });
+  useAppStore.getState().setView(tab);
+}
+
 /** Do what a button press on the phone asks for, using the same state the on-screen buttons change. */
 export function runRemoteCommand(action: RemoteAction) {
   const app = useAppStore.getState();
@@ -38,9 +45,7 @@ export function runRemoteCommand(action: RemoteAction) {
     case "black": return app.setLiveBlack(!app.liveBlack);
     case "standby": return app.setLiveEmergency(!app.liveEmergency);
     case "clear":
-      app.setLiveBlack(false);
-      app.setLiveEmergency(false);
-      return;
+      return app.restoreOutput();
     case "timer-toggle": {
       const c = useCountdown.getState();
       if (c.status === "running") c.pause();
@@ -49,8 +54,8 @@ export function runRemoteCommand(action: RemoteAction) {
       return;
     }
     case "timer-reset": return useCountdown.getState().reset();
-    case "goto-live": return app.setView("live");
-    case "goto-songs": return app.setView("songs");
-    case "goto-slides": return app.setView("slides");
+    case "goto-live": return goTo("live");
+    case "goto-songs": return goTo("songs");
+    case "goto-slides": return goTo("slides");
   }
 }

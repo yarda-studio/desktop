@@ -10,6 +10,8 @@ import { useStageStore } from "./stageStore";
 export function useStageWindow() {
   const active = useStageStore((s) => s.active);
   const setActive = useStageStore((s) => s.setActive);
+  const error = useStageStore((s) => s.error);
+  const setError = useStageStore((s) => s.setError);
 
   useEffect(() => {
     const unlisten = listen("stage-closed", () => setActive(false));
@@ -17,14 +19,24 @@ export function useStageWindow() {
   }, [setActive]);
 
   async function open(monitorIndex?: number) {
-    await api.openStageWindow(monitorIndex).catch(() => {});
-    setActive(true);
+    setError(null);
+    try {
+      await api.openStageWindow(monitorIndex);
+      setActive(true);
+    } catch (e) {
+      setError(`The stage display could not be opened (${String(e)}).`);
+    }
   }
 
   async function close() {
-    await api.closeStageWindow().catch(() => {});
-    setActive(false);
+    setError(null);
+    try {
+      await api.closeStageWindow();
+      setActive(false);
+    } catch (e) {
+      setError(`The stage display could not be closed (${String(e)}).`);
+    }
   }
 
-  return { active, open, close };
+  return { active, error, open, close };
 }

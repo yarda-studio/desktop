@@ -90,6 +90,8 @@ export const INITIAL_SHORTCUT_GROUPS: ShortcutGroup[] = [
     icon: "slideshow",
     shortcuts: [
       { id: "pres-black", category: "Presentation Controls", keys: ["C"], description: "Cut output to black screen (on / off)", note: "When not typing" },
+      { id: "pres-hide-text", category: "Presentation Controls", keys: ["T"], description: "Hide the text and keep the background (on / off)", note: "When not typing" },
+      { id: "pres-logo", category: "Presentation Controls", keys: ["L"], description: "Show the logo (on / off)", note: "When not typing" },
       { id: "pres-emergency", category: "Presentation Controls", keys: ["Ctrl", "Shift", "E"], description: "Emergency standby screen on / off", note: "Overrides output" },
       { id: "pres-ctx-1", category: "Presentation Controls", keys: ["Ctrl", "1"], description: "Verse context: Active verse only", note: "Presentation active" },
       { id: "pres-ctx-2", category: "Presentation Controls", keys: ["Ctrl", "2"], description: "Verse context: Active + next verse", note: "Presentation active" },

@@ -18,6 +18,7 @@ export interface Snap {
   liveHistoryLength: number;
   black: boolean;
   emergency: boolean;
+  covered: boolean;
   aiOpen: boolean;
   aiQuery: string;
   parallel: boolean;
@@ -42,6 +43,7 @@ export function takeSnapshot(): Snap {
     liveHistoryLength: s.liveHistory.length,
     black: s.liveBlack,
     emergency: s.liveEmergency,
+    covered: s.liveBlack || s.liveEmergency || s.liveTextHidden || s.liveLogo,
     aiOpen: ai.open,
     aiQuery: ai.query,
     parallel: s.parallelMode,

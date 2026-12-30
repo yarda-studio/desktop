@@ -3,6 +3,7 @@ import { useSlidingIndicator, GLIDE_EASE } from "../hooks/useSlidingIndicator";
 import { IS_MAC, MAC_WINDOW_BUTTONS_WIDTH } from "../lib/platform";
 import { useAppStore } from "../store/app";
 import { api } from "../lib/tauri";
+import { useLiveOutput } from "../hooks/useLiveOutput";
 import { usePresentationOutput } from "../hooks/usePresentationOutput";
 import OutputsPanel from "./OutputsPanel";
 import CountdownPanel from "../features/countdown/CountdownPanel";
@@ -12,6 +13,7 @@ import RemotePanel from "../features/remote/RemotePanel";
 import { useRemoteBridge } from "../features/remote/useRemoteBridge";
 import { useRemoteStore } from "../features/remote/remoteStore";
 import { useWebOutput } from "../features/remote/webOutput";
+import { useStageStore } from "../features/stage/stageStore";
 import { useStageWindow } from "../features/stage/useStageWindow";
 import { useClockTicks } from "../hooks/useClockTicks";
 import SettingsSheet from "./Settings";
@@ -23,17 +25,19 @@ type PresentationTab = "scriptures" | "slides" | "songs" | "themes";
 /**
  * Top bar for the presentation workspace only (study mode keeps the plain
  * TopBar + SideNav). Replaces the left sidebar with a tab switcher, and adds
- * the LIVE/BLACK/CLEAR transport controls that used to live inline in
+ * the LIVE / BLACK / HIDE TEXT / LOGO / RESTORE controls that used to live inline in
  * LiveShowRunner's own header — they belong here so they're visible no
  * matter which presentation screen (Live Show, Customize) is on screen.
  */
 export default function PresentationTopBar() {
   const {
     view, setView, settingsOpen, setSettingsOpen, liveBlack, setLiveBlack, liveEmergency, setLiveEmergency,
+    liveTextHidden, setLiveTextHidden, liveLogo, setLiveLogo, logoImage, restoreOutput,
     serviceOrderOpen, setServiceOrderOpen, setDisplayPrefs, presentationActive, ndiOmtMode,
     readingFontSize, setReadingFontSize, theme, setTheme,
   } = useAppStore();
   const output = usePresentationOutput();
+  useLiveOutput();
   const [outputsOpen, setOutputsOpen] = useState(false);
   const [timerOpen, setTimerOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
@@ -64,7 +68,12 @@ export default function PresentationTopBar() {
   };
   const tabsRef = useRef<HTMLElement>(null);
   const tabBox = useSlidingIndicator(tabsRef, shownTab);
-  const cleared = !liveBlack && !liveEmergency;
+  const covered = liveBlack || liveEmergency || liveTextHidden || liveLogo;
+  // What stops the audience seeing the live content, worst first. LIVE is red only when nothing does.
+  const outputFault = output.error
+    ?? stageWindow.error
+    ?? (output.displayLost ? "The output's display is disconnected. It comes back by itself when you plug the display in again." : null)
+    ?? (output.relayFailed ? "The last change did not reach the output, so it may be showing something old." : null);
 
   // "System" resolves to whatever the OS is currently using, so the button
   // always flips to the opposite of what's on screen.
@@ -75,9 +84,10 @@ export default function PresentationTopBar() {
     api.setPreferences({ theme: next }).catch(() => {});
   }
 
-  function clearOverrides() {
-    setLiveBlack(false);
-    setLiveEmergency(false);
+  function toggleLogo() {
+    // Without a picture there is nothing to show yet: open the panel where one is chosen.
+    if (!logoImage && !liveLogo) setOutputsOpen(true);
+    else setLiveLogo(!liveLogo);
   }
 
   const presentationContextKeys: Record<string, 1 | 2 | 3 | 4> = {
@@ -90,7 +100,7 @@ export default function PresentationTopBar() {
   // Shortcuts that apply across the whole presentation workspace (not just
   // LiveShowRunner), scoped here since this bar is mounted regardless of
   // which presentation screen is on screen:
-  //  - C / Ctrl+Shift+E: black/emergency, this bar's own BLACK/CLEAR buttons
+  //  - C / T / L: black, hide text, logo; Ctrl+Shift+E: standby
   //  - Ctrl+Shift+Q: open the queue editor drawer (reorder/remove)
   //  - Ctrl+1-4: presentation verse context, while output is live
   //  - Ctrl +/-, Ctrl+Alt +/-: font size (same bindings as the reading view)
@@ -155,10 +165,18 @@ export default function PresentationTopBar() {
         e.preventDefault();
         setLiveBlack(!liveBlack);
       }
+      if (!typing && !mod && !e.altKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        setLiveTextHidden(!liveTextHidden);
+      }
+      if (!typing && !mod && !e.altKey && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        toggleLogo();
+      }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [liveBlack, setLiveBlack, liveEmergency, setLiveEmergency, serviceOrderOpen, setServiceOrderOpen, outputActive, setDisplayPrefs, readingFontSize, setReadingFontSize, setView]);
+  }, [liveBlack, setLiveBlack, liveTextHidden, setLiveTextHidden, liveLogo, setLiveLogo, logoImage, liveEmergency, setLiveEmergency, serviceOrderOpen, setServiceOrderOpen, outputActive, setDisplayPrefs, readingFontSize, setReadingFontSize, setView]);
 
   return (
     <header
@@ -181,7 +199,7 @@ export default function PresentationTopBar() {
         <TabButton label="Themes" active={shownTab === "themes"} onClick={() => goTab("themes", "customize")} tour="themes" />
       </nav>
 
-      {/* Center: Master broadcast transport deck (absolute dead center) */}
+      {/* Center: Master broadcast transport deck (absolute dead center); below 1440px the longer labels become icons so it fits between its neighbours */}
       <div data-tauri-drag-region className="flex-1 min-w-0 flex justify-center">
       <div
         data-tauri-drag-region
@@ -189,9 +207,11 @@ export default function PresentationTopBar() {
         className="shrink-0 flex items-center p-0.5 bg-surface-container-high/60 border border-outline-variant/60 rounded-lg shadow-xs"
       >
         <button
-          onClick={output.toggle}
+          onClick={() => void output.toggle()}
+          disabled={output.opening}
+          aria-pressed={output.presentationActive}
           className={`flex items-center justify-center gap-1.5 min-[860px]:gap-2 px-2 min-[860px]:px-3 py-1 rounded-md font-body-ui text-[10.5px] min-[860px]:text-[11px] font-bold tracking-wide transition-all ${
-            output.presentationActive ? "btn-live shadow-md" : "text-on-surface hover:bg-surface/60"
+            output.presentationActive && !output.displayLost ? "btn-live shadow-md" : "text-on-surface hover:bg-surface/60"
           }`}
           title={
             ndiOmtMode
@@ -203,31 +223,27 @@ export default function PresentationTopBar() {
                 : "Send output live"
           }
         >
-          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${output.presentationActive ? "bg-white animate-pulse" : "bg-on-surface-variant/60"}`} />
-          <span className="leading-none">LIVE</span>
+          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${output.displayLost ? "bg-error" : output.presentationActive ? "bg-white animate-pulse" : "bg-on-surface-variant/60"}`} />
+          <span className="leading-none">{output.opening ? "OPENING" : output.displayLost ? "NO DISPLAY" : "LIVE"}</span>
         </button>
 
         <div className="w-px h-4 bg-outline-variant/60 mx-0.5 min-[860px]:mx-1" />
 
-        <button
-          onClick={() => setLiveBlack(!liveBlack)}
-          className={`px-1.5 min-[860px]:px-2.5 py-1 rounded-md font-body-ui text-[10.5px] min-[860px]:text-[11px] font-bold tracking-wide transition-all flex items-center justify-center leading-none ${
-            liveBlack ? "bg-on-surface text-surface shadow-xs" : "text-on-surface-variant hover:text-on-surface hover:bg-surface/60"
-          }`}
-          title="Cut the live output to black (C)"
-        >
-          BLACK
-        </button>
+        <CoverButton label="BLACK" icon="visibility_off" labelFrom="narrow" title="Cut the output to black (C)" on={liveBlack} onClick={() => setLiveBlack(!liveBlack)} />
+        <CoverButton label="HIDE TEXT" icon="format_clear" title="Hide the words and keep the background (T)" on={liveTextHidden} onClick={() => setLiveTextHidden(!liveTextHidden)} />
+        <CoverButton label="LOGO" icon="church" title={logoImage ? "Show the logo (L)" : "Choose a logo to show (L)"} on={liveLogo} onClick={toggleLogo} />
 
         <button
-          onClick={clearOverrides}
-          disabled={cleared}
-          className={`px-1.5 min-[860px]:px-2.5 py-1 rounded-md font-body-ui text-[10.5px] min-[860px]:text-[11px] font-bold tracking-wide transition-all flex items-center justify-center leading-none disabled:opacity-30 disabled:cursor-not-allowed ${
-            cleared ? "text-on-surface-variant/50" : "text-primary hover:bg-surface/60 font-black"
+          onClick={restoreOutput}
+          disabled={!covered}
+          aria-label="RESTORE"
+          className={`px-0.5 min-[860px]:px-1.5 min-[1440px]:px-2.5 py-1 rounded-md font-body-ui text-[10.5px] min-[860px]:text-[11px] font-bold tracking-wide transition-all flex items-center justify-center leading-none disabled:opacity-30 disabled:cursor-not-allowed ${
+            covered ? "text-primary hover:bg-surface/60 font-black" : "text-on-surface-variant/50"
           }`}
-          title="Clear black/emergency overrides and resume normal output"
+          title="Restore: show the live content again (lifts black, hidden text, logo and standby)"
         >
-          CLEAR
+          <span className="material-symbols-outlined !text-[15px] leading-none min-[1440px]:hidden" aria-hidden="true">undo</span>
+          <span className="hidden min-[1440px]:inline">RESTORE</span>
         </button>
       </div>
       </div>
@@ -300,6 +316,20 @@ export default function PresentationTopBar() {
       </div>
 
       <SettingsSheet />
+      {outputFault && (
+        <div role="alert" className="absolute left-1/2 top-full z-50 mt-1.5 flex w-max max-w-[min(560px,92vw)] -translate-x-1/2 items-center gap-2 rounded-lg border border-error/50 bg-surface px-3 py-2 shadow-xl">
+          <span className="material-symbols-outlined !text-[18px] shrink-0 text-error" aria-hidden="true">error</span>
+          <span className="font-body-ui text-[12.5px] text-on-surface">{outputFault}</span>
+          {(output.error || stageWindow.error) && (
+            <button
+              onClick={() => { output.dismissError(); useStageStore.getState().setError(null); }}
+              className="ghost shrink-0 rounded px-1.5 py-0.5 font-body-ui text-[12px] text-on-surface-variant"
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
     </header>
   );
 }
@@ -312,11 +342,38 @@ function TabButton({ label, active, disabled, onClick, className = "", tour }: {
       disabled={disabled}
       title={disabled ? "Coming soon" : undefined}
       data-active={active ? "true" : undefined}
-      className={`relative z-10 px-1.5 min-[860px]:px-2.5 py-0.5 rounded-md font-body-ui text-[11px] min-[860px]:text-[12px] font-semibold whitespace-nowrap transition-colors duration-200 active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed ${
+      className={`relative z-10 px-1 min-[860px]:px-2 min-[940px]:px-2.5 py-0.5 rounded-md font-body-ui text-[11px] min-[860px]:text-[12px] font-semibold whitespace-nowrap transition-colors duration-200 active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed ${
         active ? "text-on-primary" : "text-on-surface-variant hover:text-on-surface hover:bg-surface/50"
       } ${className}`}
     >
       {label}
+    </button>
+  );
+}
+
+/** One of the covers over the live content: an icon in a narrow bar, its label in a wide one. */
+function CoverButton({ label, icon, labelFrom = "wide", title, on, onClick }: {
+  label: string;
+  icon: string;
+  /** The bar width from which the label replaces the icon: 940px or 1440px. */
+  labelFrom?: "narrow" | "wide";
+  title: string;
+  on: boolean;
+  onClick: () => void;
+}) {
+  const early = labelFrom === "narrow";
+  return (
+    <button
+      onClick={onClick}
+      aria-pressed={on}
+      aria-label={label}
+      title={title}
+      className={`px-0.5 min-[860px]:px-1.5 ${early ? "min-[940px]:px-2.5" : "min-[1440px]:px-2.5"} py-1 rounded-md font-body-ui text-[10.5px] min-[860px]:text-[11px] font-bold tracking-wide transition-all flex items-center justify-center leading-none whitespace-nowrap ${
+        on ? "bg-on-surface text-surface shadow-xs" : "text-on-surface-variant hover:text-on-surface hover:bg-surface/60"
+      }`}
+    >
+      <span className={`material-symbols-outlined !text-[15px] leading-none ${early ? "min-[940px]:hidden" : "min-[1440px]:hidden"}`} aria-hidden="true">{icon}</span>
+      <span className={early ? "hidden min-[940px]:inline" : "hidden min-[1440px]:inline"}>{label}</span>
     </button>
   );
 }

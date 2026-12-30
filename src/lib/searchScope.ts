@@ -1,5 +1,5 @@
-import { findBooks, normalizeBookName } from "../data/books";
-import { BOOK_GROUPS, NT_BOOKS, OT_BOOKS } from "./books";
+import { findBooks, normalizeBookName } from "../data/books.ts";
+import { BOOK_GROUPS, NT_BOOKS, OT_BOOKS } from "./books.ts";
 
 /**
  * Scope prefixes for the Live Show text search: `ot/love`, `nt/grace`, `psalm/shepherd`,

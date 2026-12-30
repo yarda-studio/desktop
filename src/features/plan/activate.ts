@@ -38,6 +38,8 @@ export async function activateItem(item: PlanItem, fromEnd = false): Promise<voi
       app.pushLiveHistory(app.currentRef);
       app.setCurrentRef({ book: item.book, chapter: item.chapter, verse: item.verse });
       app.setVersePart(0);
+      app.setStrongsLive(false);
+      app.takeLive("scripture");
       if (fromEnd) requestLastPart(verseKey({ book: item.book, chapter: item.chapter, verse: item.verse }));
       app.setView("live");
       return;

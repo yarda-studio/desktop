@@ -1,8 +1,6 @@
 import SegmentedControl from "../components/SegmentedControl";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type PresentationTheme, type PresentationThemeInput } from "../lib/tauri";
-import { emitPresentation } from "../lib/presentation";
-import { useWebOutput } from "../features/remote/webOutput";
 import { isBool, usePref } from "../features/songs/prefs";
 import { useAppStore } from "../store/app";
 import { selectEffectiveSongTheme } from "../store/slices/presentationThemeSlice";
@@ -25,8 +23,6 @@ export default function CustomizationStudio() {
     presentationThemes, activePresentationTheme, hydratePresentationThemes, setActivePresentationTheme,
     songThemeSameAsScripture, songThemeId, setSongThemeSameAsScripture, setActiveSongTheme,
     setView,
-    presentationActive, primaryModule, currentRef, parallelModule, parallelMode, selectedStrongs,
-    strongsGroup, strongsSource, displayPrefs, readingFontSize,
   } = useAppStore();
 
   const effectiveSongTheme = useMemo(
@@ -42,6 +38,7 @@ export default function CustomizationStudio() {
   const [newTheme, setNewTheme] = useState(false);
   const [element, setElement] = useState<ThemeElement>("verse");
   const [lockAspect, setLockAspect] = useState(false);
+  const [lyricSize, setLyricSize] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -71,29 +68,6 @@ export default function CustomizationStudio() {
     resetDraft(input);
     setBaseline(input);
   }, [selectedTheme?.id, selectedTheme?.updated_at, newTheme]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const webOutputEnabled = useWebOutput((s) => s.status.enabled);
-
-  // ReadingView normally broadcasts live state. The designer is a separate view,
-  // so it also broadcasts while it is open — otherwise “Use live” would not take
-  // effect until the operator returned to the console.
-  useEffect(() => {
-    if ((!presentationActive && !webOutputEnabled) || !primaryModule) return;
-    emitPresentation({
-      book: currentRef.book,
-      chapter: currentRef.chapter,
-      verse: currentRef.verse,
-      primaryModule,
-      parallelModule,
-      parallelMode,
-      selectedStrongs,
-      strongsGroup,
-      strongsSource,
-      displayPrefs,
-      readingFontSize,
-      presentationTheme: activePresentationTheme,
-    });
-  }, [presentationActive, webOutputEnabled, primaryModule, currentRef, parallelModule, parallelMode, selectedStrongs, strongsGroup, strongsSource, displayPrefs, readingFontSize, activePresentationTheme]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -176,7 +150,8 @@ export default function CustomizationStudio() {
       const theme = newTheme
         ? await api.createPresentationTheme(input)
         : await api.updatePresentationTheme(selectedTheme!.id, input);
-      const activateSong = mode === "songs" && (newTheme || !songThemeSameAsScripture);
+      // Sharing the Scriptures theme only covers that one theme: saving any other makes it the Songs theme.
+      const activateSong = mode === "songs" && (!songThemeSameAsScripture || theme.id !== activePresentationTheme?.id);
       setNewTheme(false);
       await refresh(theme.id, mode, activateSong);
       if (mode === "songs") {
@@ -412,6 +387,7 @@ export default function CustomizationStudio() {
               canRedo={canRedo}
               onUndo={undo}
               onRedo={redo}
+              onLyricSize={setLyricSize}
             />
           ) : (
             <ThemeCanvas
@@ -432,11 +408,12 @@ export default function CustomizationStudio() {
             <SongThemeInspector
               draft={draft}
               onChange={patchDraft}
-              sameAsScripture={songThemeSameAsScripture}
+              sameAsScripture={songThemeSameAsScripture && !newTheme && selectedId === activePresentationTheme?.id}
               lockAspect={lockAspect}
               onLockAspect={setLockAspect}
               showCopyright={showCopyright}
               onShowCopyright={setShowCopyright}
+              lyricSize={lyricSize}
             />
           ) : (
             <ThemeInspector

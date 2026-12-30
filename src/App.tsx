@@ -4,6 +4,7 @@ import { useAppStore } from "./store/app";
 import { api } from "./lib/tauri";
 import { applyAccent, isAccentId } from "./lib/accents";
 import { applyConsoleCompactness } from "./lib/consoleDensity";
+import { useDisplayScale } from "./hooks/useDisplayScale";
 import { useBuiltinLexicons } from "./features/lexicons/builtinLexiconStore";
 import { importLegacyLocalStorageIfNeeded } from "./lib/legacyImport";
 import { useDialogA11y } from "./hooks/useDialogA11y";
@@ -51,6 +52,7 @@ export default function App() {
     hydrateWorkspace, workspace, accent, setAccent, setMarkerStrongs, consoleCompactness,
   } = useAppStore();
   const presenting = workspace === "presentation";
+  useDisplayScale();
   const showSideNav = !presenting && !isFullscreen && SIDE_NAV_VIEWS.includes(view);
   // Set on a fresh install: the app is held behind a setup screen until the
   // KJV and Strong's lexicons have fully downloaded.

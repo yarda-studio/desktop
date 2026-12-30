@@ -1,7 +1,10 @@
 import { test, describe } from "node:test";
 import * as assert from "node:assert/strict";
 import {
+  collapseRepeats,
   globalHymnToSong,
+  rankGlobalHymns,
+  scoreTitleForQuery,
   searchGlobalHymns,
   syncCatalogWithTransport,
   type CachedCatalog,
@@ -139,6 +142,35 @@ describe("globalHymns", () => {
     const graceHits = searchGlobalHymns(hymns, "grace");
     assert.equal(graceHits.length, 2);
     assert.equal(graceHits[0].id, "amazing-grace");
+  });
+
+  test("a refrain typed as it is sung finds the hymn that prints it once", () => {
+    const make = (id: string, title: string, lines: string[]) =>
+      sampleHymn({ id, title, first_line: lines[0], authors: [], tags: [], sections: [{ key: "v1", label: "Verse 1", lines }] });
+    const hymns = [
+      make("abide", "Abide with me: fast falls the even-tide", ["Abide with me: fast falls the even-tide"]),
+      make("leadeth", "He Leadeth Me", ["He leadeth me", "Yea, even me"]),
+      make("showers", "Lord, I hear of showers of blessing", [
+        "Let some droppings fall on me----", "Even me!", "Let Thy mercy fall on me-----Even me!",
+      ]),
+      make("seven", "Seven Men", ["Seven men of old"]),
+    ];
+    const ids = (q: string) => searchGlobalHymns(hymns, q).map((h) => h.id);
+    // The refrain outranks a single passing mention, even with "me" in that title.
+    assert.deepEqual(ids("even me, even me"), ["showers", "leadeth"]);
+    assert.deepEqual(ids("even me"), ["showers", "leadeth"]);
+    assert.deepEqual(ids("fall on me, even me, even me"), ["showers"]);
+    // A repeated single word stays with the songs that repeat it.
+    assert.deepEqual(ids("men men"), ["seven"]);
+    const holy = [make("thrice", "Trisagion", ["Holy, holy, holy"]), make("once", "Holy Night", ["O holy night"])];
+    assert.deepEqual(searchGlobalHymns(holy, "holy holy holy").map((h) => h.id), ["thrice"]);
+    assert.equal(rankGlobalHymns(hymns, "even me, even me")[0].matchRank, 2);
+
+    // Merging with the local library must not lift titles that only share a word.
+    assert.equal(scoreTitleForQuery("He Leadeth Me", "even me, even me"), 0);
+    assert.ok(scoreTitleForQuery("Even Me", "even me, even me") > 0);
+    assert.ok(scoreTitleForQuery("Amazing Grace", "amzing grace") > 0);
+    assert.deepEqual(collapseRepeats(["holy", "holy", "holy", "lord"]), ["holy", "lord"]);
   });
 
   test("searchGlobalHymns narrows long lyric queries to exact/ordered phrases instead of scattered words", () => {

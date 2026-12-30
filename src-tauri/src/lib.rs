@@ -98,6 +98,9 @@ pub fn run() {
             let clock_ticks = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             commands::spawn_clock_ticker(app.handle().clone(), clock_ticks.clone());
             app.manage(commands::ClockTicks(clock_ticks));
+            app.manage(commands::OutputDisplay::default());
+            app.manage(commands::KeepAwake::default());
+            commands::spawn_display_watcher(app.handle().clone());
 
             // Background startup thread: rebuild stale FTS indexes, then pre-warm
             // the chapter cache with the saved reading position so first render is instant.
@@ -232,6 +235,8 @@ pub fn run() {
             commands::remove_bookmark,
             commands::list_bookmarks,
             commands::list_songs,
+            commands::read_hymn_cache,
+            commands::write_hymn_cache,
             commands::get_song,
             commands::save_song,
             commands::delete_song,
@@ -315,6 +320,7 @@ pub fn run() {
             commands::relay_countdown,
             commands::get_countdown_state,
             commands::set_clock_ticks,
+            commands::set_keep_awake,
             commands::open_stage_window,
             commands::close_stage_window,
             commands::list_search_history,

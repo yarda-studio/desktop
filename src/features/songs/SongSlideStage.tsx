@@ -1,8 +1,7 @@
 import type { SongSlidePayload } from "../../lib/presentation";
 import ThemeBackdrop from "../../components/ThemeBackdrop";
-import RichLyricText from "./RichLyricText";
+import LyricText from "./LyricText";
 import {
-  computeSongFontSize,
   contrastingMutedColor,
   contrastingTextColor,
   fontFamilyCss,
@@ -21,7 +20,6 @@ export default function SongSlideStage({ slide, theme, stage }: {
   theme: PresentationTheme | null;
   stage: { w: number; h: number };
 }) {
-  const fontSize = computeSongFontSize(slide.text, theme, stage);
   const lineHeight = 1 + (theme?.line_spacing ?? 0.3);
   const letterSpacing = (theme?.letter_spacing ?? 0) * 0.1;
 
@@ -59,10 +57,11 @@ export default function SongSlideStage({ slide, theme, stage }: {
           padding: theme?.verse_box_fill ? "0 1.2%" : undefined,
         }}
       >
-        <p
-          className="m-0 w-full whitespace-pre-wrap"
+        <LyricText
+          text={slide.text}
+          theme={theme}
+          stageH={stage.h}
           style={{
-            fontSize,
             lineHeight,
             letterSpacing: letterSpacing ? `${letterSpacing.toFixed(3)}em` : undefined,
             textAlign: (theme?.text_align as React.CSSProperties["textAlign"]) ?? "center",
@@ -71,9 +70,7 @@ export default function SongSlideStage({ slide, theme, stage }: {
             fontWeight: theme?.text_font_weight ?? 700,
             textShadow: theme?.text_shadow && !lightBg ? "0 2px 12px rgba(0,0,0,.75)" : undefined,
           }}
-        >
-          <RichLyricText text={slide.text} />
-        </p>
+        />
       </div>
       {slide.copyright && (
         <p

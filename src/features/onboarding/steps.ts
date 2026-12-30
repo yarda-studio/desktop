@@ -347,13 +347,13 @@ const PRESENTATION: TourStep[] = [
   {
     id: "live-black", depth: "essentials", view: "live", target: "live-controls", placement: "bottom",
     title: "Black out the screen",
-    body: "BLACK cuts the output to a plain black screen at once without losing your place; CLEAR brings the normal output back. LIVE (left) opens or closes the audience window on your chosen display.",
+    body: "BLACK cuts the output to a plain black screen at once without losing your place; HIDE TEXT removes the words but keeps the background, LOGO shows your church logo, and RESTORE brings the normal output back. LIVE (left) opens or closes the audience window on your chosen display.",
     shortcuts: [{ keys: ["C"], label: "Black screen on / off" }],
     tasks: [
       { prompt: "Click BLACK (or press C)", done: when((n) => n.black) },
-      { prompt: "Click CLEAR to resume", done: when((n) => !n.black && !n.emergency) },
+      { prompt: "Click RESTORE to resume", done: when((n) => !n.covered) },
     ],
-    onLeave: () => { app().setLiveBlack(false); app().setLiveEmergency(false); },
+    onLeave: () => app().restoreOutput(),
   },
   {
     id: "live-emergency", depth: "full", view: "live", target: "live-controls", placement: "bottom",
@@ -362,9 +362,9 @@ const PRESENTATION: TourStep[] = [
     shortcuts: [{ keys: ["mod", "shift", "E"], label: "Emergency screen on / off" }],
     tasks: [
       { prompt: "Press Ctrl+Shift+E (⌘⇧E on Mac)", done: when((n) => n.emergency) },
-      { prompt: "Click CLEAR to resume", done: when((n) => !n.emergency) },
+      { prompt: "Click RESTORE to resume", done: when((n) => !n.covered) },
     ],
-    onLeave: () => { app().setLiveBlack(false); app().setLiveEmergency(false); },
+    onLeave: () => app().restoreOutput(),
   },
   {
     id: "live-context", depth: "full", view: "live", target: "live-output", placement: "left",

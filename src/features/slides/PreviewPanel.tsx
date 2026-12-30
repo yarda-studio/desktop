@@ -3,6 +3,7 @@ import { columnLayoutClasses } from "../../lib/consoleDensity";
 import { useAppStore } from "../../store/app";
 import { useSlidesLive } from "./liveStore";
 import PageChips from "./PageChips";
+import { UNCOVERED } from "../../lib/livePayload";
 import { useSlidePresentState } from "./useSlideOutput";
 
 export default function PreviewPanel({ stage, className = "flex" }: { stage: { w: number; h: number }; className?: string }) {
@@ -10,7 +11,8 @@ export default function PreviewPanel({ stage, className = "flex" }: { stage: { w
   const splitConsoleColumns = useAppStore((s) => s.splitConsoleColumns);
   const layout = columnLayoutClasses("preview", splitConsoleColumns);
   const outputState = useSlidePresentState(previewSlide, previewPage);
-  const alreadyLive = !!previewSlide && live?.id === previewSlide.id && live.updated_at === previewSlide.updated_at && livePage === previewPage;
+  const onOutput = useAppStore((s) => s.liveSource === "slide");
+  const alreadyLive = onOutput && !!previewSlide && live?.id === previewSlide.id && live.updated_at === previewSlide.updated_at && livePage === previewPage;
 
   return (
     <section className={`${className} flex-1 min-w-0 flex-col overflow-hidden panel rounded-[var(--c-radius,16px)]`}>
@@ -32,7 +34,7 @@ export default function PreviewPanel({ stage, className = "flex" }: { stage: { w
       </div>
       <div className="flex-1 min-h-0 p-[var(--c-stage-pad,16px)] flex items-center justify-center">
         {previewSlide
-          ? <OutputPreview state={outputState} chapter={null} parallelChapter={null} stage={stage} outputOpen />
+          ? <OutputPreview state={{ ...outputState, ...UNCOVERED }} chapter={null} parallelChapter={null} stage={stage} outputOpen />
           : <p className="text-center font-body-ui text-[12px] text-on-surface-variant">Select a scheduled slide to preview it.</p>}
       </div>
       {previewSlide && previewSlide.pages.length > 1 && (

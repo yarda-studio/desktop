@@ -44,6 +44,10 @@ export interface SongSummary {
   remote_version?: number;
   source_hymn_id?: string | null;
   source_hymn_hash?: string | null;
+  /** How well it matched the search: 1 exact phrase, 2 repeated phrase, 3 all words, 4 typos; 0 when not searching. */
+  match_rank?: number;
+  /** Lyrics of a search result, to show the line that matched; empty when not searching. */
+  match_sections?: SongSection[];
 }
 
 export interface RemoteTeamSongInput {

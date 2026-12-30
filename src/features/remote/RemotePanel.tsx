@@ -7,7 +7,7 @@ const TRIGGER_LABELS: Array<{ action: RemoteAction; label: string }> = [
   { action: "next", label: "Next" },
   { action: "prev", label: "Prev" },
   { action: "black", label: "Black" },
-  { action: "clear", label: "Clear" },
+  { action: "clear", label: "Restore" },
   { action: "standby", label: "Standby" },
 ];
 

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useAppStore } from "../../store/app";
 import { songsApi, type Song, type SongSummary } from "./api";
 import { globalHymnToSong, type GlobalHymn } from "./globalHymns";
 import { readDefaultCollection, readMaxLines } from "./prefs";
@@ -165,6 +166,7 @@ export const useSongsLive = create<LiveState>((set, get) => ({
       previewIndex: i,
       live: { songId: previewSong.id ?? 0, title: previewSong.title, copyright: previewSong.copyright, slides, index: i },
     });
+    useAppStore.getState().takeLive("song");
   },
 
   goLiveSong: async (id) => {
@@ -179,11 +181,14 @@ export const useSongsLive = create<LiveState>((set, get) => ({
     if (!live) return;
     const index = Math.min(Math.max(live.index + delta, 0), live.slides.length - 1);
     if (index !== live.index) set({ live: { ...live, index } });
+    useAppStore.getState().takeLive("song");
   },
 
   setLiveIndex: (index) => {
     const { live } = get();
-    if (live && index >= 0 && index < live.slides.length) set({ live: { ...live, index } });
+    if (!live || index < 0 || index >= live.slides.length) return;
+    set({ live: { ...live, index } });
+    useAppStore.getState().takeLive("song");
   },
 
   clearLive: () => set({ live: null }),

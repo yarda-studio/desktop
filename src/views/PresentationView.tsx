@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { listenPresentation, type PresentState } from "../lib/presentation";
-import { api, type ChapterText, type PresentationTheme } from "../lib/tauri";
+import type { PresentState } from "../lib/presentation";
+import type { ChapterText, PresentationTheme } from "../lib/tauri";
+import { useOutputFrame } from "../hooks/useOutputFrame";
 import StrongsLive from "../features/strongs/StrongsLive";
 import { UNSPLIT_MIN_FONT_PX, useShrinkToFit } from "../hooks/useShrinkToFit";
 import { useAppStore, type DisplayPrefs } from "../store/app";
@@ -12,7 +13,6 @@ import {
   referenceModuleFontSize,
   relativeReferenceFontSize,
   relativeReferenceGap,
-  relativeReferenceReservedHeight,
 } from "../lib/liveText";
 import SongSlideStage from "../features/songs/SongSlideStage";
 import ThemeBackdrop from "../components/ThemeBackdrop";
@@ -20,7 +20,8 @@ import SlideStage from "../features/slides/SlideStage";
 import CountdownStage from "../features/countdown/CountdownStage";
 import { listenCountdown } from "../features/countdown/relay";
 import type { CountdownPayload } from "../features/countdown/model";
-import { PART_LABELS, measureVersePartsDOM, type MeasureTextStyle } from "../lib/verseSplit";
+import { PART_LABELS } from "../lib/verseSplit";
+import { splitLiveVerse, verseFontRange, verseLabelSize } from "../lib/verseFit";
 import {
   contrastingTextColor,
   isLightBackground,
@@ -63,19 +64,6 @@ function makeTextStyle(prefs: DisplayPrefs, fontSize: number, theme: Presentatio
     textAlign: (theme?.text_align as TextStyle["textAlign"] | undefined) ?? prefs.textAlign,
     fontWeight: theme?.text_font_weight ?? 600,
     textShadow: theme?.text_shadow && !lightBg ? "0 2px 12px rgba(0,0,0,.75)" : undefined,
-  };
-}
-
-/** Returns a MeasureTextStyle whose values exactly match makeTextStyle(), for use
- *  with measureVersePartsDOM so the split decision uses the real rendered font. */
-function measureStyle(prefs: DisplayPrefs, fontSize: number, theme: PresentationTheme | null): MeasureTextStyle {
-  return {
-    fontFamily: FONT_FAMILY_CSS[theme?.font_family ?? prefs.fontFamily] ?? FONT_FAMILY_CSS.system,
-    fontSizePx: fontSize * (theme?.font_scale ?? 1),
-    lineHeight: 1 + prefs.lineSpacing,
-    fontWeight: theme?.text_font_weight ?? 600,
-    textAlign: (theme?.text_align ?? prefs.textAlign) as string,
-    letterSpacing: `${prefs.letterSpacing * 0.1}em`,
   };
 }
 
@@ -130,12 +118,14 @@ function ReferenceLabel({ label, module, fontSize, followVerse = false, rowRef, 
 }
 
 export default function PresentationView() {
-  const [state, setState] = useState<PresentState | null>(null);
-  const [chapter, setChapter] = useState<ChapterText | null>(null);
-  const [parallelChapter, setParallelChapter] = useState<ChapterText | null>(null);
   const [countdown, setCountdown] = useState<CountdownPayload | null>(null);
 
   const { setDisplayPrefs, setPrimaryModule, setReadingFontSize, setIsFullscreen } = useAppStore();
+  const frame = useOutputFrame((s) => {
+    setDisplayPrefs(s.displayPrefs);
+    setPrimaryModule(s.primaryModule);
+    setReadingFontSize(s.readingFontSize);
+  });
 
   // Presentation window is always dark
   useEffect(() => {
@@ -144,33 +134,7 @@ export default function PresentationView() {
     setIsFullscreen(true);
   }, []);
 
-  useEffect(() => {
-    return listenPresentation((s) => {
-      setState(s);
-      setDisplayPrefs(s.displayPrefs);
-      setPrimaryModule(s.primaryModule);
-      setReadingFontSize(s.readingFontSize);
-    });
-  }, []);
-
   useEffect(() => listenCountdown(setCountdown), []);
-
-  useEffect(() => {
-    if (!state) return;
-    api.getChapter(state.primaryModule, state.book, state.chapter)
-      .then(setChapter)
-      .catch(() => setChapter(null));
-  }, [state?.primaryModule, state?.book, state?.chapter]);
-
-  useEffect(() => {
-    if (!state?.parallelMode || !state.parallelModule) {
-      setParallelChapter(null);
-      return;
-    }
-    api.getChapter(state.parallelModule, state.book, state.chapter)
-      .then(setParallelChapter)
-      .catch(() => setParallelChapter(null));
-  }, [state?.parallelMode, state?.parallelModule, state?.book, state?.chapter]);
 
   const [stageSize, setStageSize] = useState<StageSize>({ w: window.innerWidth, h: window.innerHeight });
   useEffect(() => {
@@ -181,8 +145,8 @@ export default function PresentationView() {
 
   return (
     <StageSizeContext.Provider value={stageSize}>
-      <div className="h-screen w-screen overflow-hidden">
-        <PresentationStage state={state} chapter={chapter} parallelChapter={parallelChapter} countdown={countdown} />
+      <div className="h-screen w-screen overflow-hidden cursor-none">
+        <PresentationStage state={frame?.state ?? null} chapter={frame?.chapter ?? null} parallelChapter={frame?.parallelChapter ?? null} countdown={countdown} />
       </div>
     </StageSizeContext.Provider>
   );
@@ -214,23 +178,27 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
     );
   }
 
-  // The countdown covers whatever content is up, but yields to black.
-  if (countdown?.show && !state?.black) {
+  if (state?.black) return <div className="h-full bg-black output-black" />;
+
+  if (state?.logo) return <LogoStage image={state.logo.image} />;
+
+  // The countdown covers whatever content is up, but yields to black and the logo.
+  if (countdown?.show) {
     return <CountdownStage countdown={countdown} theme={state?.presentationTheme ?? null} stage={stage} />;
   }
 
   // An announcement / free-form slide replaces scripture the same way.
   if (state?.slideDoc) {
-    return state.black
-      ? <div className="h-full bg-black output-black" />
-      : <SlideStage slide={state.slideDoc} theme={state.presentationTheme} stage={stage} />;
+    const slide = state.hideText
+      ? { ...state.slideDoc, elements: state.slideDoc.elements.filter((e) => e.kind !== "text") }
+      : state.slideDoc;
+    return <SlideStage slide={slide} theme={state.presentationTheme} stage={stage} />;
   }
 
   // A song slide replaces scripture entirely, so it doesn't wait on a chapter.
   if (state?.slide) {
-    return state.black
-      ? <div className="h-full bg-black output-black" />
-      : <SongSlideStage slide={state.slide} theme={state.presentationTheme} stage={stage} />;
+    const slide = state.hideText ? { text: "", label: "" } : state.slide;
+    return <SongSlideStage slide={slide} theme={state.presentationTheme} stage={stage} />;
   }
 
   // A Strong's lookup carries its own verse, so it doesn't wait on the chapter.
@@ -243,10 +211,6 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
         </p>
       </div>
     );
-  }
-
-  if (state.black) {
-    return <div className="h-full bg-black output-black" />;
   }
 
   const ctx = state.displayPrefs.presentationContext ?? 1;
@@ -296,7 +260,7 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
       <div className="presentation-output output-backdrop relative isolate h-full flex flex-col overflow-hidden select-none" style={themeStyle}>
         <ThemeBackdrop video={presentationTheme?.background_video} dim={dim} />
         <div key={layoutKey} className={`relative flex-1 overflow-hidden presentation-transition presentation-transition-${presentationTheme?.transition_type ?? "none"}`}>
-          {state.strongsDoc ? (
+          {state.hideText ? null : state.strongsDoc ? (
             <StrongsLive
               doc={state.strongsDoc}
               page={state.strongsPage ?? 0}
@@ -313,7 +277,6 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
               fontSize={fontSize}
               prefs={prefs}
               hPad={hPad}
-              hPadPct={hPadPct}
             />
           ) : (
             <ContextLayout
@@ -324,7 +287,6 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
               fontSize={fontSize}
               prefs={prefs}
               hPad={hPad}
-              hPadPct={hPadPct}
             />
           )}
         </div>
@@ -333,9 +295,18 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
   );
 }
 
+/** The church logo, whole and centred on black. Plain black when no picture has been chosen. */
+function LogoStage({ image }: { image: string | null }) {
+  return (
+    <div className="output-black flex h-full items-center justify-center bg-black p-[6%]">
+      {image && <img src={image} alt="" className="max-h-full max-w-full object-contain" />}
+    </div>
+  );
+}
+
 // ── Context layout (1, 2, or 3 verses) ───────────────────────────────────────
 
-function ContextLayout({ ctx, state, chapter, parallelChapter, fontSize, prefs, hPad, hPadPct }: {
+function ContextLayout({ ctx, state, chapter, parallelChapter, fontSize, prefs, hPad }: {
   ctx: 1 | 2 | 3;
   state: PresentState;
   chapter: ChapterText;
@@ -343,7 +314,6 @@ function ContextLayout({ ctx, state, chapter, parallelChapter, fontSize, prefs, 
   fontSize: number;
   prefs: DisplayPrefs;
   hPad: string;
-  hPadPct: number;
 }) {
   const presentationTheme = useContext(PresentationThemeContext);
   const stage = useStage();
@@ -362,36 +332,17 @@ function ContextLayout({ ctx, state, chapter, parallelChapter, fontSize, prefs, 
 
   const rawActiveText = verseText(active);
   const parallelOn = state.parallelMode && !!parallelChapter;
-  // Measure whether the verse fits by actually rendering it in a hidden element
-  // sized to match this context's real presentation box — no hardcoded ratios.
+  // Without splitting there are no parts to carry the overflow, so a verse shrinks as far as it
+  // must to stay whole. A parallel translation is never split either.
+  const fitWhole = !state.displayPrefs.splitLongVerses;
   const activeParts = useMemo(() => {
     if (!state.displayPrefs.splitLongVerses) return [rawActiveText];
     // The console already split this verse against this window's real size: show its parts verbatim.
     const sent = state.verseParts;
     if (sent && sent.length > 0 && sent.join(" ").replace(/\s+/g, " ") === rawActiveText.trim().replace(/\s+/g, " ")) return sent;
-    const style = measureStyle(prefs, fontSize, presentationTheme);
-    if (parallelOn) {
-      // Two columns: half the safe width each, less the gap (grid-gap 16 / 12 rem units below).
-      const gap = ctx === 1 ? 64 : 48;
-      const w = (stage.w * (100 - 2 * hPadPct) / 100 - gap) / 2;
-      const h = ctx === 1 ? stage.h - 80 : stage.h * (ctx === 3 ? 0.5 : 0.6);
-      return measureVersePartsDOM(rawActiveText.trim(), w, h, style);
-    }
-    if (ctx === 1 && presentationTheme) {
-      // Freeform layout: box is absolutely positioned at the theme percentages.
-      const w = (presentationTheme.verse_box_width / 100) * stage.w * (presentationTheme.verse_box_fill ? 0.976 : 1);
-      const rawH = (presentationTheme.verse_box_height / 100) * stage.h;
-      const h = rawH - relativeReferenceReservedHeight(presentationTheme, rawH);
-      return measureVersePartsDOM(rawActiveText.trim(), w, h, style);
-    }
-    // ctx 1 no-theme, ctx 2, ctx 3 — centred column or stacked rows.
-    // Active row takes 60vh (ctx 2) or 50vh (ctx 3); no-theme ctx 1 = full height.
-    const activeVh = ctx === 3 ? 50 : ctx === 2 ? 60 : 100;
-    const w = stage.w * (100 - 2 * hPadPct) / 100;
-    const h = stage.h * activeVh / 100;
-    return measureVersePartsDOM(rawActiveText.trim(), w, h, style);
+    return splitLiveVerse(rawActiveText, presentationTheme, state.displayPrefs, { w: stage.w, h: stage.h }, parallelOn);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawActiveText, state.verseParts, ctx, presentationTheme, fontSize, prefs.lineSpacing, prefs.fontFamily, prefs.textAlign, hPadPct, state.displayPrefs.splitLongVerses, stage.w, stage.h, parallelOn]);
+  }, [rawActiveText, state.verseParts, ctx, presentationTheme, state.displayPrefs.splitLongVerses, stage.w, stage.h, parallelOn]);
   const isSplitVerse = activeParts.length > 1;
   const partIdx = state.versePart ?? 0;
   const activeDisplayText = isSplitVerse ? (activeParts[partIdx] ?? activeParts[0]) : rawActiveText;
@@ -399,23 +350,23 @@ function ContextLayout({ ctx, state, chapter, parallelChapter, fontSize, prefs, 
   const ref = `${state.book} ${state.chapter}:${state.verse}${suffix}`;
   // Context verses (prev/next) render at 68% of the active size
   const contextStyle = makeTextStyle(prefs, Math.round(fontSize * 0.68), presentationTheme);
-  const refSize = Math.max(12, Math.round(fontSize * 0.28));
+  const refSize = verseLabelSize(fontSize);
 
   // Single verse — vertically centred, shrunk to fit if it's long
   if (ctx === 1) {
     if (!state.parallelMode && presentationTheme) {
-      return <FreeformVerseLayout text={activeDisplayText} reference={ref} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} refSize={refSize} theme={presentationTheme} noShrink={isSplitVerse} />;
+      return <FreeformVerseLayout text={activeDisplayText} reference={ref} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} refSize={refSize} theme={presentationTheme} fitWhole={fitWhole} />;
     }
     return (
       <div className="h-full flex items-center justify-center" style={{ paddingLeft: hPad, paddingRight: hPad }}>
         {state.parallelMode && parallelChapter ? (
-          <div className="w-full h-full py-10 grid grid-cols-2 gap-16">
-            <VerseColumn text={activeDisplayText} reference={ref} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} refSize={refSize} noShrink={isSplitVerse} />
-            <VerseColumn text={parallelText(active)} reference={ref} module={state.parallelModule ?? ""} prefs={prefs} maxFontSize={fontSize} refSize={refSize} dim />
+          <div className="w-full h-full py-10 grid grid-cols-2 grid-rows-[minmax(0,1fr)] gap-16">
+            <VerseColumn text={activeDisplayText} reference={ref} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} refSize={refSize} fitWhole={fitWhole} />
+            <VerseColumn text={parallelText(active)} reference={ref} module={state.parallelModule ?? ""} prefs={prefs} maxFontSize={fontSize} refSize={refSize} dim fitWhole />
           </div>
         ) : (
           <div className="w-full h-full py-10 text-center">
-            <VerseColumn text={activeDisplayText} reference={ref} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} refSize={refSize} centered widen noShrink={isSplitVerse} />
+            <VerseColumn text={activeDisplayText} reference={ref} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} refSize={refSize} centered widen fitWhole={fitWhole} />
           </div>
         )}
       </div>
@@ -444,16 +395,16 @@ function ContextLayout({ ctx, state, chapter, parallelChapter, fontSize, prefs, 
         return (
           <div
             key={role}
-            className={`${opacity} ${isActive ? "py-8 border-y border-white/10 box-border" : "py-5"}`}
+            className={`${opacity} ${isActive ? "shrink-0 py-8 border-y border-white/10 box-border" : "min-h-0 overflow-hidden py-5"}`}
             style={isActive ? { height: activeRowHeight } : undefined}
           >
             {state.parallelMode && parallelChapter ? (
-              <div className="grid grid-cols-2 gap-12 h-full">
-                <ContextVerseBlock text={isActive ? activeDisplayText : verseText(v)} label={label} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} contextStyle={contextStyle} refSize={refSize} active={isActive} noShrink={isActive && isSplitVerse} />
-                <ContextVerseBlock text={parallelText(v)} label={label} module={state.parallelModule ?? ""} prefs={prefs} maxFontSize={fontSize} contextStyle={contextStyle} refSize={refSize} active={isActive} dim />
+              <div className="grid grid-cols-2 grid-rows-[minmax(0,1fr)] gap-12 h-full">
+                <ContextVerseBlock text={isActive ? activeDisplayText : verseText(v)} label={label} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} contextStyle={contextStyle} refSize={refSize} active={isActive} fitWhole={fitWhole} />
+                <ContextVerseBlock text={parallelText(v)} label={label} module={state.parallelModule ?? ""} prefs={prefs} maxFontSize={fontSize} contextStyle={contextStyle} refSize={refSize} active={isActive} dim fitWhole />
               </div>
             ) : (
-              <ContextVerseBlock text={isActive ? activeDisplayText : verseText(v)} label={label} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} contextStyle={contextStyle} refSize={refSize} active={isActive} noShrink={isActive && isSplitVerse} />
+              <ContextVerseBlock text={isActive ? activeDisplayText : verseText(v)} label={label} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} contextStyle={contextStyle} refSize={refSize} active={isActive} fitWhole={fitWhole} />
             )}
           </div>
         );
@@ -462,7 +413,7 @@ function ContextLayout({ ctx, state, chapter, parallelChapter, fontSize, prefs, 
   );
 }
 
-function ContextVerseBlock({ text, label, module, prefs, maxFontSize, contextStyle, refSize, active, dim, noShrink }: {
+function ContextVerseBlock({ text, label, module, prefs, maxFontSize, contextStyle, refSize, active, dim, fitWhole }: {
   text: string;
   label: string;
   module: string;
@@ -472,7 +423,7 @@ function ContextVerseBlock({ text, label, module, prefs, maxFontSize, contextSty
   refSize: number;
   active: boolean;
   dim?: boolean;
-  noShrink?: boolean;
+  fitWhole?: boolean;
 }) {
   const presentationTheme = useContext(PresentationThemeContext);
   if (!active) {
@@ -490,7 +441,7 @@ function ContextVerseBlock({ text, label, module, prefs, maxFontSize, contextSty
           text={text}
           maxFontSize={maxFontSize}
           prefs={prefs}
-          noShrink={noShrink}
+          fitWhole={fitWhole}
           attachedReference={{
             label,
             module,
@@ -506,7 +457,7 @@ function ContextVerseBlock({ text, label, module, prefs, maxFontSize, contextSty
   return (
     <div className={`flex flex-col gap-3 h-full ${dim ? "opacity-60" : ""}`}>
       {referenceIsTop(presentationTheme) && <ReferenceLabel label={label} module={module} fontSize={refSize} />}
-      <ShrinkingVerseText text={text} maxFontSize={maxFontSize} prefs={prefs} noShrink={noShrink} />
+      <ShrinkingVerseText text={text} maxFontSize={maxFontSize} prefs={prefs} fitWhole={fitWhole} />
       {!referenceIsTop(presentationTheme) && <ReferenceLabel label={label} module={module} fontSize={refSize} />}
     </div>
   );
@@ -528,7 +479,7 @@ interface AttachedReferenceSpec {
   position: string;
 }
 
-function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeightVh, noShrink, attachedReference }: {
+function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeightVh, fitWhole, attachedReference }: {
   text: string;
   maxFontSize: number;
   prefs: DisplayPrefs;
@@ -544,9 +495,9 @@ function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeig
    * actually taller than the budget, e.g. Esther 9:8's ten-name list.
    */
   maxHeightVh?: number;
-  /** When true the font stays locked at maxFontSize — used when split mode is
-   *  on so each part renders at the user's configured size, not a shrunk one. */
-  noShrink?: boolean;
+  /** Keep shrinking past the theme's smallest auto-fit size rather than cut words off,
+   *  for text that has no split parts to carry the overflow. */
+  fitWhole?: boolean;
   /** When set, renders the reference label inside the same vertical stack and
    *  updates its size & gap in lockstep with the shrunk verse font size. */
   attachedReference?: AttachedReferenceSpec;
@@ -561,12 +512,7 @@ function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeig
   // The text is drawn at maxFontSize x font_scale, so the fit loop has to work in those same pixels.
   const scale = presentationTheme?.font_scale ?? 1;
   const maxPx = maxFontSize * scale;
-  // When split mode is ON (`noShrink`), keep parts near the configured font size with a generous
-  // safety floor. When split mode is OFF (`!noShrink`), keep shrinking as far as needed so even
-  // the longest verses (e.g. Esther 8:9) fit inside the placeholder without clipping.
-  const minSize = noShrink
-    ? Math.max(14, maxPx * 0.6)
-    : UNSPLIT_MIN_FONT_PX;
+  const minSize = fitWhole || !presentationTheme ? UNSPLIT_MIN_FONT_PX : verseFontRange(presentationTheme).min;
 
   const measureKey = attachedReference
     ? `${attachedReference.label}|${attachedReference.module}|${attachedReference.ratio}|${attachedReference.top}|${attachedReference.position}`
@@ -643,7 +589,7 @@ function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeig
 // Freeform boxes are intentionally used for the single-verse layout, where an
 // operator expects a slide-like canvas. Context and chapter modes stay in their
 // structured reading layouts so adjacent verses retain their visual hierarchy.
-function FreeformVerseLayout({ text, reference, module, prefs, maxFontSize, refSize, theme, noShrink }: {
+function FreeformVerseLayout({ text, reference, module, prefs, maxFontSize, refSize, theme, fitWhole }: {
   text: string;
   reference: string;
   module: string;
@@ -651,7 +597,7 @@ function FreeformVerseLayout({ text, reference, module, prefs, maxFontSize, refS
   maxFontSize: number;
   refSize: number;
   theme: PresentationTheme;
-  noShrink?: boolean;
+  fitWhole?: boolean;
 }) {
   const verseBox: React.CSSProperties = {
     left: `${theme.verse_box_x}%`, top: `${theme.verse_box_y}%`,
@@ -675,7 +621,7 @@ function FreeformVerseLayout({ text, reference, module, prefs, maxFontSize, refS
           prefs={prefs}
           centered={theme.text_align === "center"}
           widen={false}
-          noShrink={noShrink}
+          fitWhole={fitWhole}
           attachedReference={followVerse
             ? {
                 label: reference,
@@ -698,26 +644,17 @@ function FreeformVerseLayout({ text, reference, module, prefs, maxFontSize, refS
 
 // ── Scroll layout (full chapter, active verse highlighted) ───────────────────
 
-function ScrollLayout({ state, chapter, parallelChapter, fontSize, prefs, hPad, hPadPct }: {
+function ScrollLayout({ state, chapter, parallelChapter, fontSize, prefs, hPad }: {
   state: PresentState;
   chapter: ChapterText;
   parallelChapter: ChapterText | null;
   fontSize: number;
   prefs: DisplayPrefs;
   hPad: string;
-  hPadPct: number;
 }) {
   const presentationTheme = useContext(PresentationThemeContext);
   const stage = useStage();
   const activeRef = useRef<HTMLDivElement | null>(null);
-  // Small fixed deduction for the verse-number gutter column so the split
-  // capacity box isn't overestimated relative to the text's real width.
-  const SCROLL_GUTTER_PCT = 6;
-  // Reusable style for DOM measurement; gutter deducted from width.
-  const scrollMeasureStyle = measureStyle(prefs, fontSize, presentationTheme);
-  const scrollBoxW = stage.w * (100 - 2 * hPadPct - SCROLL_GUTTER_PCT) / 100;
-  const scrollBoxH = stage.h * 0.75; // matches ACTIVE_VERSE_MAX_HEIGHT_VH
-
   useEffect(() => {
     activeRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [state.book, state.chapter, state.verse, state.versePart, chapter]);
@@ -752,7 +689,7 @@ function ScrollLayout({ state, chapter, parallelChapter, fontSize, prefs, hPad, 
           // When split mode is on and this is a split active verse, render each
           // part as its own block so the scroll target is just the active part.
           if (isActive && state.displayPrefs.splitLongVerses) {
-            const parts = measureVersePartsDOM(rawText.trim(), scrollBoxW, scrollBoxH, scrollMeasureStyle);
+            const parts = splitLiveVerse(rawText, presentationTheme, state.displayPrefs, stage, state.parallelMode && !!parallelChapter);
             if (parts.length > 1) {
               const activePartIdx = state.versePart ?? 0;
               return (
@@ -769,7 +706,7 @@ function ScrollLayout({ state, chapter, parallelChapter, fontSize, prefs, hPad, 
                         {state.parallelMode && parallelChapter ? (
                           <div className="grid grid-cols-2 gap-12">
                             <ScrollVerseBlock verseLabel={`${v.verse}${label}`} text={part} active={isActivePart} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} />
-                            <ScrollVerseBlock verseLabel={`${v.verse}${label}`} text={parallelRawText} active={isActivePart} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} dim />
+                            <ScrollVerseBlock verseLabel={`${v.verse}${label}`} text={parallelRawText} active={isActivePart} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} dim fitWhole />
                           </div>
                         ) : (
                           <ScrollVerseBlock verseLabel={`${v.verse}${label}`} text={part} active={isActivePart} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} />
@@ -790,11 +727,11 @@ function ScrollLayout({ state, chapter, parallelChapter, fontSize, prefs, hPad, 
             >
               {state.parallelMode && parallelChapter ? (
                 <div className="grid grid-cols-2 gap-12">
-                  <ScrollVerseBlock verseLabel={String(v.verse)} text={rawText} active={isActive} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} />
-                  <ScrollVerseBlock verseLabel={String(v.verse)} text={parallelRawText} active={isActive} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} dim />
+                  <ScrollVerseBlock verseLabel={String(v.verse)} text={rawText} active={isActive} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} fitWhole={!state.displayPrefs.splitLongVerses} />
+                  <ScrollVerseBlock verseLabel={String(v.verse)} text={parallelRawText} active={isActive} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} dim fitWhole />
                 </div>
               ) : (
-                <ScrollVerseBlock verseLabel={String(v.verse)} text={rawText} active={isActive} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} />
+                <ScrollVerseBlock verseLabel={String(v.verse)} text={rawText} active={isActive} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} fitWhole={!state.displayPrefs.splitLongVerses} />
               )}
             </div>
           );
@@ -810,7 +747,7 @@ function ScrollLayout({ state, chapter, parallelChapter, fontSize, prefs, hPad, 
 // ten-name list) can be taller than the viewport even after being centered.
 const ACTIVE_VERSE_MAX_HEIGHT_VH = 75;
 
-function ScrollVerseBlock({ verseLabel, text, active, textStyle, verseNumSize, dim, fontSize, prefs }: {
+function ScrollVerseBlock({ verseLabel, text, active, textStyle, verseNumSize, dim, fontSize, prefs, fitWhole }: {
   verseLabel: string;
   text: string;
   active: boolean;
@@ -819,6 +756,7 @@ function ScrollVerseBlock({ verseLabel, text, active, textStyle, verseNumSize, d
   dim?: boolean;
   fontSize: number;
   prefs: DisplayPrefs;
+  fitWhole?: boolean;
 }) {
   const presentationTheme = useContext(PresentationThemeContext);
   return (
@@ -835,7 +773,7 @@ function ScrollVerseBlock({ verseLabel, text, active, textStyle, verseNumSize, d
         {verseLabel}
       </span>
       {active ? (
-        <ShrinkingVerseText text={text} maxFontSize={fontSize} prefs={prefs} maxHeightVh={ACTIVE_VERSE_MAX_HEIGHT_VH} />
+        <ShrinkingVerseText text={text} maxFontSize={fontSize} prefs={prefs} maxHeightVh={ACTIVE_VERSE_MAX_HEIGHT_VH} fitWhole={fitWhole} />
       ) : (
         <p className="text-white" style={textStyle}>{text}</p>
       )}
@@ -843,7 +781,7 @@ function ScrollVerseBlock({ verseLabel, text, active, textStyle, verseNumSize, d
   );
 }
 
-function VerseColumn({ text, reference, module, prefs, maxFontSize, refSize, dim, centered, widen, noShrink }: {
+function VerseColumn({ text, reference, module, prefs, maxFontSize, refSize, dim, centered, widen, fitWhole }: {
   text: string;
   reference: string;
   module: string;
@@ -853,7 +791,7 @@ function VerseColumn({ text, reference, module, prefs, maxFontSize, refSize, dim
   dim?: boolean;
   centered?: boolean;
   widen?: boolean;
-  noShrink?: boolean;
+  fitWhole?: boolean;
 }) {
   const presentationTheme = useContext(PresentationThemeContext);
   if (presentationTheme?.reference_follow_verse) {
@@ -865,7 +803,7 @@ function VerseColumn({ text, reference, module, prefs, maxFontSize, refSize, dim
           prefs={prefs}
           centered={centered}
           widen={widen}
-          noShrink={noShrink}
+          fitWhole={fitWhole}
           attachedReference={{
             label: reference,
             module,
@@ -880,7 +818,7 @@ function VerseColumn({ text, reference, module, prefs, maxFontSize, refSize, dim
   return (
     <div className={`flex flex-col gap-6 h-full ${centered ? "items-center" : ""} ${dim ? "opacity-60" : ""}`}>
       {referenceIsTop(presentationTheme) && <ReferenceLabel label={reference} module={module} fontSize={refSize} />}
-      <ShrinkingVerseText text={text} maxFontSize={maxFontSize} prefs={prefs} centered={centered} widen={widen} noShrink={noShrink} />
+      <ShrinkingVerseText text={text} maxFontSize={maxFontSize} prefs={prefs} centered={centered} widen={widen} fitWhole={fitWhole} />
       {!referenceIsTop(presentationTheme) && <ReferenceLabel label={reference} module={module} fontSize={refSize} />}
     </div>
   );

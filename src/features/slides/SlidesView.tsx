@@ -12,7 +12,6 @@ import SlideEditorDialog from "./SlideEditorDialog";
 import SlideLibrary from "./SlideLibrary";
 import { useSlidesLive } from "./liveStore";
 import { useSlidesStore } from "./slidesStore";
-import { useSlideOutput } from "./useSlideOutput";
 
 /**
  * The Slides tab of the presentation workspace: announcements and free-form
@@ -33,19 +32,17 @@ export default function SlidesView() {
   const layout = columnLayoutClasses(pane, splitConsoleColumns);
 
   const queueW = useResizable({
-    storageKey: "scriptura.slides.queueWidth", initial: Math.round(window.innerWidth * 0.22), min: 150, axis: "x",
-    max: () => Math.max(150, Math.round(window.innerWidth * 0.34)),
+    storageKey: "scriptura.slides.queueWidth", initial: Math.round(window.innerWidth * 0.22), min: 190, axis: "x", proportional: true,
+    max: () => Math.max(190, Math.round(window.innerWidth * 0.34)),
   });
   const liveW = useResizable({
-    storageKey: "scriptura.slides.liveWidth", initial: Math.round(window.innerWidth * 0.27), min: 175, axis: "x", invert: true,
-    max: () => Math.max(175, Math.round(window.innerWidth * 0.38)),
+    storageKey: "scriptura.slides.liveWidth", initial: Math.round(window.innerWidth * 0.27), min: 190, axis: "x", invert: true, proportional: true,
+    max: () => Math.max(190, Math.round(window.innerWidth * 0.38)),
   });
   const bottomH = useResizable({
-    storageKey: "scriptura.slides.bottomHeight", initial: Math.round(window.innerHeight * 0.38), min: 130, axis: "y", invert: true,
+    storageKey: "scriptura.slides.bottomHeight", initial: Math.round(window.innerHeight * 0.38), min: 130, axis: "y", invert: true, proportional: true,
     max: () => Math.max(160, window.innerHeight - 240),
   });
-
-  useSlideOutput();
 
   useEffect(() => { void useSlidesLive.getState().load(); }, []);
   // The library changed (edit, delete): refresh scheduled titles and the preview.

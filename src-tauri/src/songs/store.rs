@@ -214,6 +214,32 @@ fn fts_query(input: &str) -> Option<String> {
     }
 }
 
+/// Drop back-to-back repeats ("even me even me" -> "even me"), or None if there are
+/// none. Mirrors `collapseRepeats` in globalHymnsLogic.ts.
+fn collapse_repeats(input: &str) -> Option<String> {
+    let lower = input.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut out: Vec<&str> = Vec::with_capacity(words.len());
+    for w in &words {
+        out.push(w);
+        let n = out.len();
+        if let Some(len) = (1..=n / 2).find(|&l| out[n - 2 * l..n - l] == out[n - l..]) {
+            out.truncate(n - len);
+        }
+    }
+    (out.len() < words.len()).then(|| out.join(" "))
+}
+
+fn ranked(mut rows: Vec<SongSummary>, rank: u8) -> Vec<SongSummary> {
+    for r in &mut rows {
+        r.match_rank = rank;
+    }
+    rows
+}
+
 fn fold_latin_char(c: char) -> char {
     match c {
         'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
@@ -253,7 +279,7 @@ fn normalize_search_text(input: &str) -> String {
 }
 
 #[derive(Default)]
-struct FuzzyScratch {
+pub(crate) struct FuzzyScratch {
     prev2: Vec<usize>,
     prev: Vec<usize>,
     curr: Vec<usize>,
@@ -286,7 +312,7 @@ fn unique_word_chars(norm: &str) -> Vec<(Vec<char>, u32)> {
 }
 
 /// Optimal string alignment (Damerau-Levenshtein) bounded by `max_dist`.
-fn damerau_levenshtein_chars(
+pub(crate) fn damerau_levenshtein_chars(
     a: &[char],
     b: &[char],
     max_dist: usize,
@@ -460,6 +486,8 @@ fn row_to_summary(r: &rusqlite::Row) -> rusqlite::Result<SongSummary> {
         remote_version: r.get(10)?,
         source_hymn_id: r.get(11)?,
         source_hymn_hash: r.get(12)?,
+        match_rank: 0,
+        match_sections: Vec::new(),
     })
 }
 
@@ -538,16 +566,25 @@ impl SongDb {
             // For multi-word queries, prefer exact phrase FTS5 hits first so long lyric
             // searches aren't flooded with unrelated bag-of-words matches.
             let mut found = match fts_phrase.as_deref() {
-                Some(pq) => run_fts(pq).unwrap_or_default(),
+                Some(pq) => ranked(run_fts(pq).unwrap_or_default(), 1),
                 None => Vec::new(),
             };
-            if found.is_empty() {
-                if let Some(q) = fts_q.as_deref() {
-                    found = run_fts(q)?;
+            // A repeated refrain ("even me, even me") is often printed only once.
+            // A single word ("holy holy holy") only widens when nothing repeats it.
+            let once = collapse_repeats(raw_q).filter(|q| found.is_empty() || q.contains(' '));
+            if let Some(once) = once {
+                if let Some(q) = fts_phrase_query(&once).or_else(|| fts_query(&once)) {
+                    let seen: HashSet<i64> = found.iter().map(|s| s.id).collect();
+                    let extra = ranked(run_fts(&q).unwrap_or_default(), 2);
+                    found.extend(extra.into_iter().filter(|s| !seen.contains(&s.id)));
+                    found.truncate(SEARCH_RESULT_LIMIT);
                 }
             }
-            // Keep unused-variable warning away in older Rust editions.
-            let _ = raw_q;
+            if found.is_empty() {
+                if let Some(q) = fts_q.as_deref() {
+                    found = ranked(run_fts(q)?, if is_multi_word { 3 } else { 1 });
+                }
+            }
             found
         } else {
             match org_id {
@@ -646,12 +683,30 @@ impl SongDb {
                     b.0.cmp(&a.0)
                         .then_with(|| a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase()))
                 });
-                for (_, s) in fuzzy_hits {
+                for (_, mut s) in fuzzy_hits {
+                    s.match_rank = 4;
                     if rows.len() >= SEARCH_RESULT_LIMIT {
                         break;
                     }
                     rows.push(s);
                 }
+            }
+        }
+
+        if q_trimmed.is_some() {
+            let mut stmt = conn.prepare(
+                "SELECT key, label, lyrics FROM song_sections WHERE song_id = ?1 ORDER BY position",
+            )?;
+            for row in &mut rows {
+                row.match_sections = stmt
+                    .query_map([row.id], |r| {
+                        Ok(SongSection {
+                            key: r.get(0)?,
+                            label: r.get(1)?,
+                            lyrics: r.get(2)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
             }
         }
 
@@ -682,6 +737,8 @@ impl SongDb {
                     remote_version: r.get(10)?,
                     source_hymn_id: r.get(11)?,
                     source_hymn_hash: r.get(12)?,
+                    match_rank: 0,
+                    match_sections: Vec::new(),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -967,6 +1024,8 @@ impl SongDb {
                 remote_version: song.remote_version,
                 source_hymn_id: song.source_hymn_id.clone(),
                 source_hymn_hash: song.source_hymn_hash.clone(),
+                match_rank: 0,
+                match_sections: Vec::new(),
             });
         }
         Ok(ImportSummary { imported, skipped })
@@ -1546,6 +1605,43 @@ mod tests {
         let faith_hits = db.list(Some("faithfullness")).unwrap();
         assert_eq!(faith_hits.len(), 2);
         assert_eq!(faith_hits[0].title, "Great Is Thy Faithfulness");
+    }
+
+    #[test]
+    fn a_repeated_refrain_finds_songs_that_print_it_once() {
+        let db = temp_db();
+        db.save(&song("Abide With Me", "Fast falls the eventide"))
+            .unwrap();
+        db.save(&song(
+            "Lord, I hear of showers of blessing",
+            "Let some droppings fall on me----\nEven me!",
+        ))
+        .unwrap();
+        db.save(&song("Sung Twice", "Even me, even me")).unwrap();
+
+        let hits = db.list(Some("even me, even me")).unwrap();
+        assert_eq!(hits[0].match_sections[0].lyrics, "Even me, even me");
+        assert!(db.list(None).unwrap()[0].match_sections.is_empty());
+        let found: Vec<_> = hits
+            .iter()
+            .map(|s| (s.title.as_str(), s.match_rank))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Sung Twice", 1),
+                ("Lord, I hear of showers of blessing", 2)
+            ]
+        );
+        assert_eq!(
+            collapse_repeats("Fall on me, even me, EVEN me").as_deref(),
+            Some("fall on me even me")
+        );
+        assert_eq!(collapse_repeats("amazing grace"), None);
+
+        db.save(&song("Trisagion", "Holy, holy, holy")).unwrap();
+        db.save(&song("Night", "O holy night")).unwrap();
+        assert_eq!(db.list(Some("holy holy holy")).unwrap().len(), 1);
     }
 
     #[test]

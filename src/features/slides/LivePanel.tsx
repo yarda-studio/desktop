@@ -1,6 +1,7 @@
 import OutputPreview from "../../components/OutputPreview";
 import { columnLayoutClasses } from "../../lib/consoleDensity";
 import { useAppStore } from "../../store/app";
+import { LiveNotice, OnAir } from "../../components/LiveStatus";
 import { useSlidesLive } from "./liveStore";
 import PageChips from "./PageChips";
 import { useSlidePresentState } from "./useSlideOutput";
@@ -8,8 +9,6 @@ import { useSlidePresentState } from "./useSlideOutput";
 export default function LivePanel({ width, stage, className = "flex" }: { width: number; stage: { w: number; h: number }; className?: string }) {
   const { live, livePage, schedule, stepLive, setLivePage, clearLive } = useSlidesLive();
   const presentationActive = useAppStore((s) => s.presentationActive);
-  const liveBlack = useAppStore((s) => s.liveBlack);
-  const liveEmergency = useAppStore((s) => s.liveEmergency);
   const splitConsoleColumns = useAppStore((s) => s.splitConsoleColumns);
   const layout = columnLayoutClasses("live", splitConsoleColumns);
   const outputState = useSlidePresentState(live, livePage);
@@ -26,28 +25,17 @@ export default function LivePanel({ width, stage, className = "flex" }: { width:
     >
       <div className="shrink-0 flex items-center gap-2.5 px-[var(--c-hdr-px,14px)] py-[var(--c-hdr-py,8px)] border-b border-outline-variant">
         <h2 className="font-body-ui text-[length:var(--c-hdr-text,13px)] font-bold text-on-surface">Live</h2>
-        {presentationActive && (
-          <span className="flex items-center gap-1 font-body-ui font-medium text-[11.5px] text-error">
-            <span className="w-1.5 h-1.5 rounded-full bg-error animate-pulse" />
-            On air
-          </span>
-        )}
+        <OnAir source="slide" />
         <span className="flex-1" />
         {live && (
-          <button onClick={clearLive} className="ghost px-1.5 py-0.5 rounded font-body-ui font-medium text-[11.5px] text-on-surface-variant" title="Clear this panel (use BLACK in the top bar to blank the screen)">
+          <button onClick={clearLive} className="ghost px-1.5 py-0.5 rounded font-body-ui font-medium text-[11.5px] text-on-surface-variant" title="Clear this panel (the output keeps showing it; use BLACK to blank the screen)">
             Clear
           </button>
         )}
       </div>
 
       <div className="flex-1 min-h-0 p-[var(--c-stage-pad,16px)] flex flex-col gap-1.5">
-        {(liveBlack || liveEmergency) && (
-          <div className="px-2.5 py-1.5 text-center ctl rounded-lg">
-            <p className="font-body-ui text-[11.5px] text-on-surface-variant">
-              {liveEmergency ? "Standby screen is showing on the output." : "Output is cut to black."}
-            </p>
-          </div>
-        )}
+        <LiveNotice source="slide" hasContent={!!live} />
         <div className="flex-1 min-h-0 flex items-center justify-center">
           {live
             ? <OutputPreview state={outputState} chapter={null} parallelChapter={null} stage={stage} outputOpen={presentationActive} showCountdown />

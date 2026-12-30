@@ -1,15 +1,21 @@
+mod verse_search;
+
 use crate::types::*;
 use crate::versification::BOOK_NAMES;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 /// An installed module as stored: (id, name, install path, version, category, index built).
 pub type InstalledModuleRecord = (String, String, String, String, String, bool);
 
-pub struct Database(Mutex<Connection>);
+type Vocabularies = HashMap<String, verse_search::Vocabulary>;
+
+/// The connection, and the words of each indexed Bible once a search has needed them.
+pub struct Database(Mutex<Connection>, Mutex<Option<Arc<Vocabularies>>>);
 
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
@@ -31,7 +37,7 @@ impl Database {
             PRAGMA temp_store=MEMORY;
         ",
         )?;
-        let db = Self(Mutex::new(conn));
+        let db = Self(Mutex::new(conn), Mutex::new(None));
         db.migrate()?;
         Ok(db)
     }
@@ -433,12 +439,12 @@ impl Database {
         query: &str,
         options: &SearchOptions,
     ) -> Result<Vec<crate::types::SearchResult>> {
-        let fts_query = build_fts_query(query, options.whole_word.unwrap_or(false));
+        let whole_word = options.whole_word.unwrap_or(false);
+        let fts_query = build_fts_query(query, whole_word);
         if fts_query.is_empty() {
             return Ok(vec![]);
         }
 
-        let conn = self.conn();
         let page = options.page.unwrap_or(0).min(10_000);
         let page_size = options.page_size.unwrap_or(100).clamp(1, 500);
         let offset = page.saturating_mul(page_size);
@@ -492,43 +498,154 @@ impl Database {
         };
 
         let sql = format!(
-            "SELECT module_id, book, chapter, verse, snippet(verse_fts, 4, '<mark>', '</mark>', '…', 64) as text
+            "SELECT module_id, book, chapter, verse, snippet(verse_fts, 4, '<mark>', '</mark>', '…', 64) as text,
+                    rowid, content
              FROM verse_fts
              WHERE verse_fts MATCH ?1
                AND module_id IN ({module_placeholders})
                {book_clause}
              ORDER BY rank
-             LIMIT {page_size} OFFSET {offset}"
+             LIMIT ?{limit_at} OFFSET ?{offset_at}",
+            limit_at = base + book_count + chapters.len() * 2,
+            offset_at = base + book_count + chapters.len() * 2 + 1,
         );
+        // (rowid, verse text, result) for one FTS expression, best first.
+        let run =
+            |fts: &str, limit: u32, offset: u32| -> Result<Vec<(i64, String, SearchResult)>> {
+                let conn = self.conn();
+                let mut stmt = conn.prepare_cached(&sql)?;
+                let mut values: Vec<&dyn rusqlite::types::ToSql> = vec![&fts];
+                values.extend(
+                    options
+                        .modules
+                        .iter()
+                        .map(|m| m as &dyn rusqlite::types::ToSql),
+                );
+                for b in effective_books.iter().flatten() {
+                    values.push(b);
+                }
+                for (book, chapter) in &chapters {
+                    values.push(book);
+                    values.push(chapter);
+                }
+                values.push(&limit);
+                values.push(&offset);
+                let rows = stmt.query_map(values.as_slice(), |row| {
+                    Ok((
+                        row.get(5)?,
+                        row.get(6)?,
+                        SearchResult {
+                            module_id: row.get(0)?,
+                            book: row.get(1)?,
+                            chapter: row.get(2)?,
+                            verse: row.get(3)?,
+                            text: row.get(4)?,
+                            highlights: vec![],
+                            close: false,
+                        },
+                    ))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            };
 
-        let mut stmt = conn.prepare(&sql)?;
-        let mut params_vec: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(fts_query)];
-        for m in &options.modules {
-            params_vec.push(Box::new(m.clone()));
+        // Quoted text already says exactly what is wanted.
+        if !options.forgiving.unwrap_or(false) || query.contains('"') {
+            let rows = run(&fts_query, page_size, offset)?;
+            return Ok(rows.into_iter().map(|r| r.2).collect());
         }
-        if let Some(ref books) = effective_books {
-            for b in books {
-                params_vec.push(Box::new(b.clone()));
+
+        // Exact phrase, then the words close together, then all of them anywhere.
+        // Each step repeats verses of the one before, so read up to the end of this
+        // page and skip those. Also returns whether the exact phrase was found.
+        let need = offset.saturating_add(page_size);
+        let in_steps = |words: &[String]| -> Result<(Vec<SearchResult>, HashSet<i64>, bool)> {
+            let phrase = verse_search::phrase_query(words, whole_word);
+            let near = verse_search::near_query(words, whole_word);
+            let all = build_fts_query(&words.join(" "), whole_word);
+            let (mut out, mut seen, mut phrase_found) = (Vec::new(), HashSet::new(), false);
+            for (is_phrase, fts) in [(true, phrase), (false, near), (false, Some(all))] {
+                let Some(fts) = fts else { continue };
+                if out.len() >= need as usize {
+                    break;
+                }
+                for (id, _, r) in run(&fts, need, 0)? {
+                    if seen.insert(id) {
+                        out.push(r);
+                    }
+                }
+                phrase_found |= is_phrase && !out.is_empty();
+            }
+            Ok((out, seen, phrase_found))
+        };
+
+        let mut words = verse_search::tokens(query);
+        let (mut out, mut seen, mut phrase_found) = in_steps(&words)?;
+        let enough = |n: usize, phrase: bool, words: usize| {
+            n >= verse_search::FEW_RESULTS || (phrase && words >= 3)
+        };
+        if !whole_word && !enough(out.len(), phrase_found, words.len()) {
+            let vocabularies = self.vocabularies()?;
+            // Search reads one Bible at a time; with several, the first sets the spelling.
+            let bible = options.modules.first().and_then(|m| vocabularies.get(m));
+            if let Some(bible) = bible {
+                let every: Vec<_> = vocabularies.values().collect();
+                if out.is_empty() {
+                    if let Some(fixed) = verse_search::correct(&words, bible, &every) {
+                        words = fixed;
+                        (out, seen, phrase_found) = in_steps(&words)?;
+                        out.iter_mut().for_each(|r| r.close = true);
+                    }
+                }
+                if !enough(out.len(), phrase_found, words.len()) {
+                    let loose = verse_search::LooseQuery::new(&words, &every);
+                    if let Some(fts) = loose.fts() {
+                        let mut close: Vec<(f64, SearchResult)> =
+                            run(&fts, verse_search::CLOSE_CANDIDATES, 0)?
+                                .into_iter()
+                                .filter(|(id, _, _)| !seen.contains(id))
+                                .filter_map(|(_, text, r)| Some((loose.score(&text)?, r)))
+                                .collect();
+                        close.sort_by(|a, b| b.0.total_cmp(&a.0));
+                        close.truncate(verse_search::CLOSE_LIMIT);
+                        out.extend(
+                            close
+                                .into_iter()
+                                .map(|(_, r)| SearchResult { close: true, ..r }),
+                        );
+                    }
+                }
             }
         }
-        for (book, chapter) in &chapters {
-            params_vec.push(Box::new(book.clone()));
-            params_vec.push(Box::new(*chapter));
-        }
+        Ok(out
+            .into_iter()
+            .skip(offset as usize)
+            .take(page_size as usize)
+            .collect())
+    }
 
-        let params_refs: Vec<&dyn rusqlite::types::ToSql> =
-            params_vec.iter().map(|p| p.as_ref()).collect();
-        let rows = stmt.query_map(params_refs.as_slice(), |row| {
-            Ok(crate::types::SearchResult {
-                module_id: row.get(0)?,
-                book: row.get(1)?,
-                chapter: row.get(2)?,
-                verse: row.get(3)?,
-                text: row.get(4)?,
-                highlights: vec![],
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    /// The words of every indexed Bible, read once and kept until an index changes.
+    fn vocabularies(&self) -> Result<Arc<Vocabularies>> {
+        let mut cached = self.1.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(v) = cached.as_ref() {
+            return Ok(Arc::clone(v));
+        }
+        let mut all = Vocabularies::new();
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT module_id, content FROM verse_fts")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let module = row.get_ref(0)?.as_str().unwrap_or_default();
+            let text = row.get_ref(1)?.as_str().unwrap_or_default();
+            if !all.contains_key(module) {
+                all.insert(module.to_string(), Default::default());
+            }
+            if let Some(v) = all.get_mut(module) {
+                v.add_text(text);
+            }
+        }
+        let all = Arc::new(all);
+        *cached = Some(Arc::clone(&all));
+        Ok(all)
     }
 
     /// Delete all FTS rows for a module then insert `verses` in a single transaction.
@@ -555,6 +672,8 @@ impl Database {
             }
         }
         tx.commit()?;
+        drop(conn);
+        *self.1.lock().unwrap_or_else(|p| p.into_inner()) = None;
         Ok(())
     }
 
@@ -3831,6 +3950,7 @@ mod tests {
                     chapter_filters: None,
                     strongs_filter: None,
                     whole_word: None,
+                    forgiving: None,
                     page: None,
                     page_size: None,
                 },
@@ -3856,6 +3976,7 @@ mod tests {
                     chapter_filters: None,
                     strongs_filter: None,
                     whole_word: None,
+                    forgiving: None,
                     page: None,
                     page_size: None,
                 },
@@ -3956,6 +4077,63 @@ mod tests {
     }
 
     #[test]
+    fn forgiving_search_ranks_phrases_first_and_finds_misquotes() {
+        let (db, path) = temp_db("forgiving");
+        let v = |b: &'static str, c, n, t: &str| (b, c, n, t.to_string());
+        db.replace_module_index(
+            "KJV",
+            &[
+                v("Jeremiah", 2, 23, "I am way the way"),
+                v("John", 14, 6, "Jesus saith unto him, I am the way, the truth, and the life: no man cometh unto the Father, but by me."),
+                v("John", 3, 16, "For God so loved the world, that he gave his only begotten Son"),
+                v("John", 8, 32, "And ye shall know the truth, and the truth shall make you free."),
+                v("Psalms", 23, 1, "The LORD is my shepherd; I shall not want."),
+                v("Genesis", 1, 1, "In the beginning God created the heaven and the earth."),
+            ],
+        )
+        .unwrap();
+        let find = |q: &str, forgiving: bool, page: u32| {
+            db.search_fts(
+                q,
+                &SearchOptions {
+                    modules: vec!["KJV".to_string()],
+                    testament: None,
+                    book_filter: None,
+                    chapter_filters: None,
+                    strongs_filter: None,
+                    whole_word: None,
+                    forgiving: Some(forgiving),
+                    page: Some(page),
+                    page_size: Some(1),
+                },
+            )
+            .unwrap()
+            .first()
+            .map(|r| (format!("{} {}:{}", r.book, r.chapter, r.verse), r.close))
+        };
+        let hit = |r: &str, close| Some((r.to_string(), close));
+        assert_eq!(find("i am the way", true, 0), hit("John 14:6", false));
+        assert_eq!(find("i am the way", true, 1), hit("Jeremiah 2:23", false));
+        assert_eq!(
+            find("for god so loves the world", true, 0),
+            hit("John 3:16", true)
+        );
+        assert_eq!(
+            find("the truth shall set you free", true, 0),
+            hit("John 8:32", true)
+        );
+        assert_eq!(
+            find("the lord is my sheperd", true, 0),
+            hit("Psalms 23:1", true)
+        );
+        assert_eq!(find("purple elephants", true, 0), None);
+        // Callers that match speech or quotes still get strict results only.
+        assert_eq!(find("the truth shall set you free", false, 0), None);
+        assert_eq!(find("\"the truth shall set\"", true, 0), None);
+        cleanup(&path);
+    }
+
+    #[test]
     fn fts_search_handles_apostrophes() {
         let (db, path) = temp_db("apostrophe");
         db.replace_module_index(
@@ -3982,6 +4160,7 @@ mod tests {
                     chapter_filters: None,
                     strongs_filter: None,
                     whole_word: None,
+                    forgiving: None,
                     page: None,
                     page_size: None,
                 },

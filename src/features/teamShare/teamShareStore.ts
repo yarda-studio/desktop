@@ -201,8 +201,9 @@ export const useTeamShareStore = create<TeamShareState>()((set, get) => ({
       // 1. Send live
       appStore.setCurrentRef({ book: item.book, chapter: item.chapter, verse: item.verse });
       appStore.setVersePart(0);
-      appStore.setLiveBlack(false);
-      appStore.setLiveEmergency(false);
+      appStore.setStrongsLive(false);
+      appStore.takeLive("scripture");
+      appStore.restoreOutput();
 
       if (appStore.workspace === "presentation") {
         appStore.setView("live");

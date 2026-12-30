@@ -27,6 +27,7 @@ import {
   resetRowWeights,
   resizeAdjacentModules,
   rowJustifyClass,
+  shouldTabAskListen,
   slotPositionLabel,
   swapConsoleSlots,
   writeConsoleMergeAskListen,
@@ -184,5 +185,20 @@ describe("consoleLayout", () => {
     assert.equal(readConsoleMergeAskListen(store), true);
     assert.equal(store.getItem(MERGE_ASK_LISTEN_STORAGE_KEY), "true");
     assert.deepEqual(readConsoleSlots(store, true), ["schedule", "preview", "live", "library", "assistant", null]);
+  });
+
+  it("shares one tabbed panel between Ask and Listen only in narrow windows, when both sit in one row", () => {
+    assert.equal(shouldTabAskListen(DEFAULT_CONSOLE_SLOTS, 768), true);
+    assert.equal(shouldTabAskListen(DEFAULT_CONSOLE_SLOTS, 1024), false);
+    assert.equal(shouldTabAskListen(["ask", "preview", "live", "library", "schedule", "listen"], 768), false);
+    assert.equal(shouldTabAskListen(removeModuleFromSlots(DEFAULT_CONSOLE_SLOTS, "listen"), 768), false);
+  });
+
+  it("keeps a full row of module minimum widths within the row", () => {
+    for (const row of [["schedule", "preview", "live"], ["library", "ask", "listen"]] as const) {
+      const layouts = computeRowModuleLayouts(row, DEFAULT_CONSOLE_WEIGHTS, "fill");
+      const pct = layouts.reduce((sum, l) => sum + Number(/(\d+)%/.exec(l.minWidth)?.[1]), 0);
+      assert.ok(pct <= 95);
+    }
   });
 });

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useAppStore } from "../store/app";
 import { api, type SearchResult } from "../lib/tauri";
 import { sanitizeSnippet } from "../lib/sanitize";
+import { CloseMatchesLabel, startsCloseMatches } from "./CloseMatches";
 import SearchScopeBar from "./SearchScopeBar";
 
 interface Props {
@@ -53,7 +54,7 @@ export default function FullscreenSearchPalette({ isOpen, onClose }: Props) {
         : {};
     const timer = setTimeout(() => {
       api
-        .search(query, { modules: [primaryModule], page_size: 30, ...scopeOptions })
+        .search(query, { modules: [primaryModule], page_size: 30, forgiving: true, ...scopeOptions })
         .then((r) => {
           setResults(r);
           setActiveIdx(0);
@@ -159,8 +160,9 @@ export default function FullscreenSearchPalette({ isOpen, onClose }: Props) {
           {results.map((r, idx) => {
             const active = idx === activeIdx;
             return (
+              <Fragment key={`${r.book}-${r.chapter}-${r.verse}-${idx}`}>
+              {startsCloseMatches(results, idx) && <CloseMatchesLabel className="px-4 pt-3 pb-1" />}
               <button
-                key={`${r.book}-${r.chapter}-${r.verse}-${idx}`}
                 data-idx={idx}
                 onClick={() => navigate(r, idx)}
                 onMouseEnter={() => setActiveIdx(idx)}
@@ -176,6 +178,7 @@ export default function FullscreenSearchPalette({ isOpen, onClose }: Props) {
                   dangerouslySetInnerHTML={{ __html: sanitizeSnippet(r.text) }}
                 />
               </button>
+              </Fragment>
             );
           })}
         </div>

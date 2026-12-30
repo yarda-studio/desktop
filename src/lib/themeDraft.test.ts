@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
-  computeSongFontSize,
   contrastingMutedColor,
   contrastingTextColor,
   isLightBackground,
   resolveThemeBackgroundHex,
+  songFontRange,
 } from "./themeDraft.ts";
 
 describe("themeDraft auto-contrast helpers", () => {
@@ -45,29 +45,21 @@ describe("themeDraft auto-contrast helpers", () => {
   });
 });
 
-describe("computeSongFontSize", () => {
-  const base = {
-    font_size: 72,
-    font_scale: 1,
-    line_spacing: 0.3,
-    auto_layout: true,
-    min_font_scale: 0.6,
-    verse_box_width: 80,
-    verse_box_height: 50,
-  };
+describe("songFontRange", () => {
+  const base = { font_size: 72, font_scale: 1, auto_layout: true, min_font_scale: 0.6 };
 
-  test("scales proportionally with font_size on a 1920x1080 stage", () => {
-    const small = computeSongFontSize("Praise the Lord", { ...base, font_size: 48 }, { w: 1920, h: 1080 });
-    const large = computeSongFontSize("Praise the Lord", { ...base, font_size: 96 }, { w: 1920, h: 1080 });
-    assert.equal(Math.round(small), 48);
-    assert.equal(Math.round(large), 96);
+  test("follows font_size, scaled to the stage", () => {
+    assert.equal(songFontRange({ ...base, font_size: 48 }, 1080).target, 48);
+    assert.equal(songFontRange({ ...base, font_size: 96 }, 1080).target, 96);
+    assert.equal(songFontRange({ ...base, font_size: 96 }, 540).target, 48);
   });
 
-  test("respects auto_layout toggle when text is larger than the box", () => {
-    const text = "Amazing grace, how sweet the sound\nThat saved a wretch like me\nI once was lost, but now am found\nWas blind, but now I see";
-    const fitted = computeSongFontSize(text, { ...base, font_size: 120, auto_layout: true }, { w: 1920, h: 1080 });
-    const exact = computeSongFontSize(text, { ...base, font_size: 120, auto_layout: false }, { w: 1920, h: 1080 });
-    assert.ok(fitted < exact);
-    assert.equal(Math.round(exact), 120);
+  test("lets auto-fit shrink to the theme's smallest size, and not at all when it is off", () => {
+    assert.deepEqual(songFontRange({ ...base, font_size: 100 }, 1080), { target: 100, min: 60 });
+    assert.deepEqual(songFontRange({ ...base, font_size: 100, auto_layout: false }, 1080), { target: 100, min: 100 });
+  });
+
+  test("falls back to a readable size without a theme", () => {
+    assert.equal(songFontRange(null, 1080).target, 72);
   });
 });

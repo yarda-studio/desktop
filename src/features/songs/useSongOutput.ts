@@ -1,9 +1,7 @@
-import { useEffect } from "react";
 import { useAppStore } from "../../store/app";
 import { selectEffectiveSongTheme } from "../../store/slices/presentationThemeSlice";
-import { useWebOutput } from "../remote/webOutput";
 import { useOutputState } from "../../hooks/useOutputState";
-import { emitPresentation, type PresentState, type SongSlidePayload } from "../../lib/presentation";
+import type { PresentState, SongSlidePayload } from "../../lib/presentation";
 import { useSongsLive } from "./liveStore";
 
 /** A full output state carrying `slide`, with the rest filled from the app's current presentation settings. */
@@ -29,22 +27,9 @@ export function liveSlidePayload(live: ReturnType<typeof useSongsLive.getState>[
   };
 }
 
-/**
- * Pushes the live song slide to the output window whenever it (or blackout /
- * emergency / theme) changes. Mounted only while the Songs tab is open; going
- * back to Scriptures lets that screen's own sync take the output back.
- */
-export function useSongOutput() {
+/** The output state for the live song slide, or null when no song is live. */
+export function useLiveSongState(): PresentState | null {
   const live = useSongsLive((s) => s.live);
-  const presentationActive = useAppStore((s) => s.presentationActive);
-  const webOutputEnabled = useWebOutput((s) => s.status.enabled);
-  const outputActive = presentationActive || webOutputEnabled;
   const state = useSongPresentState(liveSlidePayload(live), liveNext(live));
-
-  useEffect(() => {
-    if (!outputActive || !live) return;
-    emitPresentation(state);
-    // `state` is rebuilt every render; its inputs are what matter.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [outputActive, live, state.black, state.emergency, state.presentationTheme, state.displayPrefs]);
+  return live ? state : null;
 }

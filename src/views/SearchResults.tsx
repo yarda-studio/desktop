@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useAppStore } from "../store/app";
 import { api, type SearchResult } from "../lib/tauri";
 import { sanitizeSnippet } from "../lib/sanitize";
+import { CloseMatchesLabel, startsCloseMatches } from "../components/CloseMatches";
 import SearchScopeBar from "../components/SearchScopeBar";
 
 export default function SearchResults() {
@@ -30,7 +31,7 @@ export default function SearchResults() {
     const timer = setTimeout(() => {
       setLoading(true);
       api
-        .search(searchQuery, { modules: [primaryModule], ...scopeOptions })
+        .search(searchQuery, { modules: [primaryModule], forgiving: true, ...scopeOptions })
         .then((r) => {
           setResults(r);
           setCurrentSearchResults(r);
@@ -113,8 +114,9 @@ export default function SearchResults() {
           {!loading && results.length > 0 && (
             <div data-tour="search-results" className="space-y-2">
               {results.map((r, i) => (
+                <Fragment key={i}>
+                {startsCloseMatches(results, i) && <CloseMatchesLabel className="pt-2" />}
                 <button
-                  key={i}
                   onClick={() => navigateTo(r, i)}
                   className="w-full text-left p-4 transition-colors ctl rounded-xl"
                 >
@@ -126,6 +128,7 @@ export default function SearchResults() {
                     dangerouslySetInnerHTML={{ __html: sanitizeSnippet(r.text) }}
                   />
                 </button>
+                </Fragment>
               ))}
             </div>
           )}

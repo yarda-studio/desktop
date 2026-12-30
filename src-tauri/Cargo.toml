@@ -1,6 +1,6 @@
 [package]
 name = "yarda"
-version = "0.8.2"
+version = "0.9.0"
 description = "Yarda — desktop Bible study app"
 authors = []
 license = "MIT"
@@ -79,4 +79,4 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # NDI output captures the presentation window via Win32 GDI PrintWindow on Windows.
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Power", "Win32_UI_WindowsAndMessaging"] }

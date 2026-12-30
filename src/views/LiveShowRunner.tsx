@@ -3,11 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore, itemEndVerse, serviceItemLabel, type VerseRef, type ServiceItem } from "../store/app";
 import { api, type TextSpan } from "../lib/tauri";
 import { useChapterData } from "../hooks/useChapterData";
-import { usePresentationSync } from "../hooks/usePresentationSync";
-import { measureVersePartsDOM, sliceSpansForPart, PART_LABELS } from "../lib/verseSplit";
+import { useVerseSplitter } from "../hooks/useVerseSplitter";
+import { sliceSpansForPart, PART_LABELS } from "../lib/verseSplit";
 import { animateScrollBy } from "../lib/animateScroll";
 import { contentStrongs } from "../lib/strongsMarkers";
-import { FONT_FAMILY_CSS } from "../components/VersePanes";
 import StrongsSheet from "../components/StrongsSheet";
 import StrongsOutputActions from "../features/strongs/StrongsOutputActions";
 import { openStrongs } from "../features/strongs/openStrongs";
@@ -15,13 +14,13 @@ import { isLookedUpWord } from "../features/strongs/strongsVerse";
 import ErrorBoundary from "../components/ErrorBoundary";
 import PlanSection from "../features/plan/PlanSection";
 import OutputStrip from "../features/songs/OutputStrip";
-import { liveDisplayPrefs, liveFontSize, liveSafeMargin, relativeReferenceReservedHeight } from "../lib/liveText";
 import OutputPreview from "../components/OutputPreview";
+import { LiveNotice, OnAir, useCoverText } from "../components/LiveStatus";
 import { addVerseToPlan } from "../features/plan/addToPlan";
-import { reportVerseParts, verseKey } from "../features/plan/verseParts";
-import { registerScriptureStepper } from "../features/remote/registry";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { usePresentationStage } from "../hooks/usePresentationStage";
 import { useTeamShareStore } from "../features/teamShare";
+import { UNCOVERED } from "../lib/livePayload";
 import type { PresentState } from "../lib/presentation";
 import TranslationBar from "../components/TranslationBar";
 import PresentationSearchBar, { type PresentationSearchBarHandle } from "../components/PresentationSearchBar";
@@ -48,6 +47,9 @@ import {
   activeModules,
   activeModulesInRow,
   availableModuleIds,
+  mergeSlotsAskListen,
+  shouldTabAskListen,
+  TAB_ASK_LISTEN_BELOW,
   computeRowModuleLayouts,
   missingModules,
   resetRowWeights,
@@ -81,6 +83,7 @@ export default function LiveShowRunner() {
     presentationActive,
     parallelModule, parallelMode, selectedStrongs, strongsGroup, strongsSource, displayPrefs, readingFontSize,
     activePresentationTheme,
+    liveSource, liveTextHidden, liveLogo, logoImage,
     liveBlack, liveEmergency,
     liveHistory, pushLiveHistory, popLiveHistory,
     versePart, setVersePart,
@@ -161,7 +164,7 @@ export default function LiveShowRunner() {
 
   // Vertical split between top (3 up) and bottom (3 down) rows persists across restarts.
   const bottomH = useResizable({
-    storageKey: "scriptura.live.bottomHeight", initial: Math.round(window.innerHeight * 0.42), min: 140, axis: "y", invert: true,
+    storageKey: "scriptura.live.bottomHeight", initial: Math.round(window.innerHeight * 0.42), min: 140, axis: "y", invert: true, proportional: true,
     max: () => Math.max(180, window.innerHeight - 240),
   });
   const [narrowModule, setNarrowModule] = useState<ConsoleModuleId>("preview");
@@ -330,55 +333,8 @@ export default function LiveShowRunner() {
   const { chapter: previewChapter, parallelChapter: previewParallelChapter } = useChapterData(primaryModule, previewRef.book, previewRef.chapter, parallelMode, parallelModule);
   const { chapter: liveChapter, parallelChapter: liveParallelChapter } = useChapterData(primaryModule, currentRef.book, currentRef.chapter, parallelMode, parallelModule);
 
-  // Splits verse text into presentation-sized parts by measuring against the
-  // actual presentation box dimensions — same approach as ReadingView.tsx, so
-  // this console and the output screen always agree on where a verse splits.
-  const splitBox = useMemo(() => {
-    const ctx = displayPrefs.presentationContext ?? 1;
-    const theme = activePresentationTheme;
-    const live = liveDisplayPrefs(displayPrefs, theme);
-    const hPadPct = liveSafeMargin(theme);
-    const screenW = stage.w;
-    const screenH = stage.h;
-
-    let boxW: number;
-    let boxH: number;
-    if (parallelMode && parallelModule) {
-      // Two columns on the output (see ContextLayout in PresentationView): each
-      // verse gets half the safe width, less the gap between them.
-      const gap = ctx === 1 ? 64 : 48;
-      boxW = (((100 - 2 * hPadPct) / 100) * screenW - gap) / 2;
-      boxH = ctx === 1 ? screenH - 80 : screenH * (ctx === 3 ? 0.5 : 0.6);
-    } else if (ctx === 1 && theme) {
-      // A filled verse box is drawn with 1.2% padding each side (see FreeformVerseLayout).
-      boxW = (theme.verse_box_width / 100) * screenW * (theme.verse_box_fill ? 0.976 : 1);
-      const rawH = (theme.verse_box_height / 100) * screenH;
-      boxH = rawH - relativeReferenceReservedHeight(theme, rawH);
-    } else if (ctx === 2 || ctx === 3) {
-      boxW = ((100 - 2 * hPadPct) / 100) * screenW;
-      boxH = screenH * (ctx === 3 ? 0.5 : 0.6);
-    } else {
-      boxW = ((100 - 2 * hPadPct - 6) / 100) * screenW;
-      boxH = screenH * 0.75;
-    }
-
-    // Live text is styled by the theme alone (see lib/liveText.ts), so the
-    // split here is measured with the same font the output window will use.
-    const fontFamily = FONT_FAMILY_CSS[live.fontFamily] ?? FONT_FAMILY_CSS.system;
-    return {
-      boxW, boxH,
-      style: {
-        fontFamily,
-        fontSizePx: liveFontSize(theme) * (theme?.font_scale ?? 1),
-        lineHeight: 1 + live.lineSpacing,
-        fontWeight: theme?.text_font_weight ?? 600,
-        textAlign: live.textAlign,
-        letterSpacing: `${live.letterSpacing * 0.1}em`,
-      },
-    };
-  }, [displayPrefs, activePresentationTheme, stage.w, stage.h, parallelMode, parallelModule]);
-
-  const splitParts = useCallback((text: string) => measureVersePartsDOM(text.trim(), splitBox.boxW, splitBox.boxH, splitBox.style), [splitBox]);
+  // The same splitter the publisher uses, so this console and the output always agree on where a verse splits.
+  const splitParts = useVerseSplitter(stage);
 
   const previewPartsMap = useMemo(() => {
     const map = new Map<number, string[]>();
@@ -426,6 +382,7 @@ export default function LiveShowRunner() {
     // Sending a verse by hand means "show this": take a Strong's lookup off the output, or the
     // verse would go out unseen. Live Listen's own sends leave the operator's lookup up.
     if (!opts?.keepLookup) useAppStore.getState().setStrongsLive(false);
+    useAppStore.getState().takeLive("scripture");
     const sameVerse = sameRef(ref, currentRef);
     if (sameVerse && part === versePart) return;
     if (!sameVerse) pushLiveHistory(currentRef);
@@ -655,11 +612,19 @@ export default function LiveShowRunner() {
 
   const goBack = useCallback(() => {
     useLiveListenStore.getState().markManualNavigation();
+    const app = useAppStore.getState();
+    // A song or slide went up over the verse: going back means that verse, not the one before it.
+    if (app.liveSource !== "scripture") {
+      app.takeLive("scripture");
+      return;
+    }
     const prev = popLiveHistory();
     if (!prev) return;
-    useAppStore.getState().setStrongsLive(false);
+    app.setStrongsLive(false);
+    app.takeLive("scripture");
     setCurrentRef(prev);
-  }, [popLiveHistory, setCurrentRef]);
+    setVersePart(0);
+  }, [popLiveHistory, setCurrentRef, setVersePart]);
 
   // Steps by verse inside the current chapter, crossing into the adjacent
   // chapter at either boundary rather than stopping dead at verse 1 / the
@@ -750,6 +715,14 @@ export default function LiveShowRunner() {
     setSelectedRange({ start: ref.verse, end });
     setActiveSlideIndex(0);
   }, [cancelPendingClickSettle]);
+
+  // Another panel (the queue drawer, a Strong's cross-reference) asked to see a verse.
+  const previewRequest = useAppStore((s) => s.previewRequest);
+  useEffect(() => {
+    if (!previewRequest) return;
+    navigatePreview(previewRequest);
+    useAppStore.getState().requestPreview(null);
+  }, [previewRequest, navigatePreview]);
 
   const applySplitExpand = useCallback((verseNum: number, book: string, chapter: number) => {
     const parts = previewPartsMap.get(verseNum) ?? [];
@@ -911,7 +884,7 @@ export default function LiveShowRunner() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [stepQueue, stepVerse, stepVerseRange, stepChapter, goLive, goBack, addSelectedToQueue]);
 
-  // Exactly what usePresentationSync sends the output window.
+  // What useLiveOutput sends the output while scripture is live.
   const outputState: PresentState = useMemo(() => ({
     book: currentRef.book,
     chapter: currentRef.chapter,
@@ -929,8 +902,10 @@ export default function LiveShowRunner() {
     presentationTheme: activePresentationTheme,
     black: liveBlack,
     emergency: liveEmergency,
+    hideText: liveTextHidden,
+    logo: liveLogo ? { image: logoImage } : null,
     versePart: displayPrefs.splitLongVerses ? versePart : undefined,
-  }), [currentRef, primaryModule, parallelModule, parallelMode, selectedStrongs, strongsGroup, strongsSource, strongsLive, strongsPage, strongsDoc, displayPrefs, readingFontSize, activePresentationTheme, liveBlack, liveEmergency, versePart]);
+  }), [currentRef, primaryModule, parallelModule, parallelMode, selectedStrongs, strongsGroup, strongsSource, strongsLive, strongsPage, strongsDoc, displayPrefs, readingFontSize, activePresentationTheme, liveBlack, liveEmergency, liveTextHidden, liveLogo, logoImage, versePart]);
 
   // What the Preview Output thumbnail shows: the previewed slide,
   // laid out exactly as it would go out (never black/emergency).
@@ -942,8 +917,7 @@ export default function LiveShowRunner() {
       book: sRef.book,
       chapter: sRef.chapter,
       verse: sRef.verse,
-      black: false,
-      emergency: false,
+      ...UNCOVERED,
       versePart: displayPrefs.splitLongVerses ? sPart : undefined,
       // While a lookup is open the Preview column is showing it, so its
       // thumbnail shows that page whether or not it is live yet.
@@ -955,7 +929,9 @@ export default function LiveShowRunner() {
     };
   }, [outputState, currentPreviewSlide, previewRef, previewPart, displayPrefs.splitLongVerses, selectedStrongs, strongsGroup, strongsSource, strongsPage, strongsDoc]);
 
-  const liveText = verseText(liveChapter?.verses, currentRef.verse);
+  // Until the live verse's own chapter has loaded, liveChapter is still the previous one.
+  const chapterLoaded = liveChapter?.book === currentRef.book && liveChapter?.chapter === currentRef.chapter;
+  const liveText = chapterLoaded ? verseText(liveChapter?.verses, currentRef.verse) : "";
   const listenNotification = useLiveListenStore((s) => s.notificationItem);
   const listenDetectionMode = useLiveListenStore((s) => s.detectionMode);
   const dismissListenNotification = useLiveListenStore((s) => s.dismissNotification);
@@ -964,50 +940,6 @@ export default function LiveShowRunner() {
     [displayPrefs.splitLongVerses, splitParts, liveText],
   );
   const liveSplit = liveParts.length > 1;
-  // Tell the service plan how many parts this verse has so it can step through them.
-  // Only once the chapter on screen is the live one: until then the text (and so the count) is the previous chapter's.
-  const livePartCount = liveParts.length;
-  const chapterLoaded = liveChapter?.book === currentRef.book && liveChapter?.chapter === currentRef.chapter;
-  // The output shows exactly these parts, so it can never split a verse differently from this console.
-  usePresentationSync({
-    presentationActive, primaryModule, currentRef, parallelModule, parallelMode,
-    selectedStrongs, strongsGroup, strongsSource, displayPrefs, readingFontSize,
-    presentationTheme: activePresentationTheme,
-    black: liveBlack, emergency: liveEmergency,
-    versePart: displayPrefs.splitLongVerses ? versePart : undefined,
-    verseParts: displayPrefs.splitLongVerses && chapterLoaded ? liveParts : undefined,
-  });
-  useEffect(() => {
-    if (chapterLoaded) reportVerseParts(verseKey(currentRef), livePartCount);
-  }, [currentRef, livePartCount, chapterLoaded]);
-
-  // The phone remote steps the *live* verse: through its split parts first, then
-  // to the neighbouring verse (crossing into the adjacent chapter at either end).
-  const stepLiveVerse = useCallback(async (delta: 1 | -1) => {
-    if (delta > 0 && versePart < liveParts.length - 1) { setVersePart(versePart + 1); return; }
-    if (delta < 0 && versePart > 0) { setVersePart(versePart - 1); return; }
-    if (!liveChapter || !primaryModule) return;
-    const idx = liveChapter.verses.findIndex((v) => v.verse === currentRef.verse);
-    const target = liveChapter.verses[idx + delta];
-    if (idx >= 0 && target) {
-      pushLiveHistory(currentRef);
-      setCurrentRef({ ...currentRef, verse: target.verse });
-      setVersePart(0);
-      return;
-    }
-    const chapterNum = currentRef.chapter + delta;
-    if (chapterNum < 1) return;
-    try {
-      const ch = await api.getChapter(primaryModule, currentRef.book, chapterNum);
-      if (ch.verses.length === 0) return;
-      pushLiveHistory(currentRef);
-      setCurrentRef({ book: currentRef.book, chapter: chapterNum, verse: ch.verses[delta > 0 ? 0 : ch.verses.length - 1].verse });
-      setVersePart(0);
-    } catch {
-      // Past the start or end of the book — nothing to step into.
-    }
-  }, [versePart, liveParts.length, liveChapter, primaryModule, currentRef, pushLiveHistory, setCurrentRef, setVersePart]);
-  useEffect(() => registerScriptureStepper(stepLiveVerse), [stepLiveVerse]);
 
   // Keep Live Listen synchronized with what is currently loaded on air and queued in the plan.
   useEffect(() => {
@@ -1042,6 +974,8 @@ export default function LiveShowRunner() {
         sendLive({ book: item.book, chapter: item.chapter, verse: item.verse }, 0, { keepLookup: true });
       },
       onFollowStep(step, followRef) {
+        // Following the reader must not move the verse underneath a song or slide.
+        if (useAppStore.getState().liveSource !== "scripture") return;
         const matchesLive =
           !followRef || (followRef.book === currentRef.book && followRef.chapter === currentRef.chapter);
         if (matchesLive) {
@@ -1100,6 +1034,10 @@ export default function LiveShowRunner() {
             useAssistantDock.getState().openTab("listen");
             s.setPanelOpen(true);
           }
+        } else if (!app.consoleEditMode && shouldTabAskListen(app.consoleSlots, window.innerWidth)) {
+          const listenShown = useAssistantDock.getState().mode === "listen";
+          useAssistantDock.getState().openTab(listenShown ? "ask" : "listen");
+          s.setPanelOpen(!listenShown);
         } else if (app.consoleSlots.includes("listen")) {
           app.removeConsoleModule("listen");
           s.setPanelOpen(false);
@@ -1110,7 +1048,9 @@ export default function LiveShowRunner() {
       } else if (e.code === "KeyG") {
         e.preventDefault();
         app.addConsoleModule(app.consoleMergeAskListen ? "assistant" : "listen");
-        if (app.consoleMergeAskListen) useAssistantDock.getState().openTab("listen");
+        if (app.consoleMergeAskListen || shouldTabAskListen(useAppStore.getState().consoleSlots, window.innerWidth)) {
+          useAssistantDock.getState().openTab("listen");
+        }
         s.setPanelOpen(true);
         void s.capture10sAndSearch();
       } else if (e.code === "KeyM" && s.listening) {
@@ -1129,20 +1069,25 @@ export default function LiveShowRunner() {
     };
   }, []);
 
+  const narrowWindow = useMediaQuery(`(max-width: ${TAB_ASK_LISTEN_BELOW - 0.02}px)`);
   const listenActive = useLiveListenStore((s) => s.listening);
   const listenPaused = useLiveListenStore((s) => s.paused);
   const listenStandby = useLiveListenStore((s) => s.standbyArmed);
 
-  const overridden = liveBlack || liveEmergency;
+  const overridden = useCoverText() !== null;
   // A Strong's lookup is being shown on the output: the Live column mirrors it (instead of the live verse)
   // so the operator can see what is on air and step its pages from here.
   const lookupPreviewed = !!selectedStrongs && !!strongsDoc && strongsDoc.pages.length > 0;
+  const lookupCovers = useAppStore((st) => st.sourceBeforeStrongs);
   const strongsOnAir = strongsLive && !!selectedStrongs && !!strongsDoc && strongsDoc.pages.length > 0;
   const layout = columnLayoutClasses("preview", splitConsoleColumns);
 
-  const topEntries = activeModulesInRow(consoleSlots, "top");
-  const bottomEntries = activeModulesInRow(consoleSlots, "bottom");
-  const allActive = activeModules(consoleSlots);
+  // In a narrow window Ask and Listen share one tabbed panel; the saved layout is left as it is.
+  const tabAskListen = narrowWindow && !consoleEditMode && shouldTabAskListen(consoleSlots, 0);
+  const shownSlots = tabAskListen ? mergeSlotsAskListen(consoleSlots, true) : consoleSlots;
+  const topEntries = activeModulesInRow(shownSlots, "top");
+  const bottomEntries = activeModulesInRow(shownSlots, "bottom");
+  const allActive = activeModules(shownSlots);
   const availableIds = availableModuleIds(consoleMergeAskListen);
   const missing = missingModules(consoleSlots, consoleMergeAskListen);
   const effectiveNarrowModule: ConsoleModuleId = allActive.some((m) => m.moduleId === narrowModule)
@@ -1439,7 +1384,7 @@ export default function LiveShowRunner() {
                 </button>
                 <button
                   onClick={goBack}
-                  disabled={liveHistory.length === 0}
+                  disabled={liveHistory.length === 0 && liveSource === "scripture"}
                   className="p-1 ctl rounded-md text-on-surface disabled:opacity-40 disabled:cursor-not-allowed"
                   title="Return to the previously-live verse (Backspace)"
                   aria-label="Return to the previously live verse"
@@ -1449,7 +1394,7 @@ export default function LiveShowRunner() {
                 <button
                   data-tour="live-golive"
                   onClick={goLive}
-                  disabled={!strongsOnAir && (currentPreviewSlide ? (sameRef(currentPreviewSlide.ref, currentRef) && currentPreviewSlide.part === versePart) : (sameRef(previewRef, currentRef) && previewPart === versePart))}
+                  disabled={liveSource === "scripture" && !strongsOnAir && (currentPreviewSlide ? (sameRef(currentPreviewSlide.ref, currentRef) && currentPreviewSlide.part === versePart) : (sameRef(previewRef, currentRef) && previewPart === versePart))}
                   className="flex items-center gap-1 px-[var(--c-golive-px,12px)] !min-h-0 h-[var(--c-golive-h,32px)] rounded-md btn-primary font-body-ui !text-[length:var(--c-golive-text,13px)] font-bold disabled:opacity-40 disabled:cursor-not-allowed transition-opacity"
                   title="Send the previewed verse live (Enter, or double-click it)"
                   aria-label="Go Live"
@@ -1641,23 +1586,12 @@ export default function LiveShowRunner() {
             >
               {makeGrip("live", slotIndex)}
               <h2 className="font-body-ui text-[length:var(--c-hdr-text,13px)] font-bold text-on-surface">Live</h2>
-              {presentationActive && (
-                <span className="flex items-center gap-1 font-body-ui font-medium text-[11.5px] text-error">
-                  <span className="w-1.5 h-1.5 rounded-full bg-error animate-pulse" />
-                  On air
-                </span>
-              )}
+              <OnAir source="scripture" />
               {consoleEditMode && <div className="ml-auto">{makeRemove("live")}</div>}
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto p-[var(--c-list-pad,10px)] flex flex-col gap-[var(--c-list-gap,6px)]">
-              {overridden && (
-                <div className="px-2.5 py-1.5 text-center ctl rounded-lg">
-                  <p className="font-body-ui text-[11.5px] text-on-surface-variant">
-                    {liveEmergency ? "Standby screen is showing on the output." : "Output is cut to black."}
-                  </p>
-                </div>
-              )}
+              <LiveNotice source="scripture" />
               {strongsOnAir && strongsDoc ? (
                 <>
                   <style>{`.strongs-card .sref{color:rgb(var(--col-primary))}.strongs-card b{font-weight:700}`}</style>
@@ -1665,12 +1599,12 @@ export default function LiveShowRunner() {
                     <span className="material-symbols-outlined !text-[16px] text-primary shrink-0" aria-hidden="true">menu_book</span>
                     <div className="min-w-0 flex-1">
                       <p className="font-body-ui text-[length:var(--c-card-title,12px)] font-bold text-primary truncate">Strong's {strongsDoc.number} is on the output</p>
-                      <p className="font-body-ui text-[11px] text-on-surface-variant truncate">{slideLabel(currentRef, liveSplit ? versePart : null, primaryModule)} returns when you clear it</p>
+                      <p className="font-body-ui text-[11px] text-on-surface-variant truncate">{lookupCovers === "song" ? "The song" : lookupCovers === "slide" ? "The slide" : slideLabel(currentRef, liveSplit ? versePart : null, primaryModule)} returns when you clear it</p>
                     </div>
                     <button
                       onClick={() => useAppStore.getState().setStrongsLive(false)}
                       className="ctl rounded-md px-2 py-0.5 font-body-ui text-[11.5px] font-bold text-on-surface shrink-0"
-                      title="Take the lookup off the output and go back to the live verse"
+                      title="Take the lookup off the output and go back to what was live"
                     >
                       Clear
                     </button>
@@ -1707,8 +1641,8 @@ export default function LiveShowRunner() {
                     key={i}
                     role="button"
                     tabIndex={0}
-                    onClick={() => setVersePart(i)}
-                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setVersePart(i); } }}
+                    onClick={() => sendLive(currentRef, i)}
+                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); sendLive(currentRef, i); } }}
                     className={`flex items-start gap-[var(--c-card-gap,10px)] px-[var(--c-card-px,12px)] py-[var(--c-card-py,8px)] rounded-lg border transition-colors cursor-pointer select-none ${
                       active ? "row-selected border-primary/30" : "border-outline-variant/60 hover:bg-surface-container-low"
                     } ${overridden ? "opacity-50" : ""}`}
@@ -1731,7 +1665,7 @@ export default function LiveShowRunner() {
               label={strongsOnAir && strongsDoc ? `Strong's ${strongsDoc.number} — ${strongsDoc.lemma}` : slideLabel(currentRef, liveSplit ? versePart : null, primaryModule)}
               slide={strongsOnAir && strongsDoc ? Math.min(strongsPage, strongsDoc.pages.length - 1) : Math.min(versePart, liveParts.length - 1)}
               slides={strongsOnAir && strongsDoc ? strongsDoc.pages.length : liveParts.length}
-              onSlide={(n) => (strongsOnAir ? useAppStore.getState().setStrongsPage(n) : setVersePart(n))}
+              onSlide={(n) => (strongsOnAir ? useAppStore.getState().setStrongsPage(n) : sendLive(currentRef, n))}
               stage={stage}
             >
               <OutputPreview state={outputState} chapter={liveChapter} parallelChapter={liveParallelChapter} stage={stage} outputOpen={presentationActive} showCountdown />
@@ -1762,8 +1696,8 @@ export default function LiveShowRunner() {
                   <span className="material-symbols-outlined text-[16px]">chevron_right</span>
                 </button>
               </div>
-              <div className="hidden sm:block w-px h-4 bg-outline-variant shrink-0" />
-              <div data-tour="live-search" className="flex-1 min-w-[100px] max-w-3xl">
+              <div className="hidden lg:block w-px h-4 bg-outline-variant shrink-0" />
+              <div data-tour="live-search" className="flex-1 min-w-[230px] max-w-3xl">
                 <PresentationSearchBar
                   ref={searchBarRef}
                   baseRef={previewRef}
@@ -2068,6 +2002,7 @@ export default function LiveShowRunner() {
             flexGrow: lay.flexGrow,
             flexShrink: lay.flexShrink,
             flexBasis: lay.flexBasis,
+            minWidth: lay.minWidth,
           };
           return (
             <div key={entry.slotIndex} className="contents">

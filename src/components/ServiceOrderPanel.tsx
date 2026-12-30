@@ -10,7 +10,7 @@ export default function ServiceOrderPanel() {
     removeFromServiceOrder,
     reorderServiceOrder,
     clearServiceOrder,
-    setCurrentRef,
+    requestPreview,
     setView,
     currentRef,
     presentationThemes,
@@ -23,8 +23,9 @@ export default function ServiceOrderPanel() {
   const dragNodeRef = useRef<HTMLDivElement | null>(null);
 
   function navigateTo(item: ServiceItem) {
-    setCurrentRef({ book: item.book, chapter: item.chapter, verse: item.verse });
-    setView("reading");
+    // Only shown while presenting, where the current verse is the live one: preview it, never send it.
+    requestPreview({ book: item.book, chapter: item.chapter, verse: item.verse });
+    setView("live");
     setServiceOrderOpen(false);
   }
 

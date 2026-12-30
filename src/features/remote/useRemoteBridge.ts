@@ -10,6 +10,7 @@ import { stripRichTags } from "../songs/richText";
 import { remoteApi, type RemoteAction } from "./api";
 import { runRemoteCommand } from "./commands";
 import { useRemoteStore } from "./remoteStore";
+import { phoneTarget, usePhoneTab } from "./target";
 
 const ACTIONS: readonly string[] = [
   "next",
@@ -51,7 +52,12 @@ function useLiveVerseText(enabled: boolean): string {
  */
 export function useRemoteBridge() {
   const enabled = useRemoteStore((s) => s.status.enabled);
-  const view = useAppStore((s) => s.view);
+  const openView = useAppStore((s) => s.view);
+  const source = useAppStore((s) => s.liveSource);
+  const phoneTab = usePhoneTab((s) => s.tab);
+  const view = phoneTarget(source, openView, phoneTab);
+  const hidden = useAppStore((s) => s.liveTextHidden);
+  const logo = useAppStore((s) => s.liveLogo);
   const black = useAppStore((s) => s.liveBlack);
   const emergency = useAppStore((s) => s.liveEmergency);
   const ref = useAppStore((s) => s.currentRef);
@@ -65,6 +71,9 @@ export function useRemoteBridge() {
   const verseText = useLiveVerseText(enabled && view === "live");
 
   useEffect(() => { void useRemoteStore.getState().refresh(); }, []);
+
+  // Once the operator moves to another tab, the phone's own choice of tab is over.
+  useEffect(() => { if (phoneTab && phoneTab !== openView) usePhoneTab.setState({ tab: null }); }, [phoneTab, openView]);
 
   useEffect(() => {
     const unlisten = listen<string>("remote-command", (e) => {
@@ -93,10 +102,10 @@ export function useRemoteBridge() {
       text = verseText;
     }
     const snapshot = {
-      tab, label, text, black, emergency,
+      tab, label, text, black, emergency, hidden, logo,
       timer: { status: timerStatus, title: timerTitle, endsAt: timerEndsAt, remainingMs: timerRemaining, configured: true },
     };
     const id = setTimeout(() => { remoteApi.publishState(JSON.stringify(snapshot)).catch(() => {}); }, 80);
     return () => clearTimeout(id);
-  }, [enabled, view, black, emergency, ref, songLive, slideLive, slideLivePage, timerStatus, timerTitle, timerEndsAt, timerRemaining, verseText]);
+  }, [enabled, view, black, emergency, hidden, logo, ref, songLive, slideLive, slideLivePage, timerStatus, timerTitle, timerEndsAt, timerRemaining, verseText]);
 }

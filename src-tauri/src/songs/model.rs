@@ -57,6 +57,12 @@ pub struct SongSummary {
     pub remote_version: i64,
     pub source_hymn_id: Option<String>,
     pub source_hymn_hash: Option<String>,
+    /// How well it matched the search: 1 exact phrase, 2 repeated phrase,
+    /// 3 all words, 4 typos; 0 when not searching.
+    pub match_rank: u8,
+    /// Lyrics of a search result, so the UI can show the line that matched.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub match_sections: Vec<SongSection>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

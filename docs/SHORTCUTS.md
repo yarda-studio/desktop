@@ -12,7 +12,7 @@ Every keyboard shortcut and mouse gesture in the app, what it does, and when it 
 **Workspaces.** The app has two workspaces (Settings → Workspace):
 
 - **Study** is the reading experience: top bar, side nav and reading view.
-- **Presentation** adds the live-show tools: the top bar with LIVE / BLACK / CLEAR, the Live Show console and the service queue.
+- **Presentation** adds the live-show tools: the top bar with LIVE / BLACK / HIDE TEXT / LOGO / RESTORE, the Live Show console and the service queue.
 
 Some shortcuts only exist in one of them.
 
@@ -27,6 +27,8 @@ Defined in `src/components/PresentationTopBar.tsx`. These work from anywhere in 
 | Keys | Action | Active when |
 |---|---|---|
 | `C` | Toggle BLACK: cut the output to a plain black screen and back | Not typing in a text field. No modifier held |
+| `T` | Toggle HIDE TEXT: take the words off and keep the background | Not typing in a text field. No modifier held |
+| `L` | Toggle LOGO: show the church logo (opens Outputs to choose one if none is set) | Not typing in a text field. No modifier held |
 | `Mod+Shift+E` | Toggle the emergency "One moment please" standby screen. It overrides black and live content | Always |
 | `Mod+Q` | Add the previewed verse or selected scripture range to the schedule | Always |
 | `Mod+Shift+Q` | Open or close the service queue drawer | Always |
@@ -169,10 +171,10 @@ Turn it on from the Remote button in the presentation top bar. A phone on the sa
 
 | Phone button | Same as | Notes |
 |---|---|---|
-| Next / Back | `Page Down` / `Page Up` in Songs and Slides, `→` / `←` then Go in the Live Show | Steps the live content, not the preview |
+| Next / Back | `Page Down` / `Page Up` in Songs and Slides, `→` / `←` then Go in the Live Show | Steps what is on the output, whichever tab the operator has open. After the phone switches tab, it steps that tab |
 | Black | `C` | |
 | Standby | `Mod+Shift+E` | |
-| Clear | CLEAR in the top bar | |
+| Restore | RESTORE in the top bar | Lifts black, hidden text, logo and standby |
 | Timer Start / Pause / Reset | The Timer panel | |
 
 ---
@@ -260,6 +262,7 @@ Defined in `src/components/VersePanes.tsx` and `src/components/VerseSplitPanel.t
 | `Alt+H` | History | History |
 | `Esc` | Close panels / exit fullscreen | Close panels |
 | `C` | none | Black out the output |
+| `T` / `L` | none | Hide the text / show the logo |
 | `Enter` | none | Send the previewed verse live |
 
 ---

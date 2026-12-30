@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useAppStore } from "../../store/app";
 import { slidesApi, type SlideDoc, type SlideSummary } from "./api";
 import { clampIndex, stepWithin } from "./pages";
 
@@ -40,6 +41,9 @@ interface LiveState {
 async function persist(ids: number[]) {
   try { await slidesApi.setSchedule(ids); } catch (e) { console.error("[slides] failed to save schedule", e); }
 }
+
+/** Showing a slide or page is what puts Slides on the output. */
+const takeOutput = () => useAppStore.getState().takeLive("slide");
 
 // Guards against rapid clicks resolving an older preview fetch after a newer one.
 let previewSeq = 0;
@@ -140,7 +144,9 @@ export const useSlidesLive = create<LiveState>((set, get) => ({
     }
     if (id !== undefined && get().previewId !== id) return;
     const { previewSlide, previewPage } = get();
-    if (previewSlide) set({ live: previewSlide, livePage: previewPage });
+    if (!previewSlide) return;
+    set({ live: previewSlide, livePage: previewPage });
+    takeOutput();
   },
 
   stepLive: async (delta) => {
@@ -149,6 +155,7 @@ export const useSlidesLive = create<LiveState>((set, get) => ({
       const within = stepWithin(livePage, live.pages.length, delta);
       if (within !== null) {
         set({ livePage: within });
+        takeOutput();
         return;
       }
     }
@@ -160,12 +167,16 @@ export const useSlidesLive = create<LiveState>((set, get) => ({
     // Preview and live are set together so the output never flashes the wrong page.
     await get().preview(next.id, delta < 0 ? Number.MAX_SAFE_INTEGER : 0);
     const { previewSlide, previewPage } = get();
-    if (previewSlide?.id === next.id) set({ live: previewSlide, livePage: previewPage });
+    if (previewSlide?.id !== next.id) return;
+    set({ live: previewSlide, livePage: previewPage });
+    takeOutput();
   },
 
   setLivePage: (page) => {
     const { live } = get();
-    if (live) set({ livePage: clampIndex(page, live.pages.length) });
+    if (!live) return;
+    set({ livePage: clampIndex(page, live.pages.length) });
+    takeOutput();
   },
 
   clearLive: () => set({ live: null, livePage: 0 }),

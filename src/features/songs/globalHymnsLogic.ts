@@ -374,6 +374,11 @@ function tokenSimilarityWithMask(qt: string, qMask: number, wt: string, wMask: n
   return 0;
 }
 
+/** How alike a typed word and a song word are, 0..1; both already normalized. */
+export function tokenSimilarity(token: string, word: string): number {
+  return tokenSimilarityWithMask(token, wordBitMask(token), word, wordBitMask(word));
+}
+
 /** Strict exact/prefix match with no edit distance (for high-precision tiers). */
 function fieldHasStrictToken(qt: string, field: PreparedField): boolean {
   const words = field.words;
@@ -459,6 +464,51 @@ function hymnContainsFuzzyToken(qt: string, qMask: number, p: PreparedHymn): boo
   return false;
 }
 
+/**
+ * Drop back-to-back repeats: "even me even me" -> "even me". People type a refrain
+ * the way it is sung, while hymnals often print the repeated line only once.
+ */
+export function collapseRepeats(tokens: string[]): string[] {
+  const out: string[] = [];
+  for (const t of tokens) {
+    out.push(t);
+    for (let len = 1; len * 2 <= out.length; len++) {
+      const a = out.length - len * 2;
+      const b = out.length - len;
+      let same = true;
+      for (let i = 0; i < len && same; i++) same = out[a + i] === out[b + i];
+      if (same) {
+        out.length = b;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** Phrase match that must start on a word, so "even me" is not found in "seven men". */
+function hasPhrase(norm: string, qNorm: string): boolean {
+  return norm.startsWith(qNorm) || norm.includes(` ${qNorm}`);
+}
+
+function countPhrase(norm: string, qNorm: string): number {
+  return ` ${norm}`.split(` ${qNorm}`).length - 1;
+}
+
+/**
+ * Rank a hymn that contains the whole query as a phrase. Loose title words earn
+ * nothing here (a title with just "me" says little about "even me"); a phrase that
+ * keeps coming back is a refrain, which is what people remember and type.
+ */
+function scorePhraseHit(p: PreparedHymn, qNorm: string): number {
+  let total = 0;
+  if (p.title.norm === qNorm) total += 100;
+  else if (p.title.norm.startsWith(qNorm)) total += 80;
+  else if (hasPhrase(p.title.norm, qNorm)) total += 60;
+  if (hasPhrase(p.secondary.norm, qNorm)) total += 16;
+  return total + Math.min(countPhrase(p.lyrics.norm, qNorm), 8) * 4;
+}
+
 interface ParsedQuery {
   qNorm: string;
   tokens: string[];
@@ -504,12 +554,20 @@ function scorePreparedHymn(p: PreparedHymn, pq: ParsedQuery): number {
   return total;
 }
 
-/** Lightweight relevance score for ranking a title (e.g. when merging local and global search hits). */
+/**
+ * Lightweight relevance score for ranking a title (e.g. when merging local and global search hits).
+ * A multi-word query must appear in the title as a phrase (typos allowed): sharing only
+ * a word like "me" must not lift a title above a real lyric match.
+ */
 export function scoreTitleForQuery(title: string, query: string): number {
-  const pq = parseSearchQuery(query);
-  if (!pq) return 0;
+  const full = parseSearchQuery(query);
+  if (!full) return 0;
   const field = buildField(title);
   if (!field.norm) return 0;
+  const pq = hasPhrase(field.norm, full.qNorm)
+    ? full
+    : (parseSearchQuery(collapseRepeats(full.tokens).join(" ")) ?? full);
+  if (pq.tokens.length >= 2 && !fieldHasOrderedNearPhrase(pq.tokens, pq.masks, field)) return 0;
 
   let tokenSum = 0;
   let matched = 0;
@@ -542,11 +600,12 @@ function matchTier(p: PreparedHymn, pq: ParsedQuery): 0 | 1 | 2 | 3 | 4 {
 
   // Tier 1: exact consecutive phrase match in any primary field.
   // (Handles single words cleanly and locks multi-word lyric searches onto exact quotes.)
+  const contains = (norm: string) => (multiWord ? hasPhrase(norm, qNorm) : norm.includes(qNorm));
   if (
-    p.title.norm.includes(qNorm) ||
-    p.secondary.norm.includes(qNorm) ||
-    p.meta.norm.includes(qNorm) ||
-    p.lyrics.norm.includes(qNorm)
+    contains(p.title.norm) ||
+    contains(p.secondary.norm) ||
+    contains(p.meta.norm) ||
+    contains(p.lyrics.norm)
   ) {
     // For single short words (<4 chars), require exact/prefix token match rather than inner substring.
     if (multiWord || qNorm.length >= 4) return 1;
@@ -594,12 +653,39 @@ function matchTier(p: PreparedHymn, pq: ParsedQuery): 0 | 1 | 2 | 3 | 4 {
   return 4;
 }
 
-export function searchGlobalHymns(hymns: GlobalHymn[], query: string): GlobalHymn[] {
-  const pq = parseSearchQuery(query);
-  if (!pq) return hymns;
+export interface RankedHymn {
+  hymn: GlobalHymn;
+  /** 1 exact phrase, 2 near or repeated phrase, 3 all words, 4 typos; 0 when not searching. */
+  matchRank: number;
+}
 
+export function searchGlobalHymns(hymns: GlobalHymn[], query: string): GlobalHymn[] {
+  return rankGlobalHymns(hymns, query).map((r) => r.hymn);
+}
+
+export function rankGlobalHymns(hymns: GlobalHymn[], query: string): RankedHymn[] {
+  const pq = parseSearchQuery(query);
+  if (!pq) return hymns.map((hymn) => ({ hymn, matchRank: 0 }));
+
+  // A repeated refrain: hymns printing the repeat come first, then those printing it once.
+  const collapsed = collapseRepeats(pq.tokens);
+  if (collapsed.length < pq.tokens.length) {
+    const withRepeat = hymns.filter((h) => hasPhrase(prepareHymn(h).allText, pq.qNorm));
+    const exact = rankParsed(withRepeat, pq).filter((r) => r.matchRank === 1);
+    // "holy holy holy" must not widen to every song that says "holy".
+    if (collapsed.length === 1 && exact.length > 0) return exact;
+    const seen = new Set(exact.map((r) => r.hymn));
+    const once = parseSearchQuery(collapsed.join(" "));
+    const rest = once ? rankParsed(hymns, once).filter((r) => !seen.has(r.hymn)) : [];
+    return [...exact, ...rest.map((r) => ({ ...r, matchRank: Math.max(2, r.matchRank) }))];
+  }
+  return rankParsed(hymns, pq);
+}
+
+function rankParsed(hymns: GlobalHymn[], pq: ParsedQuery): RankedHymn[] {
   const isSpecificQuery = pq.tokens.length >= 2 || pq.qNorm.length >= 10;
-  const tiers: Array<Array<{ hymn: GlobalHymn; score: number; idx: number }>> = [
+  type Hit = RankedHymn & { score: number; idx: number };
+  const tiers: Hit[][] = [
     [],
     [], // 1: exact phrase
     [], // 2: ordered near-phrase
@@ -616,11 +702,13 @@ export function searchGlobalHymns(hymns: GlobalHymn[], query: string): GlobalHym
     if (isSpecificQuery && tier > 1 && tiers[1].length > 0) continue;
     if (isSpecificQuery && tier > 2 && tiers[2].length > 0) continue;
     if (isSpecificQuery && tier > 3 && tiers[3].length > 0) continue;
-    const score = scorePreparedHymn(p, pq);
-    if (score > 0) tiers[tier].push({ hymn: h, score, idx: i });
+    const score =
+      tier === 1 && pq.tokens.length >= 2 ? scorePhraseHit(p, pq.qNorm) : scorePreparedHymn(p, pq);
+    // A phrase found only in the author or tags scores 0 but is still an exact match.
+    if (score > 0 || tier === 1) tiers[tier].push({ hymn: h, matchRank: tier, score, idx: i });
   }
 
-  let selected: Array<{ hymn: GlobalHymn; score: number; idx: number }>;
+  let selected: Hit[];
   if (isSpecificQuery) {
     // Return only the strongest non-empty tier so long lyric queries never drown
     // exact phrase matches in hundreds of unrelated bag-of-words or fuzzy hits.
@@ -638,7 +726,7 @@ export function searchGlobalHymns(hymns: GlobalHymn[], query: string): GlobalHym
     if (b.score !== a.score) return b.score - a.score;
     return a.idx - b.idx;
   });
-  return selected.map((entry) => entry.hymn);
+  return selected.map(({ hymn, matchRank }) => ({ hymn, matchRank }));
 }
 
 export function splitCatalog(all: GlobalHymn[]): {

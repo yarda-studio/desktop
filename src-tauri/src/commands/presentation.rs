@@ -61,12 +61,16 @@ const OUTPUT_WINDOWS: [&str; 2] = ["presentation", "stage"];
 /// Run `script` in every open output window. eval() is used rather than events
 /// because macOS throttles JS delivery in unfocused WKWebViews (see relay_presentation).
 fn eval_in_output_windows(app: &AppHandle, script: &str) -> std::result::Result<(), String> {
+    // A window that fails must not keep the other one from updating.
+    let mut result = Ok(());
     for label in OUTPUT_WINDOWS {
         if let Some(window) = app.get_webview_window(label) {
-            window.eval(script).map_err(|e| e.to_string())?;
+            if let Err(e) = window.eval(script) {
+                result = Err(e.to_string());
+            }
         }
     }
-    Ok(())
+    result
 }
 
 /// Start the thread that tells the output windows the time while a countdown
@@ -163,6 +167,8 @@ pub struct MonitorInfo {
     /// Physical px per CSS px — `width`/`height` are physical, the page lays out in CSS px.
     pub scale_factor: f64,
     pub is_primary: bool,
+    /// The display the operator's console window is on.
+    pub is_console: bool,
 }
 
 #[tauri::command]
@@ -171,6 +177,10 @@ pub async fn list_monitors(app: AppHandle) -> std::result::Result<Vec<MonitorInf
     let monitors = window.available_monitors().map_err(|e| e.to_string())?;
     let primary_pos = window
         .primary_monitor()
+        .map_err(|e| e.to_string())?
+        .map(|m| *m.position());
+    let console_pos = window
+        .current_monitor()
         .map_err(|e| e.to_string())?
         .map(|m| *m.position());
 
@@ -189,6 +199,7 @@ pub async fn list_monitors(app: AppHandle) -> std::result::Result<Vec<MonitorInf
                 height: size.height,
                 scale_factor: m.scale_factor(),
                 is_primary: primary_pos == Some(pos),
+                is_console: console_pos == Some(pos),
             }
         })
         .collect())
@@ -236,21 +247,243 @@ fn configure_offscreen_tool_window(window: &tauri::WebviewWindow) {
     }
 }
 
+/// Where the full-screen output belongs, so it can be put back when its display returns.
+#[derive(Clone, Debug, PartialEq)]
+struct Display {
+    name: Option<String>,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    /// Physical px per logical px, which everything above is measured in.
+    scale: f64,
+}
+
+impl From<&tauri::Monitor> for Display {
+    fn from(m: &tauri::Monitor) -> Self {
+        Display {
+            name: m.name().cloned(),
+            x: m.position().x,
+            y: m.position().y,
+            width: m.size().width,
+            height: m.size().height,
+            scale: m.scale_factor(),
+        }
+    }
+}
+
+impl Display {
+    /// This display's top-left corner. macOS reports it scaled by the display's own
+    /// factor but would apply it with the window's, landing a window from a Retina
+    /// laptop at half the distance to a projector, so there it is given unscaled.
+    fn origin(&self) -> tauri::Position {
+        let physical = tauri::PhysicalPosition::new(self.x, self.y);
+        if cfg!(target_os = "macos") {
+            physical.to_logical::<f64>(self.scale).into()
+        } else {
+            physical.into()
+        }
+    }
+
+    fn extent(&self) -> tauri::Size {
+        let physical = tauri::PhysicalSize::new(self.width, self.height);
+        if cfg!(target_os = "macos") {
+            physical.to_logical::<f64>(self.scale).into()
+        } else {
+            physical.into()
+        }
+    }
+}
+
+/// The display the full-screen output is on. None while it is closed, windowed or virtual.
+#[derive(Default)]
+pub struct OutputDisplay(Mutex<Option<PlacedOutput>>);
+
+#[derive(Clone)]
+struct PlacedOutput {
+    display: Display,
+    /// The display is unplugged and the window is hidden until it comes back.
+    lost: bool,
+}
+
+/// The display to use for an output that was on `wanted`: that one, or the only
+/// one with its name. An output whose display was lost also accepts the single
+/// other display that turns up, since a replugged projector can get a new name.
+/// `console` is the operator's own display, which is never taken.
+fn find_output_display(
+    wanted: &Display,
+    lost: bool,
+    available: &[Display],
+    console: Option<&Display>,
+) -> Option<Display> {
+    let others: Vec<&Display> = available.iter().filter(|d| Some(*d) != console).collect();
+    let same_name: Vec<&&Display> = others
+        .iter()
+        .filter(|d| d.name.is_some() && d.name == wanted.name)
+        .collect();
+    let found = same_name
+        .iter()
+        .find(|d| d.x == wanted.x && d.y == wanted.y)
+        .or(if same_name.len() == 1 {
+            same_name.first()
+        } else {
+            None
+        })
+        .map(|d| (**d).clone());
+    found.or_else(|| match others.as_slice() {
+        [only] if lost => Some((*only).clone()),
+        _ => None,
+    })
+}
+
+/// Cover `display` completely with the output window.
+fn cover_display(window: &tauri::WebviewWindow, display: &Display) -> tauri::Result<()> {
+    // Windows and Linux: leave full screen first, or the window cannot change display.
+    #[cfg(not(target_os = "macos"))]
+    if window.is_fullscreen().unwrap_or(false) {
+        window.set_fullscreen(false)?;
+    }
+    window.set_position(display.origin())?;
+    window.set_size(display.extent())?;
+    #[cfg(not(target_os = "macos"))]
+    window.set_fullscreen(true)?;
+    // macOS full screen can black out the operator's display (when displays share
+    // one Space), so there the window simply sits above the menu bar and Dock.
+    #[cfg(target_os = "macos")]
+    {
+        let w = window.clone();
+        window.run_on_main_thread(move || {
+            if let Ok(ptr) = w.ns_window() {
+                // One above NSStatusWindowLevel, which is itself above the menu bar.
+                const ABOVE_MENU_BAR: isize = 26;
+                // SAFETY: Tauri hands out the window's own NSWindow, valid while `w` is open, on the main thread.
+                let ns_window = unsafe { &*(ptr as *const objc2_app_kit::NSWindow) };
+                ns_window.setLevel(ABOVE_MENU_BAR);
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// Watch for the output's display being unplugged. The system would move the
+/// full-screen window onto the operator's display and bury the console, so it is
+/// hidden instead, and put back when the display returns.
+pub fn spawn_display_watcher(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let state = app.state::<OutputDisplay>();
+        let Some(placed) = crate::lock_unpoisoned(&state.0).clone() else {
+            continue;
+        };
+        let (Some(output), Some(main)) = (
+            app.get_webview_window("presentation"),
+            app.get_webview_window("main"),
+        ) else {
+            continue;
+        };
+        let Ok(monitors) = main.available_monitors() else {
+            continue;
+        };
+        let available: Vec<Display> = monitors.iter().map(Display::from).collect();
+        let console = main
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(|m| Display::from(&m));
+        let found = find_output_display(&placed.display, placed.lost, &available, console.as_ref());
+
+        let next = match found {
+            Some(display) if placed.lost || display != placed.display => {
+                if cover_display(&output, &display).is_err() || output.show().is_err() {
+                    continue; // try again on the next pass
+                }
+                PlacedOutput {
+                    display,
+                    lost: false,
+                }
+            }
+            // The operator dragged the console onto the output's display: that is not a lost display.
+            None if !placed.lost && !available.contains(&placed.display) => {
+                let _ = output.hide();
+                PlacedOutput {
+                    lost: true,
+                    ..placed.clone()
+                }
+            }
+            _ => continue,
+        };
+        // Closed or moved by the operator while this pass ran: their choice stands.
+        let mut current = crate::lock_unpoisoned(&state.0);
+        if current.as_ref().map(|c| &c.display) != Some(&placed.display) {
+            continue;
+        }
+        if next.lost != placed.lost {
+            let _ = app.emit("presentation-display", !next.lost);
+        }
+        *current = Some(next);
+    });
+}
+
+fn build_output_window(
+    app: &AppHandle,
+    fullscreen: bool,
+) -> std::result::Result<tauri::WebviewWindow, String> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+    let window =
+        WebviewWindowBuilder::new(app, "presentation", WebviewUrl::App("index.html".into()))
+            .title("Yarda Live")
+            .inner_size(1024.0, 640.0)
+            .background_color(tauri::window::Color(0, 0, 0, 255))
+            .decorations(!fullscreen)
+            .shadow(!fullscreen)
+            // Taking the focus would send the operator's next key presses to the output.
+            .focused(false)
+            .visible_on_all_workspaces(fullscreen)
+            .initialization_script("window.__SCRIPTURA_PRESENTATION__ = true;")
+            .build()
+            .map_err(|e| e.to_string())?;
+
+    // The operator can also close a windowed output with its own close button.
+    let app_for_close = app.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { .. } = event {
+            *crate::lock_unpoisoned(&app_for_close.state::<OutputDisplay>().0) = None;
+            let _ = app_for_close.emit("presentation-closed", ());
+        }
+    });
+    Ok(window)
+}
+
+/// Close the output window, if there is one, and wait until its label is free again.
+async fn remove_output_window(app: &AppHandle) -> std::result::Result<(), String> {
+    *crate::lock_unpoisoned(&app.state::<OutputDisplay>().0) = None;
+    let Some(window) = app.get_webview_window("presentation") else {
+        return Ok(());
+    };
+    // destroy() rather than close(): the output is being replaced, not stopped.
+    window.destroy().map_err(|e| e.to_string())?;
+    for _ in 0..100 {
+        if app.get_webview_window("presentation").is_none() {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    Err("the previous output window did not close".into())
+}
+
 #[tauri::command]
 pub async fn open_presentation_window(
     app: AppHandle,
     mode: State<'_, VirtualOutputMode>,
     monitor_index: Option<usize>,
+    fullscreen: bool,
 ) -> std::result::Result<(), String> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
 
     let invisible = mode.0.load(Ordering::Acquire);
 
-    // If already open, focus only when visible on a physical monitor.
-    if let Some(w) = app.get_webview_window("presentation") {
-        if !invisible {
-            let _ = w.set_focus();
-        }
+    if invisible && app.get_webview_window("presentation").is_some() {
         return Ok(());
     }
 
@@ -283,48 +516,45 @@ pub async fn open_presentation_window(
         return Ok(());
     }
 
-    let target_monitor = monitor_index.and_then(|idx| {
+    // Already open: this is a move to another display or another window style.
+    remove_output_window(&app).await?;
+
+    let monitor = monitor_index.and_then(|idx| {
         app.get_webview_window("main")
             .and_then(|w| w.available_monitors().ok())
             .and_then(|monitors| monitors.into_iter().nth(idx))
     });
-
-    // A normal, decorated, resizable window rather than OS fullscreen — a
-    // borderless fullscreen window is the standard reason capture tools like
-    // OBS's Window Capture fail to enumerate or correctly bind to a window on
-    // Windows. Decorated + maximized behaves like any ordinary app window
-    // (title bar, restore/maximize button, movable, resizable) that an
-    // operator can drag onto a second display and maximize themselves, while
-    // still landing there automatically by default.
-    let window =
-        WebviewWindowBuilder::new(&app, "presentation", WebviewUrl::App("index.html".into()))
-            .title("Yarda Live")
-            .inner_size(1024.0, 640.0)
-            .initialization_script("window.__SCRIPTURA_PRESENTATION__ = true;")
-            .build()
-            .map_err(|e| e.to_string())?;
-
-    if let Some(monitor) = target_monitor {
-        let _ = window.set_position(tauri::Position::Physical(*monitor.position()));
-        // A short delay before maximizing gives the window manager time to
-        // actually finish moving the window first — without it, the OS can
-        // maximize onto whichever screen the window appeared to be on *before*
-        // the move finished (the same race we previously hit with fullscreen).
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    if monitor_index.is_some() && monitor.is_none() {
+        return Err("that display is no longer connected".into());
     }
-    let _ = window.maximize();
 
-    // Now that the window has a real title bar (see above), the operator can
-    // close it with the native close button, not just Scriptura's own "Stop
-    // presentation" toggle. Either path ends up here, so the main window's
-    // "LIVE" state doesn't go stale regardless of which one was used.
-    let app_for_close = app.clone();
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { .. } = event {
-            let _ = app_for_close.emit("presentation-closed", ());
+    match monitor {
+        Some(monitor) if fullscreen => {
+            let display = Display::from(&monitor);
+            let window = build_output_window(&app, true)?;
+            if let Err(e) = cover_display(&window, &display) {
+                let _ = window.destroy();
+                return Err(e.to_string());
+            }
+            *crate::lock_unpoisoned(&app.state::<OutputDisplay>().0) = Some(PlacedOutput {
+                display,
+                lost: false,
+            });
         }
-    });
-
+        // An ordinary decorated window. Capture tools such as OBS's Window Capture
+        // often cannot see a borderless full-screen window on Windows, so this stays
+        // available, and it is what a single-display computer gets.
+        monitor => {
+            let window = build_output_window(&app, false)?;
+            if let Some(monitor) = monitor {
+                let _ = window.set_position(Display::from(&monitor).origin());
+                // The window manager needs a moment to finish the move, or it can
+                // maximize onto the display the window was on before.
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            let _ = window.maximize();
+        }
+    }
     Ok(())
 }
 
@@ -363,7 +593,7 @@ pub async fn open_stage_window(
         .map_err(|e| e.to_string())?;
 
     if let Some(monitor) = target_monitor {
-        let _ = window.set_position(tauri::Position::Physical(*monitor.position()));
+        let _ = window.set_position(Display::from(&monitor).origin());
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     let _ = window.maximize();
@@ -386,4 +616,181 @@ pub async fn close_stage_window(app: AppHandle) -> std::result::Result<(), Strin
         w.close().map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Holds the request that keeps the computer and its displays awake.
+#[derive(Default)]
+pub struct KeepAwake(Mutex<Option<awake::Guard>>);
+
+/// Keep the computer and its displays from sleeping while the output is in use.
+#[tauri::command]
+pub fn set_keep_awake(enabled: bool, state: State<'_, KeepAwake>) -> Result<(), String> {
+    let mut guard = crate::lock_unpoisoned(&state.0);
+    if !enabled {
+        *guard = None;
+    } else if guard.is_none() {
+        *guard = Some(awake::Guard::new()?);
+    }
+    Ok(())
+}
+
+/// Sleep prevention that lasts as long as the `Guard` does.
+mod awake {
+    /// macOS: the system's own `caffeinate`, tied to this process so it cannot outlive the app.
+    #[cfg(target_os = "macos")]
+    pub struct Guard(std::process::Child);
+
+    #[cfg(target_os = "macos")]
+    impl Guard {
+        pub fn new() -> Result<Self, String> {
+            std::process::Command::new("/usr/bin/caffeinate")
+                .args(["-d", "-i", "-w", &std::process::id().to_string()])
+                .spawn()
+                .map(Guard)
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Windows: the request belongs to the thread that made it, so one thread holds it until told to stop.
+    #[cfg(target_os = "windows")]
+    pub struct Guard(#[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+    #[cfg(target_os = "windows")]
+    impl Guard {
+        pub fn new() -> Result<Self, String> {
+            use windows::Win32::System::Power::{
+                SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+            };
+            let (stop, stopped) = std::sync::mpsc::channel::<()>();
+            std::thread::Builder::new()
+                .name("keep-awake".into())
+                .spawn(move || {
+                    // SAFETY: a plain system call with constant flags.
+                    unsafe {
+                        SetThreadExecutionState(
+                            ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
+                        );
+                    }
+                    // Returns when the guard, and with it the sender, is dropped.
+                    let _ = stopped.recv();
+                    // SAFETY: as above.
+                    unsafe {
+                        SetThreadExecutionState(ES_CONTINUOUS);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(Guard(stop))
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    pub struct Guard;
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    impl Guard {
+        pub fn new() -> Result<Self, String> {
+            Err("keeping the computer awake is not supported on this system".into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find_output_display, Display};
+
+    fn display(name: &str, x: i32) -> Display {
+        Display {
+            name: Some(name.into()),
+            x,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale: 1.0,
+        }
+    }
+
+    /// A 2x display starting 1512 points to the right.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn placement_uses_the_displays_own_scale() {
+        let retina = Display {
+            x: 3024,
+            width: 3840,
+            height: 2160,
+            scale: 2.0,
+            ..display("Projector", 0)
+        };
+        assert_eq!(
+            retina.origin(),
+            tauri::LogicalPosition::new(1512.0, 0.0).into()
+        );
+        assert_eq!(
+            retina.extent(),
+            tauri::LogicalSize::new(1920.0, 1080.0).into()
+        );
+    }
+
+    #[test]
+    fn a_connected_display_is_found_even_after_it_moves() {
+        let laptop = display("Laptop", 0);
+        let moved = display("Projector", -1920);
+        let found = find_output_display(
+            &display("Projector", 1920),
+            false,
+            &[laptop.clone(), moved.clone()],
+            Some(&laptop),
+        );
+        assert_eq!(found, Some(moved));
+    }
+
+    #[test]
+    fn an_unplugged_display_never_falls_back_to_the_console() {
+        let laptop = display("Laptop", 0);
+        for lost in [false, true] {
+            let found = find_output_display(
+                &display("Projector", 1920),
+                lost,
+                std::slice::from_ref(&laptop),
+                Some(&laptop),
+            );
+            assert_eq!(found, None);
+        }
+    }
+
+    #[test]
+    fn a_replugged_projector_is_accepted_under_a_new_name() {
+        let laptop = display("Laptop", 0);
+        let renamed = display("DISPLAY3", 1920);
+        let all = [laptop.clone(), renamed.clone()];
+        let wanted = display("DISPLAY2", 1920);
+        assert_eq!(
+            find_output_display(&wanted, true, &all, Some(&laptop)),
+            Some(renamed)
+        );
+        // While nothing has been lost, another display is not taken over.
+        assert_eq!(
+            find_output_display(&wanted, false, &all, Some(&laptop)),
+            None
+        );
+    }
+
+    #[test]
+    fn two_displays_with_one_name_are_told_apart_by_position() {
+        let laptop = display("Laptop", 0);
+        let left = display("Projector", -1920);
+        let right = display("Projector", 1920);
+        let all = [laptop.clone(), left, right.clone()];
+        assert_eq!(
+            find_output_display(&right, false, &all, Some(&laptop)),
+            Some(right)
+        );
+    }
 }

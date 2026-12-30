@@ -398,86 +398,70 @@ export function LiveListenPanel({
     }
   };
 
+  const hasStatusStrip =
+    listening ||
+    standbyArmed ||
+    monitorEnabled ||
+    isOmtDeviceId(deviceId) ||
+    isNdiDeviceId(deviceId);
+
   return (
     <div
       className={
         embedded
-          ? "flex-1 min-h-0 overflow-hidden px-[var(--c-list-pad,12px)] py-[var(--c-list-pad,12px)] flex flex-col gap-[var(--c-list-gap,8px)]"
-          : "shrink-0 border-b border-outline-variant/50 bg-surface-container-low/90 px-3 py-2 flex flex-col gap-1.5"
+          ? "ll-wrap flex-1 min-h-0 overflow-hidden px-[var(--c-list-pad,12px)] py-[var(--c-list-pad,12px)] flex flex-col gap-[var(--c-list-gap,8px)]"
+          : "ll-wrap shrink-0 border-b border-outline-variant/50 bg-surface-container-low/90 px-3 py-2 flex flex-col gap-1.5"
       }
     >
       {/* ── Primary Compact Bar ── */}
-      <div className="shrink-0 flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => (listening ? void stop() : void start())}
-          disabled={starting}
-          className={`flex items-center gap-1.5 px-2.5 h-7 rounded-md font-body-ui text-[12px] font-bold transition-colors disabled:opacity-50 shrink-0 ${
-            listening
-              ? "bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/40 hover:bg-red-500/20"
-              : "btn-primary"
-          }`}
-        >
-          <span className="material-symbols-outlined text-[15px]">
-            {listening ? "stop_circle" : "mic"}
-          </span>
-          <span>{starting ? "Connecting..." : listening ? "Stop" : "Start Listening"}</span>
-        </button>
-
-        {(!listening || recording10s) && (
+      <div className="ll-bar shrink-0">
+        <div className="ll-primary">
           <button
             type="button"
-            onClick={() => void capture10sAndSearch()}
+            onClick={() => (listening ? void stop() : void start())}
             disabled={starting}
-            className={`flex items-center gap-1 px-2 h-7 rounded-md border font-body-ui text-[11.5px] font-semibold transition-colors disabled:opacity-50 shrink-0 ${
-              recording10s
-                ? "border-primary/60 bg-primary/15 text-primary animate-pulse"
-                : "border-outline-variant/60 ctl text-on-surface-variant hover:text-on-surface"
+            className={`ll-start-btn flex items-center gap-1.5 px-2.5 h-7 !min-h-0 rounded-md font-body-ui !text-[12px] font-bold whitespace-nowrap transition-colors disabled:opacity-50 shrink-0 ${
+              listening
+                ? "bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/40 hover:bg-red-500/20"
+                : "btn-primary"
             }`}
-            title="Listen for up to 10 seconds (or check the last 10 seconds) to quickly find a verse"
           >
-            <span className="material-symbols-outlined text-[14px]">
-              {recording10s ? "manage_search" : "timer_10"}
+            <span className="material-symbols-outlined text-[15px]">
+              {listening ? "stop_circle" : "mic"}
             </span>
-            <span>{recording10s ? `Find (${recording10sRemaining}s)` : "10s"}</span>
+            <span>{starting ? "Connecting..." : listening ? "Stop" : "Start Listening"}</span>
           </button>
-        )}
 
-        {(listening || standbyArmed || monitorEnabled) && (
-          <div
-            className="w-10 h-1.5 rounded-full bg-surface-container-highest overflow-hidden border border-outline-variant/40 shrink-0"
-            title={
-              monitorEnabled && !listening
-                ? "Audio monitor signal level"
-                : standbyArmed && !listening
-                  ? "Smart Listen sleep buffer level (active locally, 0 data sent until you click Listen)"
-                  : paused
-                    ? "Muted"
-                    : isOmtDeviceId(deviceId)
-                      ? "OMT LAN input level"
-                      : isNdiDeviceId(deviceId)
-                        ? "NDI LAN input level"
-                        : "Microphone input level"
-            }
-          >
-            <div
-              className={`h-full transition-[width] duration-75 ${
-                paused && !monitorEnabled ? "bg-amber-500/50" : "bg-emerald-500"
+          {(!listening || recording10s) && (
+            <button
+              type="button"
+              onClick={() => void capture10sAndSearch()}
+              disabled={starting}
+              className={`flex items-center gap-1 px-2 h-7 rounded-md border font-body-ui text-[11.5px] font-semibold whitespace-nowrap transition-colors disabled:opacity-50 shrink-0 ${
+                recording10s
+                  ? "border-primary/60 bg-primary/15 text-primary animate-pulse"
+                  : "border-outline-variant/60 ctl text-on-surface-variant hover:text-on-surface"
               }`}
-              style={{ width: `${!paused || monitorEnabled ? meterPct : 0}%` }}
-            />
-          </div>
-        )}
+              title="Listen for up to 10 seconds (or check the last 10 seconds) to quickly find a verse"
+            >
+              <span className="material-symbols-outlined text-[14px]">
+                {recording10s ? "manage_search" : "timer_10"}
+              </span>
+              <span>{recording10s ? `Find (${recording10sRemaining}s)` : "10s"}</span>
+            </button>
+          )}
+        </div>
 
         <button
           type="button"
           onClick={() => void setMonitorEnabled(!monitorEnabled)}
-          className={`flex items-center gap-1 px-2 h-7 rounded-md border font-body-ui text-[11.5px] font-semibold transition-colors shrink-0 ${
+          className={`ll-monitor flex items-center justify-center gap-1 h-7 rounded-md border font-body-ui text-[11.5px] font-semibold whitespace-nowrap transition-colors shrink-0 ${
             monitorEnabled
               ? "border-primary/50 bg-primary/12 text-primary"
               : "border-outline-variant/60 ctl text-on-surface-variant hover:text-on-surface"
           }`}
           aria-pressed={monitorEnabled}
+          aria-label={monitorEnabled ? "Mute audio monitoring" : "Monitor incoming audio"}
           title={
             monitorEnabled
               ? "Audio monitoring ON — click to mute local playback"
@@ -487,56 +471,31 @@ export function LiveListenPanel({
           <span className="material-symbols-outlined text-[14px]">
             {monitorEnabled ? "headphones" : "headset_off"}
           </span>
-          <span className="hidden sm:inline">Monitor</span>
+          <span className="ll-monitor-label">Monitor</span>
         </button>
 
-        {isOmtDeviceId(deviceId) && (
-          <span
-            className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-metadata-mono text-[10px] font-semibold uppercase shrink-0"
-            title="Receiving audio over LAN via Open Media Transport (OMT)"
-          >
-            OMT
-          </span>
-        )}
-
-        {isNdiDeviceId(deviceId) && (
-          <span
-            className="px-1.5 py-0.5 rounded bg-sky-500/12 text-sky-700 dark:text-sky-300 font-metadata-mono text-[10px] font-semibold uppercase shrink-0"
-            title="Receiving audio over LAN via NDI"
-          >
-            NDI
-          </span>
-        )}
-
-        {listening && activeEngineLabel && (
-          <span
-            className="px-1.5 py-0.5 rounded bg-primary/10 text-primary font-metadata-mono text-[10px] font-semibold uppercase shrink-0"
-            title={`Active speech engine: ${activeEngineLabel}`}
-          >
-            {activeEngineLabel}
-          </span>
-        )}
-
-        <div className="ml-auto flex items-center gap-1 shrink-0">
+        <div className="ll-utils shrink-0">
           {canUndoLive && onUndoLive && (
             <button
               type="button"
               onClick={onUndoLive}
-              className="flex items-center gap-1 px-1.5 h-7 rounded-md border border-outline-variant/60 ctl text-on-surface font-body-ui text-[11px] font-semibold"
+              aria-label="Revert the previous Live verse"
+              className="flex items-center justify-center gap-1 min-w-7 px-1.5 h-7 rounded-md border border-outline-variant/60 ctl text-on-surface font-body-ui text-[11px] font-semibold whitespace-nowrap"
               title="Revert the previous Live verse"
             >
               <span className="material-symbols-outlined text-[14px]">undo</span>
-              <span className="hidden xl:inline">Undo</span>
+              <span className="ll-undo-label">Undo</span>
             </button>
           )}
           {(transcriptEntries.length > 0 || strongsCue) && (
             <button
               type="button"
+              aria-label="Clear live transcript and highlights"
               onClick={() => {
                 setClickedHighlights({});
                 clearDetections();
               }}
-              className="w-7 h-7 flex items-center justify-center rounded-md ctl text-on-surface-variant hover:text-on-surface"
+              className="w-7 h-7 flex items-center justify-center rounded-md border border-outline-variant/60 ctl text-on-surface-variant hover:text-on-surface"
               title="Clear live transcript and highlights"
             >
               <span className="material-symbols-outlined text-[15px]">cleaning_services</span>
@@ -545,6 +504,7 @@ export function LiveListenPanel({
           <button
             type="button"
             aria-expanded={showControls}
+            aria-label={showControls ? "Hide listen settings" : "Show listen settings"}
             onClick={() => {
               const next = !showControls;
               setShowControls(next);
@@ -562,8 +522,9 @@ export function LiveListenPanel({
           {!embedded && (
             <button
               type="button"
+              aria-label="Collapse Live Listen panel"
               onClick={() => setPanelOpen(false)}
-              className="w-7 h-7 flex items-center justify-center rounded-md ctl text-on-surface-variant hover:text-on-surface"
+              className="w-7 h-7 flex items-center justify-center rounded-md border border-outline-variant/60 ctl text-on-surface-variant hover:text-on-surface"
               title="Collapse Live Listen panel"
             >
               <span className="material-symbols-outlined text-[15px]">close</span>
@@ -571,6 +532,66 @@ export function LiveListenPanel({
           )}
         </div>
       </div>
+
+      {/* ── Live Signal & Source Status Strip ── */}
+      {hasStatusStrip && (
+        <div className="shrink-0 flex items-center gap-2 min-h-[18px]">
+          {(listening || standbyArmed || monitorEnabled) && (
+            <div
+              className="flex-1 min-w-[48px] h-1.5 rounded-full bg-surface-container-highest overflow-hidden border border-outline-variant/40"
+              title={
+                monitorEnabled && !listening
+                  ? "Audio monitor signal level"
+                  : standbyArmed && !listening
+                    ? "Smart Listen sleep buffer level (active locally, 0 data sent until you click Listen)"
+                    : paused
+                      ? "Muted"
+                      : isOmtDeviceId(deviceId)
+                        ? "OMT LAN input level"
+                        : isNdiDeviceId(deviceId)
+                          ? "NDI LAN input level"
+                          : "Microphone input level"
+              }
+            >
+              <div
+                className={`h-full transition-[width] duration-75 ${
+                  paused && !monitorEnabled ? "bg-amber-500/50" : "bg-emerald-500"
+                }`}
+                style={{ width: `${!paused || monitorEnabled ? meterPct : 0}%` }}
+              />
+            </div>
+          )}
+
+          <div className="ml-auto flex items-center gap-1 shrink-0">
+            {isOmtDeviceId(deviceId) && (
+              <span
+                className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-metadata-mono text-[10px] font-semibold uppercase shrink-0"
+                title="Receiving audio over LAN via Open Media Transport (OMT)"
+              >
+                OMT
+              </span>
+            )}
+
+            {isNdiDeviceId(deviceId) && (
+              <span
+                className="px-1.5 py-0.5 rounded bg-sky-500/12 text-sky-700 dark:text-sky-300 font-metadata-mono text-[10px] font-semibold uppercase shrink-0"
+                title="Receiving audio over LAN via NDI"
+              >
+                NDI
+              </span>
+            )}
+
+            {listening && activeEngineLabel && (
+              <span
+                className="px-1.5 py-0.5 rounded bg-primary/10 text-primary font-metadata-mono text-[10px] font-semibold uppercase shrink-0"
+                title={`Active speech engine: ${activeEngineLabel}`}
+              >
+                {activeEngineLabel}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* ── Collapsible Settings & Audio Controls ── */}
       <div

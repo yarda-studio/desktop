@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNow } from "../../lib/clock";
-import { listenPresentation, type PresentState } from "../../lib/presentation";
-import { api, type ChapterText, type VerseText } from "../../lib/tauri";
+import { useOutputFrame } from "../../hooks/useOutputFrame";
+import type { PresentState } from "../../lib/presentation";
+import type { ChapterText, VerseText } from "../../lib/tauri";
 import { formatRemaining, remainingMs, type CountdownPayload } from "../countdown/model";
 import { listenCountdown } from "../countdown/relay";
 import RichLyricText from "../songs/RichLyricText";
@@ -88,8 +89,9 @@ function TextPanel({ title, block, max, emptyText, accent }: { title: string; bl
  * state as the output window and only reads it — nothing here changes the show.
  */
 export default function StageView() {
-  const [state, setState] = useState<PresentState | null>(null);
-  const [chapter, setChapter] = useState<ChapterText | null>(null);
+  const frame = useOutputFrame();
+  const state = frame?.state ?? null;
+  const chapter = frame?.chapter ?? null;
   const [countdown, setCountdown] = useState<CountdownPayload | null>(null);
   const now = useNow(true);
 
@@ -98,15 +100,14 @@ export default function StageView() {
     document.documentElement.classList.add("dark");
   }, []);
 
-  useEffect(() => listenPresentation(setState), []);
   useEffect(() => listenCountdown(setCountdown), []);
 
-  useEffect(() => {
-    if (!state || state.slide || state.slideDoc) return;
-    api.getChapter(state.primaryModule, state.book, state.chapter).then(setChapter).catch(() => setChapter(null));
-  }, [state?.primaryModule, state?.book, state?.chapter, state?.slide, state?.slideDoc]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const { current, next } = describe(state, chapter);
+  const cover = !state || state.emergency ? null
+    : state.black ? "Output is black"
+    : state.logo ? "Logo is showing"
+    : state.hideText ? "Text is hidden"
+    : null;
   const timerActive = !!countdown && countdown.status !== "idle";
   const left = countdown ? remainingMs(countdown, now) : 0;
   const urgent = timerActive && countdown!.status === "running" && left <= 60_000;
@@ -119,7 +120,7 @@ export default function StageView() {
         </p>
         <div className="flex-1 flex items-center gap-3 min-w-0">
           {state?.emergency && <span className="rounded-full bg-red-500/20 text-red-300 px-3 py-1 text-[clamp(12px,1.8vh,20px)]">Standby screen is showing</span>}
-          {!state?.emergency && state?.black && <span className="rounded-full bg-white/15 text-white/80 px-3 py-1 text-[clamp(12px,1.8vh,20px)]">Output is black</span>}
+          {cover && <span className="rounded-full bg-white/15 text-white/80 px-3 py-1 text-[clamp(12px,1.8vh,20px)]">{cover}</span>}
         </div>
         {timerActive && (
           <div className="text-right">

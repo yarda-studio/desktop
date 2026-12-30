@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { pickOutputDisplay } from "../lib/outputDisplay";
 import { api, type MonitorInfo } from "../lib/tauri";
+import { useOutputStore } from "../store/outputStore";
 import type { StageSize } from "../views/PresentationView";
 
 const DEFAULT_STAGE: StageSize = { w: 1920, h: 1080 };
@@ -15,21 +17,20 @@ function fromMonitor(m: MonitorInfo | undefined): StageSize | null {
  * console must measure verse splits with and draw its Main Output preview at.
  * While the output window is open this is its real content size (polled, so
  * resizing or moving it to another display is picked up); otherwise it falls
- * back to the primary monitor's logical size.
+ * back to the logical size of the display it would open on.
  *
  * Monitor sizes from the OS are physical pixels, so they are divided by the
  * scale factor: on a Retina display the page sees half the physical width, and
  * measuring with the physical size made every verse look like it fit.
  */
 export function usePresentationStage(presentationActive: boolean): StageSize {
-  const [fallback, setFallback] = useState<StageSize>(DEFAULT_STAGE);
+  const monitors = useOutputStore((s) => s.monitors);
+  const saved = useOutputStore((s) => s.saved);
+  const target = fromMonitor(pickOutputDisplay(monitors, saved)) ?? DEFAULT_STAGE;
+  const fallback = useMemo(() => ({ w: target.w, h: target.h }), [target.w, target.h]);
   const [live, setLive] = useState<StageSize | null>(null);
 
-  useEffect(() => {
-    api.listMonitors()
-      .then((ms) => setFallback(fromMonitor(ms.find((m) => m.is_primary) ?? ms[0]) ?? DEFAULT_STAGE))
-      .catch(() => {});
-  }, []);
+  useEffect(() => { void useOutputStore.getState().refreshMonitors(); }, []);
 
   useEffect(() => {
     if (!presentationActive) { setLive(null); return; }

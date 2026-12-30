@@ -55,13 +55,13 @@ export function relativeReferenceGap(displayedVersePx: number): number {
 /**
  * Height (px) reserved inside a single-verse box when the reference label shares
  * the box with the verse text, so split-long-verses measurements leave room for it.
+ * `versePx` is the size the verse is drawn at; the theme's full size by default.
  */
-export function relativeReferenceReservedHeight(theme: PresentationTheme | null | undefined, boxHeightPx: number): number {
+export function relativeReferenceReservedHeight(theme: PresentationTheme | null | undefined, boxHeightPx: number, versePx = liveFontSize(theme) * (theme?.font_scale ?? 1)): number {
   if (!theme?.reference_follow_verse) return 0;
-  const versePx = liveFontSize(theme) * (theme.font_scale ?? 1);
   const refPx = relativeReferenceFontSize(versePx, theme.reference_verse_ratio);
   const gapPx = relativeReferenceGap(versePx);
-  const reserved = Math.ceil(refPx * 1.4) + gapPx;
+  const reserved = Math.ceil(refPx * 1.5) + 2 + gapPx;
   return Math.max(0, Math.min(boxHeightPx * 0.45, reserved));
 }
 

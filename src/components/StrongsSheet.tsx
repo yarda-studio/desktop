@@ -475,11 +475,16 @@ export default function StrongsSheet({ docked = false, output }: {
     (target: string, label: string) => {
       const parsed = parseScriptureRef(target) || parseScriptureRef(label);
       if (parsed) {
+        // While presenting, the current verse is the live one: preview the passage instead of sending it.
+        if (docked) {
+          useAppStore.getState().requestPreview(parsed);
+          return;
+        }
         setCurrentRef(parsed);
         setView("reading");
       }
     },
-    [setCurrentRef, setView]
+    [docked, setCurrentRef, setView]
   );
   // Stack of sheets left behind by clicking a cross-reference from inside
   // the sheet — each entry is a snapshot of what was on screen *before*

@@ -24,6 +24,8 @@ export interface ConsoleModuleMeta {
   defaultSlot: number;
   defaultWeight: number;
   minWeight: number;
+  /** Narrowest width, in px, that keeps the module's controls whole. */
+  minWidthPx: number;
 }
 
 export const SEPARATED_MODULE_IDS: readonly ConsoleModuleId[] = [
@@ -62,6 +64,7 @@ export const CONSOLE_MODULES: Record<ConsoleModuleId, ConsoleModuleMeta> = {
     defaultSlot: 0,
     defaultWeight: 22,
     minWeight: 14,
+    minWidthPx: 190,
   },
   preview: {
     id: "preview",
@@ -72,6 +75,7 @@ export const CONSOLE_MODULES: Record<ConsoleModuleId, ConsoleModuleMeta> = {
     defaultSlot: 1,
     defaultWeight: 50,
     minWeight: 22,
+    minWidthPx: 300,
   },
   live: {
     id: "live",
@@ -82,6 +86,7 @@ export const CONSOLE_MODULES: Record<ConsoleModuleId, ConsoleModuleMeta> = {
     defaultSlot: 2,
     defaultWeight: 28,
     minWeight: 16,
+    minWidthPx: 190,
   },
   library: {
     id: "library",
@@ -92,6 +97,7 @@ export const CONSOLE_MODULES: Record<ConsoleModuleId, ConsoleModuleMeta> = {
     defaultSlot: 3,
     defaultWeight: 52,
     minWeight: 24,
+    minWidthPx: 300,
   },
   ask: {
     id: "ask",
@@ -102,6 +108,7 @@ export const CONSOLE_MODULES: Record<ConsoleModuleId, ConsoleModuleMeta> = {
     defaultSlot: 4,
     defaultWeight: 24,
     minWeight: 16,
+    minWidthPx: 200,
   },
   listen: {
     id: "listen",
@@ -112,6 +119,7 @@ export const CONSOLE_MODULES: Record<ConsoleModuleId, ConsoleModuleMeta> = {
     defaultSlot: 5,
     defaultWeight: 24,
     minWeight: 16,
+    minWidthPx: 200,
   },
   assistant: {
     id: "assistant",
@@ -122,6 +130,7 @@ export const CONSOLE_MODULES: Record<ConsoleModuleId, ConsoleModuleMeta> = {
     defaultSlot: 4,
     defaultWeight: 48,
     minWeight: 20,
+    minWidthPx: 240,
   },
 };
 
@@ -267,6 +276,20 @@ export function mergeSlotsAskListen(slots: readonly ConsoleSlotValue[], merge: b
   return next;
 }
 
+/** Below this window width, Ask Scripture and Live Listen are too narrow side by side. */
+export const TAB_ASK_LISTEN_BELOW = 1024;
+
+/**
+ * Whether Ask Scripture and Live Listen should share one tabbed panel because the window is narrow.
+ * Only affects what is drawn: the saved slots stay separate and return when the window widens.
+ */
+export function shouldTabAskListen(slots: readonly ConsoleSlotValue[], windowWidth: number): boolean {
+  if (windowWidth >= TAB_ASK_LISTEN_BELOW) return false;
+  const ask = findModuleSlot(slots, "ask");
+  const listen = findModuleSlot(slots, "listen");
+  return ask >= 0 && listen >= 0 && (ask < 3) === (listen < 3);
+}
+
 /**
  * Adds a module to the 6-slot layout.
  * If already placed and `preferredSlot` is provided, moves/swaps it there.
@@ -381,9 +404,18 @@ export interface RowModuleLayout {
   flexShrink: number;
   flexBasis: string;
   widthPct: number;
+  minWidth: string;
 }
 
 const DIVIDER_PX = 8;
+
+/** The module's minimum width, capped at its fair share so a full row of minimums can never overflow. */
+function moduleMinWidth(moduleId: ConsoleModuleId, moduleIds: readonly ConsoleModuleId[]): string {
+  const total = moduleIds.reduce((sum, id) => sum + CONSOLE_MODULES[id].minWidthPx, 0);
+  const own = CONSOLE_MODULES[moduleId].minWidthPx;
+  // 95 leaves room for the dividers.
+  return `min(${own}px, ${Math.floor((own / total) * 95)}%)`;
+}
 
 /**
  * Computes CSS flex sizing for active modules in a row based on `fillMode` and `weights`:
@@ -412,6 +444,7 @@ export function computeRowModuleLayouts(
         flexShrink: 1,
         flexBasis: "0%",
         widthPct: Math.round((w / safeTotal) * 10000) / 100,
+        minWidth: moduleMinWidth(moduleId, moduleIds),
       };
     });
   }
@@ -426,6 +459,7 @@ export function computeRowModuleLayouts(
       flexShrink: 1,
       flexBasis: gutterOffset > 0 ? `calc(${pct}% - ${gutterOffset}px)` : `${pct}%`,
       widthPct: pct,
+      minWidth: moduleMinWidth(moduleId, moduleIds),
     };
   });
 }

@@ -5,6 +5,7 @@ import { useMediaUrl } from "../../lib/mediaUrl";
 import { fileToBackgroundDataUrl } from "../../lib/imageToDataUrl";
 import { FRAME_H, FRAME_W, boxKey, readabilityWarnings, type ThemeElement } from "../../lib/themeDraft";
 import { minFontFor } from "../../lib/verseSplit";
+import { useAppStore } from "../../store/app";
 import Dropdown from "../Dropdown";
 import { ColorField, FieldLabel, InspectorSection, NumberField, RangeRow, Segmented, ToggleRow } from "./fields";
 
@@ -35,6 +36,7 @@ const px = (pct: number, frame: number) => Math.round((pct / 100) * frame);
 const pct = (value: number, frame: number) => Math.round((value / frame) * 10000) / 100;
 
 export default function ThemeInspector({ draft, onChange, selected, onSelect, lockAspect, onLockAspect }: Props) {
+  const splitLongVerses = useAppStore((s) => s.displayPrefs.splitLongVerses);
   const k = boxKey(selected);
   const box = {
     x: draft[`${k}_x` as keyof PresentationThemeInput] as number,
@@ -198,7 +200,9 @@ export default function ThemeInspector({ draft, onChange, selected, onSelect, lo
               {draft.auto_layout && (
                 <RangeRow
                   label="Smallest auto-fit size"
-                  hint={`Shrinks down to ${Math.round(minFontFor(draft, draft.font_size * (draft.font_scale ?? 1)))} px before splitting.`}
+                  hint={splitLongVerses
+                    ? `Never smaller than ${Math.round(minFontFor(draft, draft.font_size * (draft.font_scale ?? 1)))} px. Longer verses are split into parts at full size.`
+                    : "Applies when Auto-split long verses is on in Settings. While it is off, a verse shrinks until all of it fits."}
                   value={draft.min_font_scale}
                   min={0.5}
                   max={1}

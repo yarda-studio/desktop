@@ -53,6 +53,8 @@ export interface SearchResult {
   verse: number;
   text: string;
   highlights: [number, number][]; // [start, end] byte ranges
+  /** Not every word matched as typed: a likely verse, not an exact result. */
+  close?: boolean;
 }
 
 export interface SearchOptions {
@@ -61,6 +63,8 @@ export interface SearchOptions {
   book_filter?: string[];
   chapter_filters?: [string, number][];
   whole_word?: boolean;
+  /** For people typing: exact phrases first, and close matches when little is found. */
+  forgiving?: boolean;
   page?: number;
   page_size?: number;
 }
@@ -101,6 +105,8 @@ export interface MonitorInfo {
   /** Physical px per CSS px — width/height above are physical. */
   scale_factor: number;
   is_primary: boolean;
+  /** The display Yarda's own console window is on. */
+  is_console: boolean;
 }
 
 export interface Bookmark {
@@ -650,8 +656,11 @@ export const api = {
   // The background clock that ticks into the output windows; enable only while needed.
   setClockTicks: (enabled: boolean) => invoke<void>("set_clock_ticks", { enabled }),
 
-  openPresentationWindow: (monitorIndex?: number) =>
-    invoke<void>("open_presentation_window", { monitorIndex }),
+  openPresentationWindow: (monitorIndex: number | undefined, fullscreen: boolean) =>
+    invoke<void>("open_presentation_window", { monitorIndex, fullscreen }),
+
+  // Stops the computer and its displays from sleeping while the output is in use.
+  setKeepAwake: (enabled: boolean) => invoke<void>("set_keep_awake", { enabled }),
 
   closePresentationWindow: () =>
     invoke<void>("close_presentation_window"),

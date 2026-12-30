@@ -62,8 +62,8 @@ const SCROLL_ACTIVE_MAX_HEIGHT_VH = 75;
 
 /**
  * The smallest font a verse will ever be shrunk to before splitting should
- * be considered — mirrors `ShrinkingVerseText`'s own `minSize` calculation
- * in PresentationView.tsx so the two never disagree.
+ * be considered: the theme's "Smallest auto-fit size". See verseFit.ts, which
+ * applies it to the output and to the split decision.
  */
 export function minFontFor(theme: ThemeForSplit | null | undefined, maxFontSize: number): number {
   if (!theme) return 24;

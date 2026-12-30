@@ -6,10 +6,11 @@ import { songsApi, type SongSummary } from "./api";
 import {
   formatGlobalAuthors,
   scoreTitleForQuery,
-  searchGlobalHymns,
+  rankGlobalHymns,
   useGlobalHymnsStore,
   type GlobalHymn,
 } from "./globalHymns";
+import { findSongMatch, hymnSearchExtras, type Range, type SongMatch } from "./searchMatch";
 import { openHymnarySearch } from "./hymnary";
 import { useSongsLive } from "./liveStore";
 import { DEFAULT_COLLECTION } from "./prefs";
@@ -43,6 +44,7 @@ type ListRow =
       copyright: string;
       favourite: false;
       hymn: GlobalHymn;
+      matchRank: number;
       copied: boolean;
     };
 
@@ -180,7 +182,7 @@ export default function SongList({ onImport }: { onImport: () => void }) {
   );
 
   const filteredGlobal = useMemo(
-    () => searchGlobalHymns(globalHymns, deferredQuery),
+    () => rankGlobalHymns(globalHymns, deferredQuery),
     [globalHymns, deferredQuery],
   );
 
@@ -209,8 +211,8 @@ export default function SongList({ onImport }: { onImport: () => void }) {
     const includeGlobal = source.kind === "all" || source.kind === "global";
     const mappedGlobal: ListRow[] = includeGlobal
       ? filteredGlobal
-          .filter((h) => source.kind !== "all" || !copiedHymnIds.has(h.id))
-          .map((h) => ({
+          .filter(({ hymn: h }) => source.kind !== "all" || !copiedHymnIds.has(h.id))
+          .map(({ hymn: h, matchRank }) => ({
             rowKey: `global:${h.id}`,
             origin: "global",
             title: h.title,
@@ -218,6 +220,7 @@ export default function SongList({ onImport }: { onImport: () => void }) {
             copyright: h.copyright || "Public domain",
             favourite: false,
             hymn: h,
+            matchRank,
             copied: copiedHymnIds.has(h.id),
           }))
       : [];
@@ -233,6 +236,8 @@ export default function SongList({ onImport }: { onImport: () => void }) {
       if (hasQuery) {
         const order = new Map<string, number>();
         const titleScores = new Map<string, number>();
+        const rankOf = (r: ListRow) =>
+          r.origin === "global" ? r.matchRank : (r.song.match_rank ?? 0);
         for (let idx = 0; idx < combined.length; idx++) {
           const r = combined[idx];
           order.set(r.rowKey, idx);
@@ -242,6 +247,8 @@ export default function SongList({ onImport }: { onImport: () => void }) {
           const sa = titleScores.get(a.rowKey) ?? 0;
           const sb = titleScores.get(b.rowKey) ?? 0;
           if (sb !== sa) return sb - sa;
+          // Found by lyrics or author: a real phrase match beats scattered words.
+          if (sa === 0 && rankOf(a) !== rankOf(b)) return rankOf(a) - rankOf(b);
           return (order.get(a.rowKey) ?? 0) - (order.get(b.rowKey) ?? 0);
         });
       } else {
@@ -888,6 +895,7 @@ export default function SongList({ onImport }: { onImport: () => void }) {
               <Row
                 key={r.rowKey}
                 row={r}
+                query={hasDeferredQuery ? deferredQuery : ""}
                 selected={selectedKeys.size > 0 ? selectedKeys.has(r.rowKey) : r.rowKey === selectedKey}
                 canDelete={canDeleteRow(r)}
                 confirmingDelete={confirmRowKey === r.rowKey}
@@ -1059,8 +1067,43 @@ export default function SongList({ onImport }: { onImport: () => void }) {
   );
 }
 
+function matchForRow(row: ListRow, query: string): SongMatch | null {
+  if (!query) return null;
+  const { title, author } = row;
+  if (row.origin === "global") {
+    return findSongMatch(
+      { title, author, sections: row.hymn.sections, extra: hymnSearchExtras(row.hymn) },
+      query,
+    );
+  }
+  const sections = (row.song.match_sections ?? []).map((s) => ({
+    label: s.label,
+    lines: s.lyrics.split("\n"),
+  }));
+  const extra = row.song.tags.map((text) => ({ label: "Collection", text }));
+  return findSongMatch({ title, author, sections, extra }, query);
+}
+
+function Highlighted({ text, ranges }: { text: string; ranges: Range[] | undefined }) {
+  if (!ranges?.length) return <>{text}</>;
+  const parts: React.ReactNode[] = [];
+  let at = 0;
+  for (const [start, end] of ranges) {
+    parts.push(text.slice(at, start));
+    parts.push(
+      <mark key={start} className="rounded-sm bg-primary/20 text-inherit font-semibold">
+        {text.slice(start, end)}
+      </mark>,
+    );
+    at = end;
+  }
+  parts.push(text.slice(at));
+  return <>{parts}</>;
+}
+
 const Row = memo(function Row({
   row,
+  query,
   selected,
   canDelete,
   confirmingDelete,
@@ -1074,6 +1117,7 @@ const Row = memo(function Row({
   shouldSuppressClick,
 }: {
   row: ListRow;
+  query: string;
   selected: boolean;
   canDelete: boolean;
   confirmingDelete: boolean;
@@ -1090,6 +1134,8 @@ const Row = memo(function Row({
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView({ block: "nearest" });
   }, [selected]);
+  const match = useMemo(() => matchForRow(row, query), [row, query]);
+  const snippet = match?.snippet;
 
   return (
     <div
@@ -1103,7 +1149,7 @@ const Row = memo(function Row({
         onSelect(row, { shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey });
       }}
       onDoubleClick={() => onOpen(row)}
-      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 34px" }}
+      style={{ contentVisibility: "auto", containIntrinsicSize: snippet ? "auto 54px" : "auto 34px" }}
       title="Click to preview · Double-click to send live · Drag to schedule · Shift/⌘-click to multi-select"
       className={`${GRID} group relative cursor-default select-none ${
         selected ? "row-selected" : "hover:bg-surface-container-low"
@@ -1118,7 +1164,9 @@ const Row = memo(function Row({
             star
           </span>
         )}
-        <span className="truncate">{row.title}</span>
+        <span className="truncate">
+          <Highlighted text={row.title} ranges={match?.title} />
+        </span>
         {row.origin === "global" && (
           <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-surface-variant text-on-surface-variant">
             {row.copied ? "Global · Saved" : "Global"}
@@ -1131,11 +1179,19 @@ const Row = memo(function Row({
         )}
       </span>
       <span className="px-[var(--c-table-px,12px)] py-[var(--c-table-py,8px)] text-[length:var(--c-table-text,13px)] font-body-ui text-on-surface-variant truncate">
-        {row.author}
+        <Highlighted text={row.author} ranges={match?.author} />
       </span>
       <span className="px-[var(--c-table-px,12px)] py-[var(--c-table-py,8px)] text-[length:var(--c-table-text,13px)] font-body-ui text-on-surface-variant truncate pr-10">
         {row.copyright}
       </span>
+      {snippet && (
+        <span className="col-span-full flex min-w-0 items-baseline gap-1.5 -mt-1 px-[var(--c-table-px,12px)] pb-[var(--c-table-py,8px)] pr-10 text-[12px] font-body-ui text-on-surface-variant">
+          <span className="shrink-0 text-[11px] font-medium text-primary">{snippet.label}</span>
+          <span className="truncate">
+            <Highlighted text={snippet.text} ranges={snippet.ranges} />
+          </span>
+        </span>
+      )}
       {canDelete && (
         <span
           data-no-drag="true"

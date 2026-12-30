@@ -535,22 +535,25 @@ button:not(:disabled):not([role="tab"]):active, [role="button"]:not([aria-disabl
 /* These rules replicate what the Google Fonts CDN stylesheet provided.
    font-family assigns the custom font; font-feature-settings enables the
    ligatures that convert text like "menu_book" into icon glyphs. */
-.material-symbols-outlined {
-  font-family: 'Material Symbols Outlined';
-  font-weight: normal;
-  font-style: normal;
-  font-size: 24px;
-  line-height: 1;
-  letter-spacing: normal;
-  text-transform: none;
-  display: inline-block;
-  vertical-align: middle;
-  white-space: nowrap;
-  direction: ltr;
-  font-feature-settings: 'liga';
-  -webkit-font-smoothing: antialiased;
-  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
-  user-select: none;
+/* In the components layer so size classes such as text-[14px] can override the 24px default. */
+@layer components {
+  .material-symbols-outlined {
+    font-family: 'Material Symbols Outlined';
+    font-weight: normal;
+    font-style: normal;
+    font-size: 24px;
+    line-height: 1;
+    letter-spacing: normal;
+    text-transform: none;
+    display: inline-block;
+    vertical-align: middle;
+    white-space: nowrap;
+    direction: ltr;
+    font-feature-settings: 'liga';
+    -webkit-font-smoothing: antialiased;
+    font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+    user-select: none;
+  }
 }
 .icon-fill  { font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24; }
 .icon-light { font-variation-settings: 'FILL' 0, 'wght' 200, 'GRAD' 0, 'opsz' 24; }
@@ -579,6 +582,71 @@ button:not(:disabled):not([role="tab"]):active, [role="button"]:not([aria-disabl
 .output-strip { container-type: inline-size; }
 .strip-wide { display: none; }
 @container (min-width: 400px) { .strip-wide { display: inline; } }
+
+/* Live Listen action bar: keeps Start Listening, 10s, Monitor and utility
+   icons on one evenly aligned row whenever the panel is wide enough, and
+   switches cleanly to two balanced full-width rows in narrow columns instead
+   of leaving orphaned icons wrapped onto a second line. */
+.ll-wrap { container-type: inline-size; }
+.ll-bar {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  grid-template-areas: "primary monitor utils";
+  align-items: center;
+  gap: 5px;
+}
+.ll-primary {
+  grid-area: primary;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.ll-monitor {
+  grid-area: monitor;
+  justify-self: start;
+  width: 28px;
+  padding-inline: 0;
+}
+.ll-utils {
+  grid-area: utils;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ll-monitor-label,
+.ll-undo-label {
+  display: none;
+}
+@container (min-width: 390px) {
+  .ll-monitor {
+    width: auto;
+    padding-inline: 8px;
+  }
+  .ll-monitor-label { display: inline; }
+}
+@container (min-width: 470px) {
+  .ll-undo-label { display: inline; }
+}
+@container (max-width: 319px) {
+  .ll-bar {
+    grid-template-columns: 1fr auto;
+    grid-template-areas:
+      "primary primary"
+      "monitor utils";
+    row-gap: 6px;
+  }
+  .ll-start-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .ll-monitor {
+    width: auto;
+    padding-inline: 8px;
+  }
+  .ll-monitor-label { display: inline; }
+}
 
 /* ── Text selection ─────────────────────────────────────────────────────── */
 ::selection {

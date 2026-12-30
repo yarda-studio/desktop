@@ -5,7 +5,10 @@ import { useAppStore } from "../store/app";
 import type { VerseRef, DisplayPrefs } from "../store/app";
 import type { PresentationTheme } from "../lib/tauri";
 
-/** Broadcasts the current reading state to the Scriptura Live window whenever it changes. */
+/**
+ * Study workspace only: sends the passage being read to browser outputs. In the
+ * presentation workspace useLiveOutput is the only sender.
+ */
 export function usePresentationSync(args: {
   presentationActive: boolean;
   primaryModule: string | null;
@@ -60,6 +63,6 @@ export function usePresentationSync(args: {
       emergency,
       versePart,
       verseParts,
-    });
+    }).catch(console.error);
   }, [outputActive, currentRef, primaryModule, parallelModule, parallelMode, selectedStrongs, strongsGroup, strongsSource, strongsLive, strongsPage, strongsDoc, displayPrefs, readingFontSize, presentationTheme, black, emergency, versePart, verseParts]);
 }

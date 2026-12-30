@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PresentationThemeInput } from "../../lib/tauri";
+import { relativeReferenceFontSize, relativeReferenceGap } from "../../lib/liveText";
+import LyricText from "../../features/songs/LyricText";
 import { FRAME_H, FRAME_W, boxKey, type ThemeElement } from "../../lib/themeDraft";
 import GridMenu from "./GridMenu";
 import { GRIDS, activeLines, loadGridSettings, saveGridSettings, snapMove, snapResize, type GridSettings } from "./grids";
 import ThemeBackdrop from "../ThemeBackdrop";
-import { previewBackground, referenceJustify, referenceTextStyle, relativeReferenceGapCqw, verseTextStyle } from "./themePreviewStyle";
+import { cqw, previewBackground, referenceJustify, referenceTextStyle, verseTextStyle } from "./themePreviewStyle";
 
 interface Props {
   draft: PresentationThemeInput;
@@ -17,6 +19,8 @@ interface Props {
   onUndo: () => void;
   onRedo: () => void;
 }
+
+const SAMPLE_VERSE = "For God so loved the world, that he gave his only begotten Son.";
 
 const MIN_ZOOM = 40;
 const MAX_ZOOM = 200;
@@ -42,6 +46,9 @@ function withBox(draft: PresentationThemeInput, element: ThemeElement, box: BoxR
 export default function ThemeCanvas({ draft, onChange, selected, onSelect, lockAspect, canUndo, canRedo, onUndo, onRedo }: Props) {
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = useState(100);
+  const [canvasH, setCanvasH] = useState(540);
+  // The size auto-fit draws the sample at, in px on a 1920×1080 screen.
+  const [versePx, setVersePx] = useState(draft.font_size * draft.font_scale);
   const [grid, setGrid] = useState<GridSettings>(loadGridSettings);
   const [gridMenuOpen, setGridMenuOpen] = useState(false);
   // Lines a box is currently locked to while dragging, drawn highlighted.
@@ -49,6 +56,14 @@ export default function ThemeCanvas({ draft, onChange, selected, onSelect, lockA
   const lines = useMemo(() => activeLines(grid.enabled, draft.safe_margin), [grid.enabled, draft.safe_margin]);
 
   useEffect(() => saveGridSettings(grid), [grid]);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => { if (el.clientHeight > 0) setCanvasH(el.clientHeight); });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   function beginDrag(event: React.PointerEvent, element: ThemeElement, resize: boolean) {
     event.preventDefault();
@@ -138,9 +153,33 @@ export default function ThemeCanvas({ draft, onChange, selected, onSelect, lockA
     const b = readBox(draft, element);
     return {
       left: `${b.x}%`, top: `${b.y}%`, width: `${b.width}%`, height: `${b.height}%`,
-      ...(element === "verse" && draft.verse_box_fill ? { background: draft.verse_box_fill } : {}),
+      // Same insets as the output, so the verse wraps and shrinks at the same place.
+      ...(element === "verse" ? { background: draft.verse_box_fill || undefined, padding: draft.verse_box_fill ? "0 1.2%" : 0 } : {}),
     };
   };
+
+  const verse = (
+    <LyricText
+      text={SAMPLE_VERSE}
+      theme={draft}
+      stageH={canvasH}
+      style={verseTextStyle(draft)}
+      onSize={(size) => setVersePx((size * FRAME_H) / canvasH)}
+    />
+  );
+  const attachedReference = (
+    <p
+      className="flex items-center font-metadata-mono uppercase shrink-0"
+      style={{
+        ...referenceTextStyle(draft),
+        fontSize: cqw(relativeReferenceFontSize(versePx, draft.reference_verse_ratio)),
+        letterSpacing: "0.18em",
+        justifyContent: referenceJustify(draft),
+      }}
+    >
+      John 3:16 · KJV
+    </p>
+  );
 
   return (
     <section
@@ -188,31 +227,16 @@ export default function ThemeCanvas({ draft, onChange, selected, onSelect, lockA
             onResizePointerDown={(e) => beginDrag(e, "verse", true)}
           >
             {draft.reference_follow_verse ? (
-              <div className="h-full flex flex-col justify-center overflow-hidden" style={{ gap: relativeReferenceGapCqw(draft) }}>
-                {draft.reference_position.startsWith("top-") && (
-                  <p
-                    className="flex items-center font-metadata-mono uppercase shrink-0"
-                    style={{ ...referenceTextStyle(draft), letterSpacing: "0.18em", justifyContent: referenceJustify(draft) }}
-                  >
-                    John 3:16 · KJV
-                  </p>
-                )}
-                <p style={verseTextStyle(draft)}>
-                  <span className="block w-full">For God so loved the world, that he gave his only begotten Son.</span>
-                </p>
-                {!draft.reference_position.startsWith("top-") && (
-                  <p
-                    className="flex items-center font-metadata-mono uppercase shrink-0"
-                    style={{ ...referenceTextStyle(draft), letterSpacing: "0.18em", justifyContent: referenceJustify(draft) }}
-                  >
-                    John 3:16 · KJV
-                  </p>
-                )}
+              <div className="h-full flex flex-col justify-center overflow-hidden" style={{ gap: cqw(relativeReferenceGap(versePx)) }}>
+                {draft.reference_position.startsWith("top-") && attachedReference}
+                {/* Leaves the label its room, so the verse shrinks before it pushes the label out. */}
+                <div className="shrink-0 overflow-hidden" style={{ maxHeight: `calc(100% - ${cqw(relativeReferenceFontSize(versePx, draft.reference_verse_ratio) * 1.5 + relativeReferenceGap(versePx))})` }}>
+                  {verse}
+                </div>
+                {!draft.reference_position.startsWith("top-") && attachedReference}
               </div>
             ) : (
-              <p className="h-full flex items-center" style={verseTextStyle(draft)}>
-                <span className="w-full">For God so loved the world, that he gave his only begotten Son.</span>
-              </p>
+              <div className="h-full flex items-center overflow-hidden">{verse}</div>
             )}
           </CanvasBox>
 

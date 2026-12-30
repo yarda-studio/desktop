@@ -1,5 +1,5 @@
 import { forPlatform } from "../lib/platform";
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { Fragment, forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useAppStore, type VerseRef } from "../store/app";
 import { api, type SearchResult } from "../lib/tauri";
 import { sanitizeSnippet } from "../lib/sanitize";
@@ -11,6 +11,7 @@ import {
   loadRecentScopes, parseScopedQuery, parseSlashScope, rememberScope, sameScope, scopeLabel, scopesLabel, scopesOptions,
   scopesPrefix, slashCandidates, type SearchScope,
 } from "../lib/searchScope";
+import { CloseMatchesLabel, startsCloseMatches } from "./CloseMatches";
 import ScriptureSuggestions from "./ScriptureSuggestions";
 import SearchHistoryMenu from "./SearchHistoryMenu";
 import SearchScopeMenu from "./SearchScopeMenu";
@@ -98,7 +99,7 @@ const PresentationSearchBar = forwardRef<PresentationSearchBarHandle, Props>(fun
     if (!wordText || !primaryModule) { setResults([]); setSettled(""); setHasMore(false); return; }
     let cancelled = false;
     const timer = setTimeout(() => {
-      api.search(wordText, { modules: [primaryModule], page_size: PAGE_SIZE, whole_word: wholeWord, ...scopesOptions(scopes) })
+      api.search(wordText, { modules: [primaryModule], page_size: PAGE_SIZE, forgiving: true, whole_word: wholeWord, ...scopesOptions(scopes) })
         .then((r) => { if (!cancelled) { setResults(r); setActive(0); setHasMore(r.length === PAGE_SIZE); } })
         .catch(() => { if (!cancelled) { setResults([]); setHasMore(false); } })
         .finally(() => { if (!cancelled) setSettled(wordText); });
@@ -111,7 +112,7 @@ const PresentationSearchBar = forwardRef<PresentationSearchBarHandle, Props>(fun
     if (!hasMore || loadingMore || !primaryModule) return;
     const next = pageRef.current + 1;
     setLoadingMore(true);
-    api.search(wordText, { modules: [primaryModule], page: next, page_size: PAGE_SIZE, whole_word: wholeWord, ...scopesOptions(scopes) })
+    api.search(wordText, { modules: [primaryModule], page: next, page_size: PAGE_SIZE, forgiving: true, whole_word: wholeWord, ...scopesOptions(scopes) })
       .then((r) => { pageRef.current = next; setResults((prev) => [...prev, ...r]); setHasMore(r.length === PAGE_SIZE); })
       .catch(() => setHasMore(false))
       .finally(() => setLoadingMore(false));
@@ -359,8 +360,9 @@ const PresentationSearchBar = forwardRef<PresentationSearchBarHandle, Props>(fun
                 {results.length}{hasMore ? "+" : ""} {results.length === 1 && !hasMore ? "match" : "matches"} · {scopesLabel(scopes)}{wholeWord ? " · whole words" : ""}
               </p>
               {results.map((r, i) => (
+                <Fragment key={`${r.book}-${r.chapter}-${r.verse}`}>
+                {startsCloseMatches(results, i) && <CloseMatchesLabel className="px-3 pt-1.5 pb-0.5" />}
                 <button
-                  key={`${r.book}-${r.chapter}-${r.verse}`}
                   onMouseDown={(e) => { e.preventDefault(); pick(r); }}
                   onMouseEnter={() => setActive(i)}
                   className={`w-full text-left px-3 py-1.5 transition-colors ${i === active ? "bg-secondary-container text-on-secondary-container" : "text-on-surface hover:bg-surface-container-low"}`}
@@ -371,6 +373,7 @@ const PresentationSearchBar = forwardRef<PresentationSearchBarHandle, Props>(fun
                     dangerouslySetInnerHTML={{ __html: sanitizeSnippet(r.text) }}
                   />
                 </button>
+                </Fragment>
               ))}
               {hasMore && (
                 <button

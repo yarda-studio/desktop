@@ -1,3 +1,4 @@
+import { shouldTabAskListen } from "../lib/consoleLayout";
 import { create } from "zustand";
 import {
   searchViaAccount, errorMessage, sanitizeHits,
@@ -63,8 +64,9 @@ export const useAiSearchStore = create<AiSearchState>()((set, get) => ({
   },
   toggle: () => {
     const app = useAppStore.getState();
-    if (app.consoleMergeAskListen) {
-      if (!app.consoleSlots.includes("assistant")) {
+    const tabbed = !app.consoleEditMode && shouldTabAskListen(app.consoleSlots, window.innerWidth);
+    if (app.consoleMergeAskListen || tabbed) {
+      if (!tabbed && !app.consoleSlots.includes("assistant")) {
         app.addConsoleModule("assistant");
         useAssistantDock.getState().openTab("ask");
         set({ open: true });

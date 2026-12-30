@@ -1,6 +1,6 @@
-import { parseScriptureInput } from "./scriptureRef";
-import { parseLocalJump } from "./localJump";
-import { parseScopedQuery, type SearchScope } from "./searchScope";
+import { parseScriptureInput } from "./scriptureRef.ts";
+import { parseLocalJump } from "./localJump.ts";
+import { parseScopedQuery, type SearchScope } from "./searchScope.ts";
 
 /**
  * What the Live Show search bar should do with what's been typed.
@@ -28,10 +28,12 @@ export const WORD_PREFIX = "/";
 
 // Short words that are also book prefixes ("is" → Isaiah, "so" → Song of Solomon,
 // "he" → Hebrews). Typed alone they're far more likely the start of a phrase than a
-// book, and treating them as books would also make Space "complete" them mid-sentence.
+// book, and treating them as books would also make Space "complete" them mid-sentence
+// ("son of man" became "Song of Solomon of man"). With a number they are still books.
 const COMMON_WORDS = new Set([
   "a", "am", "an", "as", "at", "be", "by", "do", "go", "he", "i", "if", "in", "is",
   "it", "me", "my", "no", "of", "on", "or", "so", "to", "up", "us", "we",
+  "act", "judge", "number", "roman", "son", "song",
 ]);
 
 export function routeQuery(raw: string): QueryRoute {

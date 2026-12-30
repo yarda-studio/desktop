@@ -6,6 +6,7 @@
 //! library is a single portable file the user can back up or move.
 
 pub mod foreign;
+pub mod hymn_cache;
 pub mod import;
 pub mod model;
 pub mod rtf;

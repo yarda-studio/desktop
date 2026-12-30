@@ -14,7 +14,6 @@ import SongList from "./SongList";
 import { useSongsLive } from "./liveStore";
 import { useSongsStore } from "./songsStore";
 import { useGlobalHymnsStore } from "./globalHymns";
-import { useSongOutput } from "./useSongOutput";
 
 /**
  * The Songs tab of the presentation workspace. Mirrors the Scriptures screen:
@@ -36,19 +35,17 @@ export default function SongsView() {
   const stage = usePresentationStage(presentationActive);
 
   const queueW = useResizable({
-    storageKey: "scriptura.songs.queueWidth", initial: Math.round(window.innerWidth * 0.22), min: 150, axis: "x",
-    max: () => Math.max(150, Math.round(window.innerWidth * 0.34)),
+    storageKey: "scriptura.songs.queueWidth", initial: Math.round(window.innerWidth * 0.22), min: 190, axis: "x", proportional: true,
+    max: () => Math.max(190, Math.round(window.innerWidth * 0.34)),
   });
   const liveW = useResizable({
-    storageKey: "scriptura.songs.liveWidth", initial: Math.round(window.innerWidth * 0.27), min: 175, axis: "x", invert: true,
-    max: () => Math.max(175, Math.round(window.innerWidth * 0.38)),
+    storageKey: "scriptura.songs.liveWidth", initial: Math.round(window.innerWidth * 0.27), min: 190, axis: "x", invert: true, proportional: true,
+    max: () => Math.max(190, Math.round(window.innerWidth * 0.38)),
   });
   const bottomH = useResizable({
-    storageKey: "scriptura.songs.bottomHeight", initial: Math.round(window.innerHeight * 0.38), min: 130, axis: "y", invert: true,
+    storageKey: "scriptura.songs.bottomHeight", initial: Math.round(window.innerHeight * 0.38), min: 130, axis: "y", invert: true, proportional: true,
     max: () => Math.max(160, window.innerHeight - 240),
   });
-
-  useSongOutput();
 
   useEffect(() => {
     void useSongsLive.getState().load();

@@ -137,6 +137,9 @@ pub struct SearchResult {
     pub verse: u32,
     pub text: String,
     pub highlights: Vec<(usize, usize)>,
+    /// Not every word matched as typed: a likely verse, not an exact result.
+    #[serde(default)]
+    pub close: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,6 +153,9 @@ pub struct SearchOptions {
     pub strongs_filter: Option<String>,
     #[serde(default)]
     pub whole_word: Option<bool>,
+    /// For people typing: exact phrases first, and close matches when little is found.
+    #[serde(default)]
+    pub forgiving: Option<bool>,
     pub page: Option<u32>,
     pub page_size: Option<u32>,
 }

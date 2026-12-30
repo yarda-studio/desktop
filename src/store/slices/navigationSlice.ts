@@ -54,8 +54,8 @@ export const createNavigationSlice: StateCreator<AppState, [], [], NavigationSli
         api.closePresentationWindow().catch(() => {});
         s.setPresentationActive(false);
       }
-      s.setLiveBlack(false);
-      s.setLiveEmergency(false);
+      s.restoreOutput();
+      set({ liveSource: "scripture" });
     }
   },
   hydrateWorkspace: (workspace) => set({ workspace }),

@@ -1,7 +1,7 @@
 import { forPlatform, IS_MAC, MAC_WINDOW_BUTTONS_WIDTH } from "../lib/platform";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../store/app";
-import { api, type InstalledModule, type MonitorInfo, type PresentationTheme, type VerseText } from "../lib/tauri";
+import { api, type InstalledModule, type PresentationTheme, type VerseText } from "../lib/tauri";
 import BookNavigator from "../components/BookNavigator";
 import StrongsSheet from "../components/StrongsSheet";
 import { openStrongs } from "../features/strongs/openStrongs";
@@ -14,15 +14,14 @@ import ScriptureNav from "../components/ScriptureNav";
 import ServiceOrderPanel from "../components/ServiceOrderPanel";
 import VerseSplitPanel from "../components/VerseSplitPanel";
 import ErrorBoundary from "../components/ErrorBoundary";
-import { PrimaryPane, ParallelPane, FONT_FAMILY_CSS } from "../components/VersePanes";
+import { PrimaryPane, ParallelPane } from "../components/VersePanes";
 import { useReadingShortcuts } from "../hooks/useReadingShortcuts";
 import { useScrollSync } from "../hooks/useScrollSync";
 import { useChapterData } from "../hooks/useChapterData";
 import { usePresentationSync } from "../hooks/usePresentationSync";
 import { usePresentationCloseSync } from "../hooks/usePresentationCloseSync";
 import { useReadingPositionPersistence } from "../hooks/useReadingPositionPersistence";
-import { measureVersePartsDOM } from "../lib/verseSplit";
-import { liveDisplayPrefs, liveFontSize, liveSafeMargin, relativeReferenceReservedHeight } from "../lib/liveText";
+import { splitLiveVerse } from "../lib/verseFit";
 import { usePresentationStage } from "../hooks/usePresentationStage";
 import { AudioPlayerBar, useAudioStore } from "../features/audio";
 import { useTeamShareStore } from "../features/teamShare";
@@ -64,9 +63,6 @@ export default function ReadingView() {
   const [syncScroll, setSyncScroll] = useState(false);
   const primaryScrollRef = useRef<HTMLDivElement>(null);
   const parallelScrollRef = useRef<HTMLDivElement>(null);
-  const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
-  const [showMonitorPicker, setShowMonitorPicker] = useState(false);
-  const monitorPickerRef = useRef<HTMLDivElement>(null);
   // The output window's real CSS-pixel size (or the primary monitor's logical
   // size while it's closed) — what verse splits must be measured against.
   const stage = usePresentationStage(presentationActive);
@@ -94,16 +90,9 @@ export default function ReadingView() {
   }, []);
 
   useEffect(() => {
-    api.listMonitors().then(setMonitors).catch(() => {});
-  }, []);
-
-  useEffect(() => {
     function onMouseDown(e: MouseEvent) {
       if (fsParallelPickerRef.current && !fsParallelPickerRef.current.contains(e.target as Node)) {
         setShowFsParallelPicker(false);
-      }
-      if (monitorPickerRef.current && !monitorPickerRef.current.contains(e.target as Node)) {
-        setShowMonitorPicker(false);
       }
     }
     document.addEventListener("mousedown", onMouseDown);
@@ -144,39 +133,10 @@ export default function ReadingView() {
     if (!v) return [];
     const text = v.spans.map((s) => s.text).join("").trim();
 
-    const ctx = displayPrefs.presentationContext ?? 1;
-    const theme = effectivePresentationTheme;
-    const hPadPct = liveSafeMargin(theme);
-    const live = liveDisplayPrefs(displayPrefs, theme);
-
-    const screenW = stage.w;
-    const screenH = stage.h;
-
-    let boxW: number;
-    let boxH: number;
-    if (ctx === 1 && theme) {
-      boxW = (theme.verse_box_width / 100) * screenW * (theme.verse_box_fill ? 0.976 : 1);
-      const rawH = (theme.verse_box_height / 100) * screenH;
-      boxH = rawH - relativeReferenceReservedHeight(theme, rawH);
-    } else if (ctx === 2 || ctx === 3) {
-      boxW = ((100 - 2 * hPadPct) / 100) * screenW;
-      boxH = screenH * (ctx === 3 ? 0.5 : 0.6);
-    } else { // ctx 4
-      boxW = ((100 - 2 * hPadPct - 6) / 100) * screenW;
-      boxH = screenH * 0.75;
-    }
-
-    // Font style must mirror PresentationView's makeTextStyle exactly.
-    const fontFamily = FONT_FAMILY_CSS[live.fontFamily] ?? FONT_FAMILY_CSS.system;
-    return measureVersePartsDOM(text, boxW, boxH, {
-      fontFamily,
-      fontSizePx: liveFontSize(theme) * (theme?.font_scale ?? 1),
-      lineHeight: 1 + live.lineSpacing,
-      fontWeight: theme?.text_font_weight ?? 600,
-      textAlign: live.textAlign,
-    });
+    return splitLiveVerse(text, effectivePresentationTheme, displayPrefs, { w: stage.w, h: stage.h }, parallelMode && !!parallelModule);
   }, [
     displayPrefs, splitActive, chapter, currentRef.verse, effectivePresentationTheme, stage.w, stage.h,
+    parallelMode, parallelModule,
   ]);
 
   // black/emergency are set from the Live Show console, but broadcast from
@@ -470,81 +430,6 @@ export default function ReadingView() {
                   {audioStyle === "theatrical" ? "Theatrical" : "Listen"}
                 </span>
               </button>
-            )}
-
-            {/* All presenting UI is Presentation-workspace only — see
-                Preferences.workspace. Study mode has no path to open the
-                output window at all, so presentationActive can't become
-                true there; nothing here needs its own separate guard. */}
-            {presenting && (
-              <>
-                {/* Set from the Live Show console — surfaced here too so reading
-                    normally never hides that the actual output is overridden. */}
-                {presentationActive && (liveEmergency || liveBlack) && (
-                  <span
-                    className="badge-live"
-                    title={liveEmergency ? "The output window is showing the emergency standby screen" : "The output window is blacked out"}
-                  >
-                    {liveEmergency ? "Emergency" : "Black"}
-                  </span>
-                )}
-
-                {/* Go Live / Stop */}
-                <div ref={monitorPickerRef} className="relative flex items-center">
-                  <button
-                    onClick={async () => {
-                      if (presentationActive) {
-                        await api.closePresentationWindow().catch(() => {});
-                        setPresentationActive(false);
-                      } else if (monitors.length > 1) {
-                        setShowMonitorPicker((v) => !v);
-                      } else {
-                        await api.openPresentationWindow(monitors[0]?.index).catch(() => {});
-                        setPresentationActive(true);
-                      }
-                    }}
-                    title={presentationActive ? "Stop presentation" : "Go live — open presentation window"}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[13px] font-body-ui font-semibold transition-colors ${
-                      presentationActive
-                        ? "bg-error text-on-error hover:bg-error/90"
-                        : "btn-primary hover:bg-primary/90"
-                    }`}
-                  >
-                    <span className="material-symbols-outlined text-[16px]">
-                      {presentationActive ? "stop_circle" : "slideshow"}
-                    </span>
-                    {presentationActive ? "● LIVE" : "Go Live"}
-                    {!presentationActive && monitors.length > 1 && (
-                      <span className="material-symbols-outlined text-[14px]">expand_more</span>
-                    )}
-                  </button>
-                  {showMonitorPicker && monitors.length > 1 && (
-                    <div className="absolute right-0 top-full mt-1 z-50 glass rounded-xl min-w-[220px] overflow-hidden">
-                      <div className="px-3 py-1.5 bg-surface-container-low border-b border-outline-variant">
-                        <span className="font-body-ui font-medium text-[12px] text-on-surface-variant ">
-                          Present on…
-                        </span>
-                      </div>
-                      {monitors.map((m) => (
-                        <button
-                          key={m.index}
-                          onClick={async () => {
-                            setShowMonitorPicker(false);
-                            await api.openPresentationWindow(m.index).catch(() => {});
-                            setPresentationActive(true);
-                          }}
-                          className="w-full flex items-center justify-between gap-2 text-left px-3 py-2 font-body-ui text-body-ui text-on-surface hover:bg-surface-container-high transition-colors"
-                        >
-                          <span>{m.name ?? `Display ${m.index + 1}`}</span>
-                          <span className="font-metadata-mono text-[12px] text-on-surface-variant shrink-0">
-                            {m.is_primary ? "Primary · " : ""}{m.width}×{m.height}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </>
             )}
 
             {/* Exit fullscreen */}

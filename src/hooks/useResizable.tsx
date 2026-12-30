@@ -12,7 +12,16 @@ interface Options {
   axis: Axis;
   /** Handle sits on the far side of the panel (dragging toward the start grows it). */
   invert?: boolean;
+  /** Keep the panel's share of the window when the window is resized, instead of its pixel size. */
+  proportional?: boolean;
 }
+
+function windowExtent(axis: Axis): number {
+  return Math.max(1, axis === "x" ? window.innerWidth : window.innerHeight);
+}
+
+/** The window extent a stored size was chosen at, saved beside it. */
+const extentKey = (storageKey: string) => `${storageKey}.extent`;
 
 function resolveBound(b: number | (() => number)): number {
   return typeof b === "function" ? b() : b;
@@ -34,11 +43,18 @@ function readStored(key: string, fallback: number): number {
   }
 }
 
-export function useResizable({ storageKey, initial, min, max, axis, invert }: Options) {
+export function useResizable({ storageKey, initial, min, max, axis, invert, proportional = false }: Options) {
   // Clamp on the way in: a stored or initial size from a differently sized
   // (or not yet laid out) window must never leave a panel collapsed.
-  const [size, setSize] = useState(() => clampSize(readStored(storageKey, initial), min, max));
+  const [size, setSize] = useState(() => {
+    const stored = readStored(storageKey, initial);
+    const extent = windowExtent(axis);
+    const scale = proportional ? extent / readStored(extentKey(storageKey), extent) : 1;
+    return clampSize(stored * scale, min, max);
+  });
   const sizeRef = useRef(size);
+  // The share of the window the panel was given; unlike the size, never clamped by a small window.
+  const shareRef = useRef(size / windowExtent(axis));
   const boundsRef = useRef({ min, max });
   boundsRef.current = { min, max };
   const drag = useRef<{ start: number; startSize: number } | null>(null);
@@ -53,12 +69,13 @@ export function useResizable({ storageKey, initial, min, max, axis, invert }: Op
   // sized on a large monitor never overflows or crushes siblings on a smaller one.
   useEffect(() => {
     const onResize = () => {
-      const clamped = clampSize(sizeRef.current, boundsRef.current.min, boundsRef.current.max);
+      const wanted = proportional ? Math.round(shareRef.current * windowExtent(axis)) : sizeRef.current;
+      const clamped = clampSize(wanted, boundsRef.current.min, boundsRef.current.max);
       if (clamped !== sizeRef.current) commit(clamped);
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, [commit]);
+  }, [axis, commit, proportional]);
 
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     e.preventDefault();
@@ -78,12 +95,14 @@ export function useResizable({ storageKey, initial, min, max, axis, invert }: Op
     if (!drag.current) return;
     drag.current = null;
     setDragging(false);
+    shareRef.current = sizeRef.current / windowExtent(axis);
     try {
       localStorage.setItem(storageKey, String(Math.round(sizeRef.current)));
+      if (proportional) localStorage.setItem(extentKey(storageKey), String(windowExtent(axis)));
     } catch {
       // Storage unavailable — size just won't persist across restarts.
     }
-  }, [storageKey]);
+  }, [axis, proportional, storageKey]);
 
   /** Grows the panel to at least `px` (within its limits) without saving it, so a
    *  temporary need for room doesn't overwrite the size the user chose. */
@@ -94,12 +113,14 @@ export function useResizable({ storageKey, initial, min, max, axis, invert }: Op
 
   const reset = useCallback(() => {
     commit(clampSize(initial, min, max));
+    shareRef.current = sizeRef.current / windowExtent(axis);
     try {
       localStorage.removeItem(storageKey);
+      localStorage.removeItem(extentKey(storageKey));
     } catch {
       // ignore
     }
-  }, [initial, min, max, storageKey, commit]);
+  }, [axis, initial, min, max, storageKey, commit]);
 
   return { size, dragging, growTo, handleProps: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp, onDoubleClick: reset } };
 }

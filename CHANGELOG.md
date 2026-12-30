@@ -4,6 +4,39 @@ All notable changes to Scriptura are listed here, newest first.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-30
+
+### Added
+- **HIDE TEXT and LOGO** beside BLACK. HIDE TEXT (`T`) takes the words off and keeps the background; LOGO (`L`) shows your logo on black. Choose the picture under Outputs.
+- **The output opens full screen on the other display.** Yarda never fills the display the console is on, and remembers the display you pick. Turn off "Fill the whole display" under Outputs to keep an ordinary window, for example for OBS.
+- **An unplugged projector is handled.** The output is hidden instead of jumping onto the console, the top bar says NO DISPLAY, and it returns when the display is plugged back in.
+- The computer and its displays stay awake while an output, the stage display or the web output is on.
+- **Scripture search forgives misquotes and typos.** "the truth shall set you free" or "the lord is my sheperd" now finds the verse, listed under "Closest matches". Exact phrases come first.
+- **Song search shows where it matched.** The words are highlighted in the title, or the matching lyric line appears under the song with its verse or chorus.
+
+### Changed
+- **CLEAR is now RESTORE**, which is what it does: it lifts black, hidden text, the logo and standby.
+- The phone remote's Next and Back step what is on the output, whichever tab the operator has open.
+- **The interface grows on larger displays.** Text, icons and panels scale together (up to 200%) in big windows instead of only the panels stretching. The audience and stage outputs are not affected.
+- **Split-screen windows are less cramped.** When the window is narrow, Ask Scripture and Live Listen share one tabbed panel, the search bar moves to its own row, and columns keep a readable minimum width. Your saved layout returns when the window widens.
+- The Library, Songs and Slides rows keep their share of the window when it is resized or moved to another display.
+
+### Fixed
+- Typing "son of man" in the Live search bar no longer turns "son" into Song of Solomon. References like "first corinthians 13", "revelations 3" and "john 3 verse 16" are understood.
+- **All global hymns stay available offline.** The full catalog had outgrown the storage it was saved in, so an older, shorter copy was kept. It is now saved as a file.
+- **Song search finds a refrain the way it is sung.** "even me, even me" now finds hymns that print the line once, and a repeated refrain ranks above titles that only share a word such as "me".
+- **Only going live changes the output.** Each tab used to send its own content when opened, so looking at Songs or Themes could replace what the audience saw or lift a black screen. The Live panels now say when something from another tab is on the output.
+- **LIVE lights up only when the output is really open.** If the window cannot open, or closes by itself, the top bar says so.
+- **A verse never appears with another verse's words.** The previous verse stays up until the new chapter has loaded.
+- A finished countdown no longer covers whatever is sent next.
+- Opening a schedule item or a Strong's reference while presenting loads it in Preview instead of changing the live verse.
+- **Song lyrics follow the theme's font size.** Auto-fit guessed line widths and never let a long line wrap, so raising the size often changed nothing. It now measures the real text, and the Theme Designer says when the lyrics box is full.
+- **Verses respect "Smallest auto-fit size".** With Auto-split on, a long verse now shrinks down to that percentage before it is split; it used to be split at full size whatever the setting. Set 100% to always split at full size.
+- Long verses in parallel mode shrink to fit their column instead of running off the screen.
+- Saved theme changes show on the live song straight away.
+- Saving a theme from the Songs side of the Theme Designer now always applies it to songs.
+- Icons were drawn at 24px regardless of their intended size, which crowded panel headers.
+
 ## [0.8.2] - 2026-12-27
 
 ### Added

@@ -1,5 +1,4 @@
 import type { PresentationTheme, PresentationThemeInput } from "./tauri";
-import { stripRichTags } from "../features/songs/richText.ts";
 
 /** Reference frame the designer shows positions/sizes in — same 1920×1080 frame
  * the split logic treats the output as. Boxes are stored as % of the screen. */
@@ -65,37 +64,18 @@ export function fontFamilyCss(font: string) {
   } as Record<string, string>)[font] ?? "system-ui, sans-serif";
 }
 
-/**
- * Compute rendered song lyric font size in stage CSS pixels from the theme's
- * `font_size` (measured on 1920×1080), `font_scale`, box dimensions, and
- * auto-fit settings. Shared by the Songs theme canvas and live output stage.
- */
-export function computeSongFontSize(
-  text: string,
-  theme: Pick<
-    PresentationThemeInput,
-    "font_size" | "font_scale" | "line_spacing" | "auto_layout" | "min_font_scale" | "verse_box_width" | "verse_box_height"
-  > | null | undefined,
-  stage: { w: number; h: number },
-): number {
-  const lines = stripRichTags(text).split("\n");
-  const longest = lines.reduce((m, l) => Math.max(m, l.length), 1);
-  const count = Math.max(lines.length, 1);
-  const boxW = ((theme?.verse_box_width ?? 88) / 100) * stage.w;
-  const boxH = ((theme?.verse_box_height ?? 78) / 100) * stage.h;
-  const lineHeight = 1 + (theme?.line_spacing ?? 0.3);
-  const scaleFactor = stage.h / FRAME_H;
-  const targetPx = (theme?.font_size ?? 72) * (theme?.font_scale ?? 1) * scaleFactor;
-  const minFloor = stage.h >= 300 ? 12 : 6;
+export type SongFontTheme = Pick<PresentationThemeInput, "font_size" | "font_scale" | "auto_layout" | "min_font_scale">;
 
-  if (theme?.auto_layout === false) {
-    return Math.max(minFloor, targetPx);
-  }
+/**
+ * The size song lyrics should be drawn at, in stage CSS pixels, and the smallest size auto-fit may
+ * shrink them to. `font_size` is measured on a 1920×1080 screen. Without auto-fit the two are equal.
+ */
+export function songFontRange(theme: SongFontTheme | null | undefined, stageH: number): { target: number; min: number } {
+  const floor = stageH >= 300 ? 12 : 6;
+  const target = Math.max(floor, (theme?.font_size ?? 72) * (theme?.font_scale ?? 1) * (stageH / FRAME_H));
+  if (theme?.auto_layout === false) return { target, min: target };
   const minScale = Math.min(1, Math.max(0.25, theme?.min_font_scale ?? 0.6));
-  const fitHeight = (boxH * 0.92) / (count * lineHeight);
-  const fitWidth = (boxW * 0.94) / Math.max(longest * 0.54, 1);
-  const fitted = Math.min(targetPx, fitHeight, fitWidth);
-  return Math.max(minFloor, Math.max(targetPx * minScale, fitted));
+  return { target, min: Math.max(floor, target * minScale) };
 }
 
 export function boxesOverlap(theme: PresentationThemeInput) {

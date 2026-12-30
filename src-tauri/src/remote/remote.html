@@ -62,7 +62,7 @@
 <div class="row">
   <button id="black" aria-pressed="false">Black</button>
   <button id="standby" class="danger" aria-pressed="false">Standby</button>
-  <button id="clear">Clear</button>
+  <button id="clear">Restore</button>
 </div>
 
 <section class="card timer" id="timerCard" hidden>
@@ -104,6 +104,8 @@
     $("pills").textContent = "";
     if (s && s.emergency) pill("Standby screen showing", true);
     else if (s && s.black) pill("Output is black", true);
+    else if (s && s.logo) pill("Logo showing", true);
+    else if (s && s.hidden) pill("Text hidden", true);
     $("black").setAttribute("aria-pressed", String(!!(s && s.black)));
     $("standby").setAttribute("aria-pressed", String(!!(s && s.emergency)));
     var timer = s && s.timer, card = $("timerCard");

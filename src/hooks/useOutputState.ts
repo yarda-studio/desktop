@@ -14,6 +14,9 @@ export function useOutputState(extra: Partial<PresentState>): PresentState {
   const presentationTheme = useAppStore((s) => s.activePresentationTheme);
   const black = useAppStore((s) => s.liveBlack);
   const emergency = useAppStore((s) => s.liveEmergency);
+  const hideText = useAppStore((s) => s.liveTextHidden);
+  const logoOn = useAppStore((s) => s.liveLogo);
+  const logoImage = useAppStore((s) => s.logoImage);
   return {
     book: currentRef.book,
     chapter: currentRef.chapter,
@@ -29,6 +32,8 @@ export function useOutputState(extra: Partial<PresentState>): PresentState {
     presentationTheme,
     black,
     emergency,
+    hideText,
+    logo: logoOn ? { image: logoImage } : null,
     ...extra,
   };
 }

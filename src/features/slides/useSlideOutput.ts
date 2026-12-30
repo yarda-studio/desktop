@@ -1,8 +1,5 @@
-import { useEffect } from "react";
 import { useOutputState } from "../../hooks/useOutputState";
-import { emitPresentation, type PresentState } from "../../lib/presentation";
-import { useAppStore } from "../../store/app";
-import { useWebOutput } from "../remote/webOutput";
+import type { PresentState } from "../../lib/presentation";
 import { toPayload, type SlideDoc } from "./api";
 import { useSlidesLive } from "./liveStore";
 import { pageText } from "./pages";
@@ -25,25 +22,11 @@ function upNext(live: SlideDoc | null, livePage: number, schedule: { id: number;
   return upcoming ? { label: "Next slide", text: upcoming.title } : undefined;
 }
 
-/**
- * Pushes the live slide to the output window whenever it (or blackout /
- * emergency / theme) changes. Mounted only while the Slides tab is open; going
- * back to another tab lets that screen's own sync take the output back.
- */
-export function useSlideOutput() {
+/** The output state for the live slide, or null when no slide is live. */
+export function useLiveSlideState(): PresentState | null {
   const live = useSlidesLive((s) => s.live);
   const livePage = useSlidesLive((s) => s.livePage);
   const schedule = useSlidesLive((s) => s.schedule);
-  const presentationActive = useAppStore((s) => s.presentationActive);
-  const webOutputEnabled = useWebOutput((s) => s.status.enabled);
-  const outputActive = presentationActive || webOutputEnabled;
-  const next = upNext(live, livePage, schedule);
-  const state = useSlidePresentState(live, livePage, next);
-
-  useEffect(() => {
-    if (!outputActive || !live) return;
-    emitPresentation(state);
-    // `state` is rebuilt every render; its inputs are what matter.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [outputActive, live, livePage, next?.text, state.black, state.emergency, state.presentationTheme, state.displayPrefs]);
+  const state = useSlidePresentState(live, livePage, upNext(live, livePage, schedule));
+  return live ? state : null;
 }

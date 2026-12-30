@@ -34,8 +34,6 @@ interface Props {
 export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded = false, headerStart, showClose = true, onHeaderPointerDown }: Props) {
   const { phase, query, hits, error, quota, ask, ensureReady, reset } = useAiSearchStore();
   const accountStatus = useAccountStore((s) => s.status);
-  const email = useAccountStore((s) => s.email);
-  const openAccountModal = useAccountStore((s) => s.openModal);
   const primaryModule = useAppStore((s) => s.primaryModule);
   const isPooled = useEntitlementStore((s) => s.entitlements.pooled);
   const quotaPeriod = useEntitlementStore((s) => s.entitlements.quota_period);
@@ -84,16 +82,6 @@ export default function AiSearchPanel({ onNavigate, activeRef, onClose, embedded
           <h2 className="flex-1 min-w-0 truncate font-body-ui text-[length:var(--c-hdr-text,13px)] font-bold text-on-surface">
             Ask Scripture
           </h2>
-          {isSignedIn && (
-            <button
-              onClick={openAccountModal}
-              className="flex items-center gap-1 px-2 py-0.5 min-h-6 rounded-full text-[12px] font-body-ui ctl text-on-surface-variant max-w-[140px] truncate"
-              title={`Signed in as ${email}. Click to view account.`}
-            >
-              <span className="material-symbols-outlined text-[14px]">account_circle</span>
-              <span className="truncate">{email?.split("@")[0]}</span>
-            </button>
-          )}
           {showClose && (
             <button
               onClick={onClose}

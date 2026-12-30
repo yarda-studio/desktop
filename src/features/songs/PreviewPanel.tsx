@@ -5,6 +5,7 @@ import { useAppStore } from "../../store/app";
 import GroupedSlideList from "./GroupedSlideList";
 import { useSongsLive, previewSlides } from "./liveStore";
 import OutputStrip from "./OutputStrip";
+import { UNCOVERED } from "../../lib/livePayload";
 import { useSongPresentState } from "./useSongOutput";
 
 export default function PreviewPanel({ stage, className = "flex" }: { stage: { w: number; h: number }; className?: string }) {
@@ -18,7 +19,8 @@ export default function PreviewPanel({ stage, className = "flex" }: { stage: { w
   const outputState = useSongPresentState(
     slide ? { text: slide.text, label: slide.label, copyright: previewSong?.copyright || undefined } : null,
   );
-  const alreadyLive = !!live && live.songId === previewSong?.id && live.index === index
+  const onOutput = useAppStore((s) => s.liveSource === "song");
+  const alreadyLive = onOutput && !!live && live.songId === previewSong?.id && live.index === index
     && live.slides[index]?.text === slide?.text;
 
   return (
@@ -63,7 +65,7 @@ export default function PreviewPanel({ stage, className = "flex" }: { stage: { w
         onSlide={setPreviewIndex}
         stage={stage}
       >
-        <OutputPreview state={outputState} chapter={null} parallelChapter={null} stage={stage} outputOpen />
+        <OutputPreview state={{ ...outputState, ...UNCOVERED }} chapter={null} parallelChapter={null} stage={stage} outputOpen />
       </OutputStrip>
     </section>
   );

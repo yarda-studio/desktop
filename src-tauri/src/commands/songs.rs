@@ -1,6 +1,8 @@
-use crate::songs::{foreign, import, ImportSummary, RemoteTeamSong, Song, SongStore, SongSummary};
+use crate::songs::{
+    foreign, hymn_cache, import, ImportSummary, RemoteTeamSong, Song, SongStore, SongSummary,
+};
 use crate::types::{AppError, CleanRecordKey, DirtySyncRecord, RemoteSyncRecord};
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 type Result<T> = std::result::Result<T, AppError>;
 
@@ -101,4 +103,28 @@ pub fn replace_org_songs(
     store: State<SongStore>,
 ) -> Result<bool> {
     store.db()?.replace_org_songs(&org_id, &items)
+}
+
+fn hymn_cache_path(app: &AppHandle) -> Result<std::path::PathBuf> {
+    app.path()
+        .app_data_dir()
+        .map(|d| hymn_cache::cache_path(&d))
+        .map_err(|e| AppError::Other(e.to_string()))
+}
+
+/// The saved global hymn catalog (JSON), or None before the first download.
+#[tauri::command]
+pub async fn read_hymn_cache(app: AppHandle) -> Result<Option<String>> {
+    let path = hymn_cache_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || hymn_cache::read(&path))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn write_hymn_cache(app: AppHandle, json: String) -> Result<()> {
+    let path = hymn_cache_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || hymn_cache::write(&path, &json))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?
 }
