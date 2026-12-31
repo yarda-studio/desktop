@@ -3,10 +3,11 @@ import type { DisplayPrefs } from "../../store/app";
 import {
   liveDisplayPrefs,
   liveFontFamily,
-  relativeReferenceFontSize,
-  relativeReferenceGap,
+  liveReferenceFontSize,
+  liveReferenceGap,
+  stageScale,
 } from "../../lib/liveText.ts";
-import { liveVerseBox, splitLiveVerse, verseFontRange } from "../../lib/verseFit.ts";
+import { liveVerseBox, splitLiveVerse, verseFontPx } from "../../lib/verseFit.ts";
 import { UNSPLIT_MIN_FONT_PX, fitFontSizeToContainer } from "../../hooks/useShrinkToFit.ts";
 
 /** About as long as an ordinary verse (John 3:16), so a two-word verse doesn't blow the definition up. */
@@ -29,13 +30,14 @@ export function scriptureFontPx(
   verseText: string | null,
   area?: { w: number; h: number },
 ): number {
-  const { max, min } = verseFontRange(theme);
-  const splits = !area && base.splitLongVerses;
-  if (splits && verseText && splitLiveVerse(verseText, theme, base, stage, false).length > 1) return max;
-  const floor = splits ? min : UNSPLIT_MIN_FONT_PX;
+  const max = verseFontPx(theme, stage);
+  const scale = stageScale(stage);
+  const isSplit = (text: string) =>
+    !area && base.splitLongVerses && splitLiveVerse(text, theme, base, stage, false).length > 1;
+  if (verseText && isSplit(verseText)) return max;
   const box = area ?? liveVerseBox(theme, base, stage, false);
   const prefs = liveDisplayPrefs(base, theme);
-  const sharesBox = !area && !!theme?.reference_follow_verse;
+  const sharesBox = !area && !!theme;
 
   const probe = document.createElement("div");
   Object.assign(probe.style, {
@@ -50,15 +52,15 @@ export function scriptureFontPx(
   try {
     const fit = (text: string, from: number) => {
       probe.textContent = text;
-      return fitFontSizeToContainer(from, floor, (px) => {
+      return fitFontSizeToContainer(from, UNSPLIT_MIN_FONT_PX, (px) => {
         probe.style.fontSize = `${px}px`;
         const reference = sharesBox
-          ? relativeReferenceFontSize(px, theme?.reference_verse_ratio) * 1.5 + relativeReferenceGap(px)
+          ? (liveReferenceFontSize(theme) * 1.5 + liveReferenceGap(theme)) * scale
           : 0;
         return probe.offsetHeight + reference <= box.h + 1 && probe.scrollWidth <= box.w + 1;
       });
     };
-    const typical = fit(TYPICAL_VERSE, max);
+    const typical = isSplit(TYPICAL_VERSE) ? max : fit(TYPICAL_VERSE, max);
     return verseText ? fit(verseText, typical) : typical;
   } finally {
     probe.remove();

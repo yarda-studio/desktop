@@ -4,6 +4,23 @@ All notable changes to Scriptura are listed here, newest first.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-31
+
+### Added
+- **Shrink before splitting.** In Settings, under Auto-split long verses, choose how far a verse may shrink to stay whole: down to 90% by default, adjustable from 80% to 100%. A verse only a word or two too long now stays in one piece, and longer verses are still split, with each part at full size.
+- **Set the reference's margin and size.** The theme designer has a margin from the verse (0 to 120 pixels) and a reference size in pixels, both measured on a 1920×1080 screen.
+
+### Changed
+- **Verse text scales with the screen**, as song lyrics already do. Theme sizes are measured on a 1920×1080 screen, so on any other size live verses and references are now larger or smaller than before, and the same theme splits a verse in nearly the same place on every computer.
+- **Long verses are handled in Settings only.** "Auto-fit long verses" and "Smallest auto-fit size" are gone from scripture themes, and "Auto-fit this verse" from schedule items. Song themes keep their own.
+- **The reference always stays with the verse**, directly above or below it, whether the verse is short or fills the screen. The separate reference box and the "Relative to verse" switch are gone, and existing themes now work this way too.
+- The reference keeps the size set in the theme instead of shrinking with a long verse.
+
+### Fixed
+- **Auto-split no longer leaves a few words on their own.** When the last part of a verse would be very short, the last two parts share their words evenly.
+- **Auto-split no longer stops working on larger screens.** Text kept the same pixel size while its box grew, so on a big display almost every verse fitted and was never split.
+- **Windows: auto-split uses the output's real size.** Page zoom or a larger Windows text size could make the console split for a bigger screen than the output had, so a long verse shrank instead of splitting.
+
 ## [0.9.1] - 2026-12-30
 
 ### Fixed

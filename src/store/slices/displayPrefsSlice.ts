@@ -14,6 +14,7 @@ const DEFAULT_DISPLAY_PREFS: DisplayPrefs = {
   presentationContext: 1,
   defaultLexiconSource: "ours",
   splitLongVerses: false,
+  splitMinScale: 0.9,
 };
 
 const FONT_FAMILIES: readonly FontFamily[] = ["system", "serif", "times", "mono"];
@@ -44,6 +45,7 @@ function fromPreferences(prefs: Preferences): DisplayPrefs {
       : DEFAULT_DISPLAY_PREFS.presentationContext,
     defaultLexiconSource: prefs.default_lexicon_source || DEFAULT_DISPLAY_PREFS.defaultLexiconSource,
     splitLongVerses: prefs.split_long_verses,
+    splitMinScale: prefs.split_min_scale ?? DEFAULT_DISPLAY_PREFS.splitMinScale,
   };
 }
 
@@ -79,6 +81,7 @@ export const createDisplayPrefsSlice: StateCreator<AppState, [], [], DisplayPref
         presentation_context: patch.presentationContext,
         default_lexicon_source: patch.defaultLexiconSource,
         split_long_verses: patch.splitLongVerses,
+        split_min_scale: patch.splitMinScale,
       })
       .catch((e) => console.error("[displayPrefs] failed to persist", e));
   },

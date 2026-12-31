@@ -40,8 +40,10 @@ export const STARTER_THEME: PresentationThemeInput = {
   background_image_dim: 0.35,
   background_video: null,
   verse_box_fill: null,
-  reference_follow_verse: false,
+  reference_follow_verse: true,
   reference_verse_ratio: 0.35,
+  reference_gap: 16,
+  reference_font_size: 20,
 };
 
 export function toInput(theme: PresentationTheme): PresentationThemeInput {
@@ -76,13 +78,6 @@ export function songFontRange(theme: SongFontTheme | null | undefined, stageH: n
   if (theme?.auto_layout === false) return { target, min: target };
   const minScale = Math.min(1, Math.max(0.25, theme?.min_font_scale ?? 0.6));
   return { target, min: Math.max(floor, target * minScale) };
-}
-
-export function boxesOverlap(theme: PresentationThemeInput) {
-  return theme.verse_box_x < theme.reference_box_x + theme.reference_box_width
-    && theme.verse_box_x + theme.verse_box_width > theme.reference_box_x
-    && theme.verse_box_y < theme.reference_box_y + theme.reference_box_height
-    && theme.verse_box_y + theme.verse_box_height > theme.reference_box_y;
 }
 
 function parseHexRgb(hex: string): [number, number, number] | null {
@@ -187,8 +182,6 @@ export function readabilityWarnings(theme: PresentationThemeInput): string[] {
   if (theme.background_image) warnings.push("A picture background is in use; contrast is checked against the base colour only, so check the text is legible over the photo.");
   if (theme.background_gradient) warnings.push("Gradient is enabled; contrast is checked against the base background colour only.");
   if (theme.safe_margin < 4) warnings.push("Safe margin is below 4%; edge-mounted projectors may crop content.");
-  if (!theme.reference_follow_verse && boxesOverlap(theme)) warnings.push("Verse and reference text boxes overlap.");
-  if (theme.auto_layout && theme.min_font_scale < 0.6) warnings.push("Auto-layout can shrink below 60%, which may be hard to read from the back of a room.");
   if (theme.transition_duration > 800) warnings.push("A transition over 800ms may make fast verse changes feel sluggish.");
   return warnings;
 }
@@ -237,6 +230,8 @@ export const THEME_PRESETS: ThemePreset[] = [
       reference_color: "#ffffff",
       reference_font_weight: 700,
       reference_font_scale: 0.9,
+      reference_font_size: 16,
+      reference_gap: 10,
       verse_box_x: 4,
       verse_box_y: 78,
       verse_box_width: 92,

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { PresentState } from "../lib/presentation";
-import type { ChapterText, PresentationTheme } from "../lib/tauri";
+import { api, type ChapterText, type PresentationTheme } from "../lib/tauri";
 import { useOutputFrame } from "../hooks/useOutputFrame";
 import StrongsLive from "../features/strongs/StrongsLive";
 import { UNSPLIT_MIN_FONT_PX, useShrinkToFit } from "../hooks/useShrinkToFit";
@@ -9,10 +9,11 @@ import {
   FONT_FAMILY_CSS,
   liveDisplayPrefs,
   liveFontSize,
+  liveReferenceFontSize,
+  liveReferenceGap,
   liveSafeMargin,
   referenceModuleFontSize,
-  relativeReferenceFontSize,
-  relativeReferenceGap,
+  stageScale,
 } from "../lib/liveText";
 import SongSlideStage from "../features/songs/SongSlideStage";
 import ThemeBackdrop from "../components/ThemeBackdrop";
@@ -21,7 +22,7 @@ import CountdownStage from "../features/countdown/CountdownStage";
 import { listenCountdown } from "../features/countdown/relay";
 import type { CountdownPayload } from "../features/countdown/model";
 import { PART_LABELS } from "../lib/verseSplit";
-import { splitLiveVerse, verseFontRange, verseLabelSize } from "../lib/verseFit";
+import { splitLiveVerse } from "../lib/verseFit";
 import {
   contrastingTextColor,
   isLightBackground,
@@ -67,13 +68,17 @@ function makeTextStyle(prefs: DisplayPrefs, fontSize: number, theme: Presentatio
   };
 }
 
-function referenceStyle(theme: PresentationTheme | null, fontSize: number, followVerse = false): React.CSSProperties {
+function referenceStyle(theme: PresentationTheme | null, fontSize: number): React.CSSProperties {
   const bgHex = resolveThemeBackgroundHex(theme);
   return {
     color: contrastingTextColor(bgHex, theme?.reference_color ?? "#b8c4d8"),
-    fontSize: `${followVerse ? fontSize : fontSize * (theme?.reference_font_scale ?? 1)}px`,
+    fontSize: `${fontSize}px`,
     fontWeight: theme?.reference_font_weight ?? 500,
   };
+}
+
+function verseStackAlign(textAlign: TextStyle["textAlign"] | undefined) {
+  return textAlign === "left" ? "self-start" : textAlign === "right" ? "self-end" : "self-center";
 }
 
 function referenceIsTop(theme: PresentationTheme | null) {
@@ -85,30 +90,24 @@ function referenceAlignment(theme: PresentationTheme | null) {
   return position.endsWith("-left") ? "justify-start" : position.endsWith("-right") ? "justify-end" : "justify-center";
 }
 
-function ReferenceLabel({ label, module, fontSize, followVerse = false, rowRef, labelRef, badgeRef }: {
+function ReferenceLabel({ label, module, fontSize }: {
   label: string;
   module: string;
   fontSize: number;
-  followVerse?: boolean;
-  rowRef?: React.Ref<HTMLDivElement>;
-  labelRef?: React.Ref<HTMLSpanElement>;
-  badgeRef?: React.Ref<HTMLSpanElement>;
 }) {
   const presentationTheme = useContext(PresentationThemeContext);
-  const badgeFontSize = referenceModuleFontSize(fontSize, followVerse);
+  const badgeFontSize = referenceModuleFontSize(fontSize);
   return (
     <div
-      ref={rowRef}
-      className={`flex items-center shrink-0 w-full ${followVerse ? "" : "gap-3"} ${referenceAlignment(presentationTheme)}`}
-      style={followVerse ? { gap: "0.45em", fontSize: `${fontSize}px` } : undefined}
+      className={`flex items-center shrink-0 w-full whitespace-nowrap ${referenceAlignment(presentationTheme)}`}
+      style={{ gap: "0.45em", fontSize: `${fontSize}px` }}
     >
-      <span ref={labelRef} className="font-metadata-mono text-white/60" style={referenceStyle(presentationTheme, fontSize, followVerse)}>{label}</span>
+      <span className="font-metadata-mono text-white/60" style={referenceStyle(presentationTheme, fontSize)}>{label}</span>
       <span
-        ref={badgeRef}
-        className={`font-metadata-mono text-white/30 border border-white/20 rounded ${followVerse ? "" : "px-2 py-0.5"}`}
+        className="font-metadata-mono text-white/30 border border-white/20 rounded"
         style={{
-          ...referenceStyle(presentationTheme, badgeFontSize, followVerse),
-          ...(followVerse ? { padding: "0.1em 0.45em" } : undefined),
+          ...referenceStyle(presentationTheme, badgeFontSize),
+          padding: "0.1em 0.45em",
         }}
       >
         {module}
@@ -138,7 +137,13 @@ export default function PresentationView() {
 
   const [stageSize, setStageSize] = useState<StageSize>({ w: window.innerWidth, h: window.innerHeight });
   useEffect(() => {
-    const onResize = () => setStageSize({ w: window.innerWidth, h: window.innerHeight });
+    // The console splits verses for the size reported here. It cannot work it out from the window:
+    // on Windows the page zoom and the system text size change it too.
+    const onResize = () => {
+      setStageSize({ w: window.innerWidth, h: window.innerHeight });
+      api.reportPresentationViewport(window.innerWidth, window.innerHeight).catch(() => {});
+    };
+    onResize();
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -218,7 +223,7 @@ export function PresentationStage({ state, chapter, parallelChapter, countdown }
   // Live text styling comes from the theme alone — Settings → Text only styles
   // reading text, so font, size, spacing, alignment and margins are read from
   // the theme here rather than from the synced display preferences.
-  const fontSize = liveFontSize(presentationTheme);
+  const fontSize = liveFontSize(presentationTheme) * stageScale(stage);
   const prefs = liveDisplayPrefs(state.displayPrefs, presentationTheme);
   const hPadPct = liveSafeMargin(presentationTheme);
   const hPad = `${hPadPct}%`;
@@ -332,9 +337,6 @@ function ContextLayout({ ctx, state, chapter, parallelChapter, fontSize, prefs, 
 
   const rawActiveText = verseText(active);
   const parallelOn = state.parallelMode && !!parallelChapter;
-  // Without splitting there are no parts to carry the overflow, so a verse shrinks as far as it
-  // must to stay whole. A parallel translation is never split either.
-  const fitWhole = !state.displayPrefs.splitLongVerses;
   const activeParts = useMemo(() => {
     if (!state.displayPrefs.splitLongVerses) return [rawActiveText];
     // The console already split this verse against this window's real size: show its parts verbatim.
@@ -350,23 +352,22 @@ function ContextLayout({ ctx, state, chapter, parallelChapter, fontSize, prefs, 
   const ref = `${state.book} ${state.chapter}:${state.verse}${suffix}`;
   // Context verses (prev/next) render at 68% of the active size
   const contextStyle = makeTextStyle(prefs, Math.round(fontSize * 0.68), presentationTheme);
-  const refSize = verseLabelSize(fontSize);
 
   // Single verse — vertically centred, shrunk to fit if it's long
   if (ctx === 1) {
     if (!state.parallelMode && presentationTheme) {
-      return <FreeformVerseLayout text={activeDisplayText} reference={ref} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} refSize={refSize} theme={presentationTheme} fitWhole={fitWhole} />;
+      return <FreeformVerseLayout text={activeDisplayText} reference={ref} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} theme={presentationTheme} />;
     }
     return (
       <div className="h-full flex items-center justify-center" style={{ paddingLeft: hPad, paddingRight: hPad }}>
         {state.parallelMode && parallelChapter ? (
           <div className="w-full h-full py-10 grid grid-cols-2 grid-rows-[minmax(0,1fr)] gap-16">
-            <VerseColumn text={activeDisplayText} reference={ref} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} refSize={refSize} fitWhole={fitWhole} />
-            <VerseColumn text={parallelText(active)} reference={ref} module={state.parallelModule ?? ""} prefs={prefs} maxFontSize={fontSize} refSize={refSize} dim fitWhole />
+            <VerseColumn text={activeDisplayText} reference={ref} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} />
+            <VerseColumn text={parallelText(active)} reference={ref} module={state.parallelModule ?? ""} prefs={prefs} maxFontSize={fontSize} dim />
           </div>
         ) : (
           <div className="w-full h-full py-10 text-center">
-            <VerseColumn text={activeDisplayText} reference={ref} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} refSize={refSize} centered widen fitWhole={fitWhole} />
+            <VerseColumn text={activeDisplayText} reference={ref} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} centered widen />
           </div>
         )}
       </div>
@@ -400,11 +401,11 @@ function ContextLayout({ ctx, state, chapter, parallelChapter, fontSize, prefs, 
           >
             {state.parallelMode && parallelChapter ? (
               <div className="grid grid-cols-2 grid-rows-[minmax(0,1fr)] gap-12 h-full">
-                <ContextVerseBlock text={isActive ? activeDisplayText : verseText(v)} label={label} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} contextStyle={contextStyle} refSize={refSize} active={isActive} fitWhole={fitWhole} />
-                <ContextVerseBlock text={parallelText(v)} label={label} module={state.parallelModule ?? ""} prefs={prefs} maxFontSize={fontSize} contextStyle={contextStyle} refSize={refSize} active={isActive} dim fitWhole />
+                <ContextVerseBlock text={isActive ? activeDisplayText : verseText(v)} label={label} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} contextStyle={contextStyle} active={isActive} />
+                <ContextVerseBlock text={parallelText(v)} label={label} module={state.parallelModule ?? ""} prefs={prefs} maxFontSize={fontSize} contextStyle={contextStyle} active={isActive} dim />
               </div>
             ) : (
-              <ContextVerseBlock text={isActive ? activeDisplayText : verseText(v)} label={label} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} contextStyle={contextStyle} refSize={refSize} active={isActive} fitWhole={fitWhole} />
+              <ContextVerseBlock text={isActive ? activeDisplayText : verseText(v)} label={label} module={state.primaryModule} prefs={prefs} maxFontSize={fontSize} contextStyle={contextStyle} active={isActive} />
             )}
           </div>
         );
@@ -413,19 +414,18 @@ function ContextLayout({ ctx, state, chapter, parallelChapter, fontSize, prefs, 
   );
 }
 
-function ContextVerseBlock({ text, label, module, prefs, maxFontSize, contextStyle, refSize, active, dim, fitWhole }: {
+function ContextVerseBlock({ text, label, module, prefs, maxFontSize, contextStyle, active, dim }: {
   text: string;
   label: string;
   module: string;
   prefs: DisplayPrefs;
   maxFontSize: number;
   contextStyle: TextStyle;
-  refSize: number;
   active: boolean;
   dim?: boolean;
-  fitWhole?: boolean;
 }) {
   const presentationTheme = useContext(PresentationThemeContext);
+  const scale = stageScale(useStage());
   if (!active) {
     return (
       <div className={`flex flex-col gap-3 ${dim ? "opacity-60" : ""}`}>
@@ -434,31 +434,21 @@ function ContextVerseBlock({ text, label, module, prefs, maxFontSize, contextSty
     );
   }
 
-  if (presentationTheme?.reference_follow_verse) {
-    return (
-      <div className={`flex flex-col h-full ${dim ? "opacity-60" : ""}`}>
-        <ShrinkingVerseText
-          text={text}
-          maxFontSize={maxFontSize}
-          prefs={prefs}
-          fitWhole={fitWhole}
-          attachedReference={{
-            label,
-            module,
-            ratio: presentationTheme.reference_verse_ratio,
-            top: referenceIsTop(presentationTheme),
-            position: presentationTheme.reference_position,
-          }}
-        />
-      </div>
-    );
-  }
-
   return (
-    <div className={`flex flex-col gap-3 h-full ${dim ? "opacity-60" : ""}`}>
-      {referenceIsTop(presentationTheme) && <ReferenceLabel label={label} module={module} fontSize={refSize} />}
-      <ShrinkingVerseText text={text} maxFontSize={maxFontSize} prefs={prefs} fitWhole={fitWhole} />
-      {!referenceIsTop(presentationTheme) && <ReferenceLabel label={label} module={module} fontSize={refSize} />}
+    <div className={`flex flex-col h-full ${dim ? "opacity-60" : ""}`}>
+      <ShrinkingVerseText
+        text={text}
+        maxFontSize={maxFontSize}
+        prefs={prefs}
+        attachedReference={{
+          label,
+          module,
+          fontSize: liveReferenceFontSize(presentationTheme) * scale,
+          gap: liveReferenceGap(presentationTheme) * scale,
+          top: referenceIsTop(presentationTheme),
+          position: presentationTheme?.reference_position ?? "bottom-center",
+        }}
+      />
     </div>
   );
 }
@@ -474,12 +464,13 @@ const SINGLE_VERSE_WIDTH_RANGE = { min: 55, max: 100 };
 interface AttachedReferenceSpec {
   label: string;
   module: string;
-  ratio: number;
+  fontSize: number;
+  gap: number;
   top: boolean;
   position: string;
 }
 
-function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeightVh, fitWhole, attachedReference }: {
+function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeightVh, attachedReference }: {
   text: string;
   maxFontSize: number;
   prefs: DisplayPrefs;
@@ -495,46 +486,28 @@ function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeig
    * actually taller than the budget, e.g. Esther 9:8's ten-name list.
    */
   maxHeightVh?: number;
-  /** Keep shrinking past the theme's smallest auto-fit size rather than cut words off,
-   *  for text that has no split parts to carry the overflow. */
-  fitWhole?: boolean;
-  /** When set, renders the reference label inside the same vertical stack and
-   *  updates its size & gap in lockstep with the shrunk verse font size. */
+  /** When set, renders the reference label inside the same verse-hugging stack
+   *  at the theme's configured margin and font size. */
   attachedReference?: AttachedReferenceSpec;
 }) {
   const presentationTheme = useContext(PresentationThemeContext);
   const stage = useStage();
-  const contentRef = useRef<HTMLDivElement | null>(null);
-  const refRowRef = useRef<HTMLDivElement | null>(null);
-  const refLabelRef = useRef<HTMLSpanElement | null>(null);
-  const refBadgeRef = useRef<HTMLSpanElement | null>(null);
 
   // The text is drawn at maxFontSize x font_scale, so the fit loop has to work in those same pixels.
   const scale = presentationTheme?.font_scale ?? 1;
   const maxPx = maxFontSize * scale;
-  const minSize = fitWhole || !presentationTheme ? UNSPLIT_MIN_FONT_PX : verseFontRange(presentationTheme).min;
 
   const measureKey = attachedReference
-    ? `${attachedReference.label}|${attachedReference.module}|${attachedReference.ratio}|${attachedReference.top}|${attachedReference.position}`
+    ? `${attachedReference.label}|${attachedReference.module}|${attachedReference.fontSize}|${attachedReference.gap}|${attachedReference.top}|${attachedReference.position}`
     : "";
 
   const { containerRef, textRef, fontSize, widthPct } = useShrinkToFit({
     text,
     maxSize: maxPx,
-    minSize,
+    // How far a verse should shrink is decided when it is split; here nothing may ever be cut off.
+    minSize: UNSPLIT_MIN_FONT_PX,
     widthRange: widen ? SINGLE_VERSE_WIDTH_RANGE : undefined,
     measureKey,
-    onMeasureSize: attachedReference
-      ? (versePx) => {
-          const refPx = relativeReferenceFontSize(versePx, attachedReference.ratio);
-          const badgePx = referenceModuleFontSize(refPx, true);
-          const gapPx = relativeReferenceGap(versePx);
-          if (contentRef.current) contentRef.current.style.gap = `${gapPx}px`;
-          if (refRowRef.current) refRowRef.current.style.fontSize = `${refPx}px`;
-          if (refLabelRef.current) refLabelRef.current.style.fontSize = `${refPx}px`;
-          if (refBadgeRef.current) refBadgeRef.current.style.fontSize = `${badgePx}px`;
-        }
-      : undefined,
   });
   const style = { ...makeTextStyle(prefs, maxFontSize, presentationTheme), fontSize: `${fontSize}px` };
   const containerStyle: React.CSSProperties = {
@@ -543,19 +516,14 @@ function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeig
   };
 
   if (attachedReference) {
-    const refPx = relativeReferenceFontSize(fontSize, attachedReference.ratio);
-    const gapPx = relativeReferenceGap(fontSize);
     const labelEl = (
       <ReferenceLabel
         label={attachedReference.label}
         module={attachedReference.module}
-        fontSize={refPx}
-        followVerse
-        rowRef={refRowRef}
-        labelRef={refLabelRef}
-        badgeRef={refBadgeRef}
+        fontSize={attachedReference.fontSize}
       />
     );
+    const alignClass = verseStackAlign(centered ? "center" : style.textAlign);
     return (
       <div
         ref={containerRef}
@@ -564,9 +532,12 @@ function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeig
           : "flex-1 min-h-0 flex flex-col overflow-hidden"}
         style={containerStyle}
       >
-        <div ref={contentRef} className="my-auto shrink-0 flex flex-col w-full" style={{ gap: `${gapPx}px` }}>
+        <div
+          className={`my-auto shrink-0 flex flex-col w-fit max-w-full ${alignClass}`}
+          style={{ gap: `${attachedReference.gap}px` }}
+        >
           {attachedReference.top && labelEl}
-          <p ref={textRef} className={`text-white ${centered ? "text-center" : ""}`} style={style}>{text}</p>
+          <p ref={textRef} className={`w-full text-white ${centered ? "text-center" : ""}`} style={style}>{text}</p>
           {!attachedReference.top && labelEl}
         </div>
       </div>
@@ -586,28 +557,21 @@ function ShrinkingVerseText({ text, maxFontSize, prefs, centered, widen, maxHeig
   );
 }
 
-// Freeform boxes are intentionally used for the single-verse layout, where an
-// operator expects a slide-like canvas. Context and chapter modes stay in their
-// structured reading layouts so adjacent verses retain their visual hierarchy.
-function FreeformVerseLayout({ text, reference, module, prefs, maxFontSize, refSize, theme, fitWhole }: {
+// Single-verse layout positions the verse inside its box while the reference
+// always hugs the rendered verse at the configured side and margin.
+function FreeformVerseLayout({ text, reference, module, prefs, maxFontSize, theme }: {
   text: string;
   reference: string;
   module: string;
   prefs: DisplayPrefs;
   maxFontSize: number;
-  refSize: number;
   theme: PresentationTheme;
-  fitWhole?: boolean;
 }) {
+  const scale = stageScale(useStage());
   const verseBox: React.CSSProperties = {
     left: `${theme.verse_box_x}%`, top: `${theme.verse_box_y}%`,
     width: `${theme.verse_box_width}%`, height: `${theme.verse_box_height}%`,
   };
-  const referenceBox: React.CSSProperties = {
-    left: `${theme.reference_box_x}%`, top: `${theme.reference_box_y}%`,
-    width: `${theme.reference_box_width}%`, height: `${theme.reference_box_height}%`,
-  };
-  const followVerse = theme.reference_follow_verse;
   return (
     <div className="relative h-full overflow-hidden">
       {/* flex-col so ShrinkingVerseText's flex-1 gets a definite height equal
@@ -621,23 +585,16 @@ function FreeformVerseLayout({ text, reference, module, prefs, maxFontSize, refS
           prefs={prefs}
           centered={theme.text_align === "center"}
           widen={false}
-          fitWhole={fitWhole}
-          attachedReference={followVerse
-            ? {
-                label: reference,
-                module,
-                ratio: theme.reference_verse_ratio,
-                top: referenceIsTop(theme),
-                position: theme.reference_position,
-              }
-            : undefined}
+          attachedReference={{
+            label: reference,
+            module,
+            fontSize: liveReferenceFontSize(theme) * scale,
+            gap: liveReferenceGap(theme) * scale,
+            top: referenceIsTop(theme),
+            position: theme.reference_position,
+          }}
         />
       </div>
-      {!followVerse && (
-        <div className={`absolute flex items-center ${referenceAlignment(theme)}`} style={referenceBox}>
-          <ReferenceLabel label={reference} module={module} fontSize={refSize} />
-        </div>
-      )}
     </div>
   );
 }
@@ -661,16 +618,13 @@ function ScrollLayout({ state, chapter, parallelChapter, fontSize, prefs, hPad }
 
   const ref = `${state.book} ${state.chapter}`;
   const textStyle = makeTextStyle(prefs, fontSize, presentationTheme);
-  const followVerse = presentationTheme?.reference_follow_verse ?? false;
-  const verseNumSize = followVerse && presentationTheme
-    ? relativeReferenceFontSize(fontSize * (presentationTheme.font_scale ?? 1), presentationTheme.reference_verse_ratio)
-    : Math.max(10, Math.round(fontSize * 0.28));
+  const verseNumSize = liveReferenceFontSize(presentationTheme) * stageScale(stage);
 
   return (
     <div className="h-full overflow-y-auto" style={{ paddingTop: presentationTheme?.scroll_v_padding ?? 32, paddingBottom: presentationTheme?.scroll_v_padding ?? 32, paddingLeft: hPad, paddingRight: hPad }}>
       <p
         className="font-metadata-mono text-white/40 mb-8 tracking-widest uppercase"
-        style={referenceStyle(presentationTheme, verseNumSize, followVerse)}
+        style={referenceStyle(presentationTheme, verseNumSize)}
       >
         {ref} · {state.primaryModule}
         {state.parallelMode && state.parallelModule && (
@@ -706,7 +660,7 @@ function ScrollLayout({ state, chapter, parallelChapter, fontSize, prefs, hPad }
                         {state.parallelMode && parallelChapter ? (
                           <div className="grid grid-cols-2 gap-12">
                             <ScrollVerseBlock verseLabel={`${v.verse}${label}`} text={part} active={isActivePart} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} />
-                            <ScrollVerseBlock verseLabel={`${v.verse}${label}`} text={parallelRawText} active={isActivePart} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} dim fitWhole />
+                            <ScrollVerseBlock verseLabel={`${v.verse}${label}`} text={parallelRawText} active={isActivePart} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} dim />
                           </div>
                         ) : (
                           <ScrollVerseBlock verseLabel={`${v.verse}${label}`} text={part} active={isActivePart} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} />
@@ -727,11 +681,11 @@ function ScrollLayout({ state, chapter, parallelChapter, fontSize, prefs, hPad }
             >
               {state.parallelMode && parallelChapter ? (
                 <div className="grid grid-cols-2 gap-12">
-                  <ScrollVerseBlock verseLabel={String(v.verse)} text={rawText} active={isActive} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} fitWhole={!state.displayPrefs.splitLongVerses} />
-                  <ScrollVerseBlock verseLabel={String(v.verse)} text={parallelRawText} active={isActive} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} dim fitWhole />
+                  <ScrollVerseBlock verseLabel={String(v.verse)} text={rawText} active={isActive} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} />
+                  <ScrollVerseBlock verseLabel={String(v.verse)} text={parallelRawText} active={isActive} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} dim />
                 </div>
               ) : (
-                <ScrollVerseBlock verseLabel={String(v.verse)} text={rawText} active={isActive} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} fitWhole={!state.displayPrefs.splitLongVerses} />
+                <ScrollVerseBlock verseLabel={String(v.verse)} text={rawText} active={isActive} textStyle={textStyle} verseNumSize={verseNumSize} fontSize={fontSize} prefs={prefs} />
               )}
             </div>
           );
@@ -747,7 +701,7 @@ function ScrollLayout({ state, chapter, parallelChapter, fontSize, prefs, hPad }
 // ten-name list) can be taller than the viewport even after being centered.
 const ACTIVE_VERSE_MAX_HEIGHT_VH = 75;
 
-function ScrollVerseBlock({ verseLabel, text, active, textStyle, verseNumSize, dim, fontSize, prefs, fitWhole }: {
+function ScrollVerseBlock({ verseLabel, text, active, textStyle, verseNumSize, dim, fontSize, prefs }: {
   verseLabel: string;
   text: string;
   active: boolean;
@@ -756,7 +710,6 @@ function ScrollVerseBlock({ verseLabel, text, active, textStyle, verseNumSize, d
   dim?: boolean;
   fontSize: number;
   prefs: DisplayPrefs;
-  fitWhole?: boolean;
 }) {
   const presentationTheme = useContext(PresentationThemeContext);
   return (
@@ -768,12 +721,12 @@ function ScrollVerseBlock({ verseLabel, text, active, textStyle, verseNumSize, d
     <div className={`flex items-start gap-4 ${dim ? "opacity-60" : ""}`}>
       <span
         className={`font-metadata-mono shrink-0 mt-1 ${active ? "text-white/60" : "text-white/20"}`}
-        style={referenceStyle(presentationTheme, verseNumSize, presentationTheme?.reference_follow_verse ?? false)}
+        style={referenceStyle(presentationTheme, verseNumSize)}
       >
         {verseLabel}
       </span>
       {active ? (
-        <ShrinkingVerseText text={text} maxFontSize={fontSize} prefs={prefs} maxHeightVh={ACTIVE_VERSE_MAX_HEIGHT_VH} fitWhole={fitWhole} />
+        <ShrinkingVerseText text={text} maxFontSize={fontSize} prefs={prefs} maxHeightVh={ACTIVE_VERSE_MAX_HEIGHT_VH} />
       ) : (
         <p className="text-white" style={textStyle}>{text}</p>
       )}
@@ -781,45 +734,35 @@ function ScrollVerseBlock({ verseLabel, text, active, textStyle, verseNumSize, d
   );
 }
 
-function VerseColumn({ text, reference, module, prefs, maxFontSize, refSize, dim, centered, widen, fitWhole }: {
+function VerseColumn({ text, reference, module, prefs, maxFontSize, dim, centered, widen }: {
   text: string;
   reference: string;
   module: string;
   prefs: DisplayPrefs;
   maxFontSize: number;
-  refSize: number;
   dim?: boolean;
   centered?: boolean;
   widen?: boolean;
-  fitWhole?: boolean;
 }) {
   const presentationTheme = useContext(PresentationThemeContext);
-  if (presentationTheme?.reference_follow_verse) {
-    return (
-      <div className={`flex flex-col h-full ${centered ? "items-center" : ""} ${dim ? "opacity-60" : ""}`}>
-        <ShrinkingVerseText
-          text={text}
-          maxFontSize={maxFontSize}
-          prefs={prefs}
-          centered={centered}
-          widen={widen}
-          fitWhole={fitWhole}
-          attachedReference={{
-            label: reference,
-            module,
-            ratio: presentationTheme.reference_verse_ratio,
-            top: referenceIsTop(presentationTheme),
-            position: presentationTheme.reference_position,
-          }}
-        />
-      </div>
-    );
-  }
+  const scale = stageScale(useStage());
   return (
-    <div className={`flex flex-col gap-6 h-full ${centered ? "items-center" : ""} ${dim ? "opacity-60" : ""}`}>
-      {referenceIsTop(presentationTheme) && <ReferenceLabel label={reference} module={module} fontSize={refSize} />}
-      <ShrinkingVerseText text={text} maxFontSize={maxFontSize} prefs={prefs} centered={centered} widen={widen} fitWhole={fitWhole} />
-      {!referenceIsTop(presentationTheme) && <ReferenceLabel label={reference} module={module} fontSize={refSize} />}
+    <div className={`flex flex-col h-full ${centered ? "items-center" : ""} ${dim ? "opacity-60" : ""}`}>
+      <ShrinkingVerseText
+        text={text}
+        maxFontSize={maxFontSize}
+        prefs={prefs}
+        centered={centered}
+        widen={widen}
+        attachedReference={{
+          label: reference,
+          module,
+          fontSize: liveReferenceFontSize(presentationTheme) * scale,
+          gap: liveReferenceGap(presentationTheme) * scale,
+          top: referenceIsTop(presentationTheme),
+          position: presentationTheme?.reference_position ?? "bottom-center",
+        }}
+      />
     </div>
   );
 }

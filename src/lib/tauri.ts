@@ -159,6 +159,8 @@ export interface Preferences {
   workspace: "study" | "presentation";
   /** Split long verses into labelled parts (a, b, c…) for the presentation screen. */
   split_long_verses: boolean;
+  /** Smallest share of the theme's font size a verse may shrink to before it is split (0.8–1). */
+  split_min_scale: number;
   /** App accent colour preset — see lib/accents.ts. */
   accent: string;
 }
@@ -483,6 +485,10 @@ export interface PresentationTheme {
   reference_follow_verse: boolean;
   // Reference font size as a fraction of the displayed verse font size (e.g. 0.35).
   reference_verse_ratio: number;
+  // Margin (in px on a 1920×1080 frame) between the verse text and the reference label.
+  reference_gap: number;
+  // Explicit reference font size (in px on a 1920×1080 frame); null uses legacy default sizing.
+  reference_font_size: number | null;
   // Which theme is currently applied — a session preference, freely
   // reassignable to any theme (including personal ones) and unrelated to
   // whether it can be deleted. See is_builtin for that.
@@ -567,6 +573,9 @@ export const api = {
   /** The output window's content size in CSS px, or null when it isn't open. */
   getPresentationWindowSize: () =>
     invoke<[number, number] | null>("get_presentation_window_size"),
+  /** Sent by the output page: the size it is really laid out at. */
+  reportPresentationViewport: (width: number, height: number) =>
+    invoke<void>("report_presentation_viewport", { width, height }),
 
   getCommentary: (module_id: string, book: string, chapter: number, verse: number) =>
     invoke<string>("get_commentary", { moduleId: module_id, book, chapter, verse }),

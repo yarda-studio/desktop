@@ -87,6 +87,8 @@ impl Database {
             (20, SCHEMA_V20_SYNC_STATE),
             (21, SCHEMA_V21_REFERENCE_FOLLOW_VERSE),
             (22, SCHEMA_V22_STARTER_WORSHIP_THEMES),
+            (23, SCHEMA_V23_REFERENCE_LAYOUT),
+            (24, SCHEMA_V24_SPLIT_MIN_SCALE),
         ]
     }
 
@@ -114,7 +116,7 @@ impl Database {
         verse_display, default_commentary, show_commentary, show_notes, show_cross_refs, \
         show_red_letter, font_family, text_align, margins, line_spacing, letter_spacing, \
         strongs_sheet_height, presentation_context, default_lexicon_source, workspace, \
-        split_long_verses, accent";
+        split_long_verses, accent, split_min_scale";
 
     fn read_preferences(conn: &Connection) -> rusqlite::Result<Option<Preferences>> {
         let result = conn.query_row(
@@ -143,6 +145,7 @@ impl Database {
                     workspace: row.get(18)?,
                     split_long_verses: row.get::<_, i32>(19).map(|v| v != 0).unwrap_or(false),
                     accent: row.get(20)?,
+                    split_min_scale: row.get(21)?,
                 })
             },
         );
@@ -159,8 +162,8 @@ impl Database {
                 verse_display, default_commentary, show_commentary, show_notes, show_cross_refs,
                 show_red_letter, font_family, text_align, margins, line_spacing, letter_spacing,
                 strongs_sheet_height, presentation_context, default_lexicon_source, workspace,
-                split_long_verses, accent)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                split_long_verses, accent, split_min_scale)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
              ON CONFLICT(id) DO UPDATE SET
                theme=excluded.theme,
                font_size_reading=excluded.font_size_reading,
@@ -182,7 +185,8 @@ impl Database {
                default_lexicon_source=excluded.default_lexicon_source,
                workspace=excluded.workspace,
                split_long_verses=excluded.split_long_verses,
-               accent=excluded.accent",
+               accent=excluded.accent,
+               split_min_scale=excluded.split_min_scale",
             params![
                 prefs.theme,
                 prefs.font_size_reading,
@@ -205,6 +209,7 @@ impl Database {
                 prefs.workspace,
                 prefs.split_long_verses as i32,
                 prefs.accent,
+                prefs.split_min_scale.clamp(0.8, 1.0),
             ],
         )?;
         Ok(())
@@ -289,6 +294,9 @@ impl Database {
             }
             if let Some(v) = obj.get("split_long_verses").and_then(|v| v.as_bool()) {
                 current.split_long_verses = v;
+            }
+            if let Some(v) = obj.get("split_min_scale").and_then(|v| v.as_f64()) {
+                current.split_min_scale = v;
             }
             if let Some(v) = obj.get("accent").and_then(|v| v.as_str()) {
                 current.accent = v.to_string();
@@ -784,6 +792,7 @@ impl Database {
                     scroll_v_padding, font_size, line_spacing, letter_spacing, background_image,
                     background_image_dim, verse_box_fill, background_video,
                     reference_follow_verse, reference_verse_ratio,
+                    reference_gap, reference_font_size,
                     is_default, is_builtin, created_at, updated_at
              FROM presentation_themes
              ORDER BY is_default DESC, name COLLATE NOCASE",
@@ -809,8 +818,9 @@ impl Database {
                 auto_layout, min_font_scale, transition_type, transition_duration,
                 scroll_v_padding, font_size, line_spacing, letter_spacing, background_image,
                 background_image_dim, verse_box_fill, background_video,
-                reference_follow_verse, reference_verse_ratio
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37)",
+                reference_follow_verse, reference_verse_ratio,
+                reference_gap, reference_font_size
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39)",
             params![
                 id, input.name, input.background_color, input.background_gradient,
                 input.text_color, input.reference_color, input.font_family, input.text_align,
@@ -827,7 +837,9 @@ impl Database {
                 input.font_size.clamp(12.0, 300.0), input.line_spacing.clamp(0.0, 2.0),
                 input.letter_spacing.clamp(-1.0, 2.0), background_image,
                 input.background_image_dim.clamp(0.0, 0.9), verse_box_fill, background_video,
-                input.reference_follow_verse, input.reference_verse_ratio.clamp(0.15, 0.85),
+                true, input.reference_verse_ratio.clamp(0.15, 0.85),
+                input.reference_gap.clamp(0.0, 120.0),
+                input.reference_font_size.map(|s| s.clamp(10.0, 120.0)),
             ],
         )?;
         self.presentation_theme_by_id(&conn, &id)
@@ -852,6 +864,7 @@ impl Database {
                 scroll_v_padding=?28, font_size=?29, line_spacing=?30, letter_spacing=?31,
                 background_image=?32, background_image_dim=?33, verse_box_fill=?34,
                 background_video=?35, reference_follow_verse=?36, reference_verse_ratio=?37,
+                reference_gap=?38, reference_font_size=?39,
                 updated_at=datetime('now')
              WHERE id=?1",
             params![
@@ -870,7 +883,9 @@ impl Database {
                 input.font_size.clamp(12.0, 300.0), input.line_spacing.clamp(0.0, 2.0),
                 input.letter_spacing.clamp(-1.0, 2.0), background_image,
                 input.background_image_dim.clamp(0.0, 0.9), verse_box_fill, background_video,
-                input.reference_follow_verse, input.reference_verse_ratio.clamp(0.15, 0.85),
+                true, input.reference_verse_ratio.clamp(0.15, 0.85),
+                input.reference_gap.clamp(0.0, 120.0),
+                input.reference_font_size.map(|s| s.clamp(10.0, 120.0)),
             ],
         )?;
         if changed == 0 {
@@ -979,6 +994,7 @@ impl Database {
                     scroll_v_padding, font_size, line_spacing, letter_spacing, background_image,
                     background_image_dim, verse_box_fill, background_video,
                     reference_follow_verse, reference_verse_ratio,
+                    reference_gap, reference_font_size,
                     is_default, is_builtin, created_at, updated_at
              FROM presentation_themes WHERE id=?1",
             params![id],
@@ -1410,7 +1426,8 @@ impl Database {
                                     auto_layout, min_font_scale, transition_type, transition_duration,
                                     scroll_v_padding, font_size, line_spacing, letter_spacing,
                                     background_image, background_image_dim, verse_box_fill, background_video,
-                                    reference_follow_verse, reference_verse_ratio
+                                    reference_follow_verse, reference_verse_ratio,
+                                    reference_gap, reference_font_size
                              FROM presentation_themes WHERE id = ?1 AND is_builtin = 0",
                             params![record_id],
                             |row| {
@@ -1453,6 +1470,8 @@ impl Database {
                                     "background_video": row.get::<_, Option<String>>(35)?,
                                     "reference_follow_verse": row.get::<_, i32>(36)? != 0,
                                     "reference_verse_ratio": row.get::<_, f64>(37)?,
+                                    "reference_gap": row.get::<_, f64>(38)?,
+                                    "reference_font_size": row.get::<_, Option<f64>>(39)?,
                                     "is_builtin": false,
                                 }))
                             },
@@ -1506,6 +1525,7 @@ impl Database {
                         "default_lexicon_source": prefs.default_lexicon_source,
                         "workspace": prefs.workspace,
                         "split_long_verses": prefs.split_long_verses,
+                        "split_min_scale": prefs.split_min_scale,
                         "accent": prefs.accent,
                     });
                     (val, false)
@@ -1880,6 +1900,15 @@ impl Database {
                             .and_then(|v| v.as_f64())
                             .unwrap_or(0.35)
                             .clamp(0.15, 0.85);
+                        let ref_gap = d
+                            .get("reference_gap")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(16.0)
+                            .clamp(0.0, 120.0);
+                        let ref_font_size = d
+                            .get("reference_font_size")
+                            .and_then(|v| v.as_f64())
+                            .map(|s| s.clamp(10.0, 120.0));
 
                         tx.execute(
                             "INSERT INTO presentation_themes (
@@ -1891,11 +1920,12 @@ impl Database {
                                 auto_layout, min_font_scale, transition_type, transition_duration, is_builtin,
                                 scroll_v_padding, font_size, line_spacing, letter_spacing,
                                 background_image, background_image_dim, verse_box_fill, background_video,
-                                reference_follow_verse, reference_verse_ratio
+                                reference_follow_verse, reference_verse_ratio,
+                                reference_gap, reference_font_size
                              ) VALUES (
                                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                                 ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, 0,
-                                ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38
+                                ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40
                              ) ON CONFLICT(id) DO UPDATE SET
                                 name = excluded.name,
                                 background_color = excluded.background_color,
@@ -1933,7 +1963,9 @@ impl Database {
                                 verse_box_fill = excluded.verse_box_fill,
                                 background_video = excluded.background_video,
                                 reference_follow_verse = excluded.reference_follow_verse,
-                                reference_verse_ratio = excluded.reference_verse_ratio
+                                reference_verse_ratio = excluded.reference_verse_ratio,
+                                reference_gap = excluded.reference_gap,
+                                reference_font_size = excluded.reference_font_size
                              WHERE presentation_themes.is_builtin = 0",
                             params![
                                 r.record_id, name, bg_color, bg_gradient, text_color, ref_color,
@@ -1943,7 +1975,7 @@ impl Database {
                                 auto_layout, min_font_scale, trans_type, trans_dur,
                                 scroll_v_pad, font_size, line_spacing, letter_spacing,
                                 bg_img, bg_img_dim, verse_box_fill, bg_video,
-                                ref_follow_verse, ref_verse_ratio
+                                ref_follow_verse, ref_verse_ratio, ref_gap, ref_font_size
                             ],
                         )?;
                     }
@@ -2027,6 +2059,9 @@ impl Database {
                         }
                         if let Some(v) = d.get("split_long_verses").and_then(|v| v.as_bool()) {
                             current.split_long_verses = v;
+                        }
+                        if let Some(v) = d.get("split_min_scale").and_then(|v| v.as_f64()) {
+                            current.split_min_scale = v;
                         }
                         if let Some(v) = d.get("accent").and_then(|v| v.as_str()) {
                             current.accent = v.to_string();
@@ -2735,6 +2770,18 @@ ALTER TABLE presentation_themes ADD COLUMN reference_follow_verse INTEGER NOT NU
 ALTER TABLE presentation_themes ADD COLUMN reference_verse_ratio REAL NOT NULL DEFAULT 0.35;
 "#;
 
+/// v23: references always follow the verse with an adjustable margin and font size.
+const SCHEMA_V23_REFERENCE_LAYOUT: &str = r#"
+ALTER TABLE presentation_themes ADD COLUMN reference_gap REAL NOT NULL DEFAULT 16;
+ALTER TABLE presentation_themes ADD COLUMN reference_font_size REAL;
+UPDATE presentation_themes SET reference_follow_verse = 1;
+"#;
+
+/// v24: how far a verse may shrink before it is split, set once for the app instead of per theme.
+const SCHEMA_V24_SPLIT_MIN_SCALE: &str = r#"
+ALTER TABLE preferences ADD COLUMN split_min_scale REAL NOT NULL DEFAULT 0.9;
+"#;
+
 /// v22: curated starter worship, teaching, and bright-room sanctuary themes.
 const SCHEMA_V22_STARTER_WORSHIP_THEMES: &str = r#"
 INSERT OR IGNORE INTO presentation_themes (
@@ -3108,10 +3155,12 @@ fn presentation_theme_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Pres
         background_video: row.get(34)?,
         reference_follow_verse: row.get::<_, Option<i32>>(35)?.unwrap_or(0) != 0,
         reference_verse_ratio: row.get::<_, Option<f64>>(36)?.unwrap_or(0.35),
-        is_default: row.get(37)?,
-        is_builtin: row.get(38)?,
-        created_at: row.get(39)?,
-        updated_at: row.get(40)?,
+        reference_gap: row.get::<_, Option<f64>>(37)?.unwrap_or(16.0),
+        reference_font_size: row.get::<_, Option<f64>>(38)?,
+        is_default: row.get(39)?,
+        is_builtin: row.get(40)?,
+        created_at: row.get(41)?,
+        updated_at: row.get(42)?,
     })
 }
 
@@ -3243,6 +3292,14 @@ mod tests {
             .unwrap();
         assert_eq!(db.get_preferences().unwrap().accent, "teal");
 
+        // Shrinking before a split stays between 80% and 100%, so long verses always split.
+        assert_eq!(db.get_preferences().unwrap().split_min_scale, 0.9);
+        for (sent, kept) in [(0.85, 0.85), (0.5, 0.8), (1.4, 1.0)] {
+            db.update_preferences(&serde_json::json!({ "split_min_scale": sent }))
+                .unwrap();
+            assert_eq!(db.get_preferences().unwrap().split_min_scale, kept);
+        }
+
         // A second, disjoint patch shouldn't clobber fields the first patch set —
         // this is exactly the read-modify-write correctness update_preferences
         // replaced the old two-call get/set_preferences pattern to guarantee.
@@ -3298,8 +3355,9 @@ mod tests {
                 background_image_dim: 5.0, // out of range: must clamp
                 verse_box_fill: fill.map(String::from),
                 background_video: video.map(String::from),
-                reference_follow_verse: true,
                 reference_verse_ratio: 0.42,
+                reference_gap: 24.0,
+                reference_font_size: Some(26.0),
             };
 
         let created = db
@@ -3323,18 +3381,25 @@ mod tests {
         assert_eq!(created.line_spacing, 0.5);
         assert!(created.reference_follow_verse);
         assert_eq!(created.reference_verse_ratio, 0.42);
-        assert!(!base.reference_follow_verse);
+        assert_eq!(created.reference_gap, 24.0);
+        assert_eq!(created.reference_font_size, Some(26.0));
+        assert!(base.reference_follow_verse);
         assert_eq!(base.reference_verse_ratio, 0.35);
+        assert_eq!(base.reference_gap, 16.0);
+        assert_eq!(base.reference_font_size, None);
 
-        // Out-of-range reference_verse_ratio clamps to [0.15, 0.85].
+        // Out-of-range reference fields clamp cleanly; the reference always follows the verse.
         let mut clamped_input = make(None, None, None);
-        clamped_input.reference_follow_verse = false;
         clamped_input.reference_verse_ratio = 2.5;
+        clamped_input.reference_gap = 250.0;
+        clamped_input.reference_font_size = Some(4.0);
         let clamped = db
             .update_presentation_theme(&created.id, &clamped_input)
             .unwrap();
-        assert!(!clamped.reference_follow_verse);
+        assert!(clamped.reference_follow_verse);
         assert_eq!(clamped.reference_verse_ratio, 0.85);
+        assert_eq!(clamped.reference_gap, 120.0);
+        assert_eq!(clamped.reference_font_size, Some(10.0));
 
         // Clearing the picture and fill persists as NULL.
         let cleared = db
@@ -3398,8 +3463,9 @@ mod tests {
             background_image_dim: 0.35,
             verse_box_fill: None,
             background_video: None,
-            reference_follow_verse: false,
             reference_verse_ratio: 0.35,
+            reference_gap: 16.0,
+            reference_font_size: None,
         };
         let created = db.create_presentation_theme(&input).unwrap();
         assert_eq!(created.name, "Lower third");
@@ -3467,8 +3533,9 @@ mod tests {
             background_image_dim: 0.35,
             verse_box_fill: None,
             background_video: None,
-            reference_follow_verse: false,
             reference_verse_ratio: 0.35,
+            reference_gap: 16.0,
+            reference_font_size: None,
         };
         let created = db.create_presentation_theme(&input).unwrap();
         db.set_default_presentation_theme(&created.id).unwrap();
@@ -3573,8 +3640,9 @@ mod tests {
             background_image_dim: 0.35,
             verse_box_fill: None,
             background_video: None,
-            reference_follow_verse: false,
             reference_verse_ratio: 0.35,
+            reference_gap: 16.0,
+            reference_font_size: None,
         };
         let created = db.create_presentation_theme(&input).unwrap();
         assert!(!created.is_default);

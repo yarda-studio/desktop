@@ -281,6 +281,9 @@ pub struct Preferences {
     /// so each part fits the presentation screen at the configured font size
     /// without excessive shrinking.
     pub split_long_verses: bool,
+    /// The smallest size, as a share of the theme's, a verse may shrink to so it stays whole
+    /// instead of being split.
+    pub split_min_scale: f64,
     /// App accent colour preset ("yarda", "ink", "indigo", "blue", "teal", "green", "gold",
     /// "orange" or "rose") — see src/lib/accents.ts and styles/accents.css.
     pub accent: String,
@@ -341,6 +344,10 @@ pub struct PresentationTheme {
     pub reference_follow_verse: bool,
     /// Reference font size as a fraction of the displayed verse font size (e.g. 0.35 = 35%).
     pub reference_verse_ratio: f64,
+    /// Margin (in px on a 1920×1080 frame) between the verse text and the reference label.
+    pub reference_gap: f64,
+    /// Explicit reference font size (in px on a 1920×1080 frame); None falls back to legacy scaling.
+    pub reference_font_size: Option<f64>,
     /// Which theme is currently applied — a session preference, freely
     /// reassignable to any theme (including personal ones) and unrelated
     /// to whether it can be deleted. See `is_builtin` for that.
@@ -407,13 +414,15 @@ pub struct PresentationThemeInput {
     /// File name (in the app media folder) of a looping video behind the text.
     #[serde(default)]
     pub background_video: Option<String>,
-    /// When true, the reference label scales with the verse's displayed font size
-    /// and sits directly above/below the rendered verse text instead of in a fixed box.
-    #[serde(default)]
-    pub reference_follow_verse: bool,
     /// Reference font size as a fraction of the displayed verse font size (e.g. 0.35 = 35%).
     #[serde(default = "default_theme_reference_verse_ratio")]
     pub reference_verse_ratio: f64,
+    /// Margin (in px on a 1920×1080 frame) between the verse text and the reference label.
+    #[serde(default = "default_theme_reference_gap")]
+    pub reference_gap: f64,
+    /// Explicit reference font size (in px on a 1920×1080 frame); None falls back to legacy scaling.
+    #[serde(default)]
+    pub reference_font_size: Option<f64>,
 }
 
 fn default_theme_font_size() -> f64 {
@@ -427,6 +436,9 @@ fn default_theme_image_dim() -> f64 {
 }
 fn default_theme_reference_verse_ratio() -> f64 {
     0.35
+}
+fn default_theme_reference_gap() -> f64 {
+    16.0
 }
 
 impl Default for Preferences {
@@ -459,6 +471,7 @@ impl Default for Preferences {
             default_lexicon_source: "ours".into(),
             workspace: "study".into(),
             split_long_verses: false,
+            split_min_scale: 0.9,
             accent: "yarda".into(),
         }
     }

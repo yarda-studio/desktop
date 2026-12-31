@@ -55,6 +55,7 @@ const DEFAULT_PREFS: Preferences = {
   default_lexicon_source: "ours",
   workspace: "study",
   split_long_verses: false,
+  split_min_scale: 0.9,
   accent: "yarda",
 };
 
@@ -897,10 +898,32 @@ export default function Settings() {
             </SubRow>
             <SubRow
               label="Auto-split long verses"
-              description="When on, a verse too long to fit the screen at your font size is split into labelled parts (a, b, c…). A panel appears on the left of the operator console so you can send each part to the screen in sequence."
+              description={displayPrefs.splitLongVerses
+                ? "A verse too long for the screen is split into labelled parts (a, b, c…) you send one at a time. This applies to every theme."
+                : "A verse too long for the screen shrinks until all of it fits. This applies to every theme."}
             >
               <Toggle value={displayPrefs.splitLongVerses} onChange={(v) => setDisplayPrefs({ splitLongVerses: v })} />
             </SubRow>
+            {displayPrefs.splitLongVerses && (
+              <SubRow
+                label="Shrink before splitting"
+                description="A verse only slightly too long shrinks down to this size to stay whole. Longer verses are split, with each part at full size. At 100%, verses never shrink first."
+              >
+                <div className="flex items-center gap-3">
+                  <input
+                    aria-label="Shrink before splitting"
+                    type="range"
+                    min={80} max={100} step={1}
+                    value={Math.round(displayPrefs.splitMinScale * 100)}
+                    onChange={(e) => setDisplayPrefs({ splitMinScale: Number(e.target.value) / 100 })}
+                    className="range w-32 cursor-pointer"
+                  />
+                  <span className="font-body-ui tabular-nums text-[13px] text-on-surface-variant w-10 text-right">
+                    {Math.round(displayPrefs.splitMinScale * 100)}%
+                  </span>
+                </div>
+              </SubRow>
+            )}
             <SubRow
               label="Use NDI / OMT mode (hide presentation window)"
               description={

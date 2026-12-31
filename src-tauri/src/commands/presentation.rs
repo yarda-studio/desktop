@@ -205,6 +205,34 @@ pub async fn list_monitors(app: AppHandle) -> std::result::Result<Vec<MonitorInf
         .collect())
 }
 
+/// The size, in CSS px, the output page last said it is laid out at. None until a new
+/// output window has loaded.
+#[derive(Default)]
+pub struct OutputViewport(Mutex<Option<(f64, f64)>>);
+
+/// The output page's own size when it has reported one, else the window's size over its
+/// display scale. The two differ on Windows, where WebView2 also applies the page zoom and
+/// the system text size.
+fn output_size(reported: Option<(f64, f64)>, physical: (u32, u32), scale: f64) -> (f64, f64) {
+    reported
+        .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
+        .unwrap_or((physical.0 as f64 / scale, physical.1 as f64 / scale))
+}
+
+/// The output page reports its `innerWidth` and `innerHeight`, on load and on every resize.
+#[tauri::command]
+pub async fn report_presentation_viewport(
+    window: tauri::WebviewWindow,
+    viewport: State<'_, OutputViewport>,
+    width: f64,
+    height: f64,
+) -> std::result::Result<(), String> {
+    if window.label() == "presentation" {
+        *crate::lock_unpoisoned(&viewport.0) = Some((width, height));
+    }
+    Ok(())
+}
+
 /// The output window's real content size in CSS px (None when it isn't open),
 /// so the console can size its split measurements and Main Output preview to
 /// exactly what the output screen lays out against.
@@ -217,9 +245,11 @@ pub async fn get_presentation_window_size(
     };
     let size = window.inner_size().map_err(|e| e.to_string())?;
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
-    Ok(Some((
-        size.width as f64 / scale,
-        size.height as f64 / scale,
+    let reported = *crate::lock_unpoisoned(&app.state::<OutputViewport>().0);
+    Ok(Some(output_size(
+        reported,
+        (size.width, size.height),
+        scale,
     )))
 }
 
@@ -529,6 +559,9 @@ pub async fn open_presentation_window(
         return Ok(());
     }
 
+    // A new window reports its own size once it has loaded.
+    *crate::lock_unpoisoned(&app.state::<OutputViewport>().0) = None;
+
     if invisible {
         let builder = output_builder(&app, "presentation")
             .title("Yarda Live")
@@ -572,6 +605,7 @@ pub async fn open_presentation_window(
 
     // Already open: this is a move to another display or another window style.
     remove_output_window(&app).await?;
+    *crate::lock_unpoisoned(&app.state::<OutputViewport>().0) = None;
 
     let monitor = monitor_index.and_then(|idx| {
         app.get_webview_window("main")
@@ -756,7 +790,17 @@ mod awake {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_output_display, Display};
+    use super::{find_output_display, output_size, Display};
+
+    #[test]
+    fn the_output_pages_own_size_wins_over_the_windows() {
+        // A 1920x1080 window whose page is enlarged 125% has room for a 1536x864 layout.
+        let page = Some((1536.0, 864.0));
+        assert_eq!(output_size(page, (1920, 1080), 1.0), (1536.0, 864.0));
+        assert_eq!(output_size(None, (1920, 1080), 1.5), (1280.0, 720.0));
+        let hidden = Some((0.0, 0.0));
+        assert_eq!(output_size(hidden, (1920, 1080), 1.0), (1920.0, 1080.0));
+    }
 
     fn display(name: &str, x: i32) -> Display {
         Display {

@@ -1,12 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PresentationThemeInput } from "../../lib/tauri";
-import { relativeReferenceFontSize, relativeReferenceGap } from "../../lib/liveText";
+import { liveReferenceFontSize, liveReferenceGap } from "../../lib/liveText";
 import LyricText from "../../features/songs/LyricText";
 import { FRAME_H, FRAME_W, boxKey, type ThemeElement } from "../../lib/themeDraft";
 import GridMenu from "./GridMenu";
 import { GRIDS, activeLines, loadGridSettings, saveGridSettings, snapMove, snapResize, type GridSettings } from "./grids";
 import ThemeBackdrop from "../ThemeBackdrop";
-import { cqw, previewBackground, referenceJustify, referenceTextStyle, verseTextStyle } from "./themePreviewStyle";
+import {
+  previewBackground,
+  referenceGapCqw,
+  referenceJustify,
+  referenceTextStyle,
+  verseStackAlignClass,
+  verseTextStyle,
+} from "./themePreviewStyle";
 
 interface Props {
   draft: PresentationThemeInput;
@@ -47,8 +54,6 @@ export default function ThemeCanvas({ draft, onChange, selected, onSelect, lockA
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = useState(100);
   const [canvasH, setCanvasH] = useState(540);
-  // The size auto-fit draws the sample at, in px on a 1920×1080 screen.
-  const [versePx, setVersePx] = useState(draft.font_size * draft.font_scale);
   const [grid, setGrid] = useState<GridSettings>(loadGridSettings);
   const [gridMenuOpen, setGridMenuOpen] = useState(false);
   // Lines a box is currently locked to while dragging, drawn highlighted.
@@ -133,16 +138,16 @@ export default function ThemeCanvas({ draft, onChange, selected, onSelect, lockA
     window.addEventListener("pointerup", end);
   }
 
-  // Arrow keys nudge the selected box; Shift nudges further.
+  // Arrow keys nudge the verse box; Shift nudges further.
   function onKeyDown(e: React.KeyboardEvent) {
-    if (selected === "reference" && draft.reference_follow_verse) return;
+    if (selected !== "verse") return;
     const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     const dir = arrows[e.key];
     if (!dir) return;
     e.preventDefault();
     const step = e.shiftKey ? 2 : 0.5;
-    const box = readBox(draft, selected);
-    onChange(withBox(draft, selected, {
+    const box = readBox(draft, "verse");
+    onChange(withBox(draft, "verse", {
       ...box,
       x: Math.max(0, Math.min(100 - box.width, box.x + dir[0] * step)),
       y: Math.max(0, Math.min(100 - box.height, box.y + dir[1] * step)),
@@ -158,27 +163,38 @@ export default function ThemeCanvas({ draft, onChange, selected, onSelect, lockA
     };
   };
 
+  const refPx = liveReferenceFontSize(draft);
+  const refGapPx = liveReferenceGap(draft);
   const verse = (
     <LyricText
       text={SAMPLE_VERSE}
-      theme={draft}
+      // The preview keeps the sample whole; splitting is a setting, not part of a theme.
+      theme={{ ...draft, auto_layout: true, min_font_scale: 0.25 }}
       stageH={canvasH}
       style={verseTextStyle(draft)}
-      onSize={(size) => setVersePx((size * FRAME_H) / canvasH)}
     />
   );
   const attachedReference = (
     <p
-      className="flex items-center font-metadata-mono uppercase shrink-0"
+      className={`flex items-center font-metadata-mono uppercase shrink-0 w-full whitespace-nowrap cursor-pointer ${selected === "reference" ? "underline decoration-primary decoration-1 underline-offset-4" : ""}`}
       style={{
         ...referenceTextStyle(draft),
-        fontSize: cqw(relativeReferenceFontSize(versePx, draft.reference_verse_ratio)),
         letterSpacing: "0.18em",
         justifyContent: referenceJustify(draft),
+      }}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        onSelect("reference");
       }}
     >
       John 3:16 · KJV
     </p>
+  );
+  const verseMaxHeight = Math.max(
+    16,
+    (draft.verse_box_height / 100) * canvasH
+      - 0.024 * ((canvasH * FRAME_W) / FRAME_H)
+      - ((refPx * 1.5 + refGapPx) * canvasH) / FRAME_H,
   );
 
   return (
@@ -226,36 +242,20 @@ export default function ThemeCanvas({ draft, onChange, selected, onSelect, lockA
             onPointerDown={(e) => beginDrag(e, "verse", false)}
             onResizePointerDown={(e) => beginDrag(e, "verse", true)}
           >
-            {draft.reference_follow_verse ? (
-              <div className="h-full flex flex-col justify-center overflow-hidden" style={{ gap: cqw(relativeReferenceGap(versePx)) }}>
+            <div className="h-full flex flex-col justify-center overflow-hidden">
+              <div
+                className={`flex flex-col w-fit max-w-full shrink-0 ${verseStackAlignClass(draft.text_align)}`}
+                style={{ gap: referenceGapCqw(draft) }}
+              >
                 {draft.reference_position.startsWith("top-") && attachedReference}
                 {/* Leaves the label its room, so the verse shrinks before it pushes the label out. */}
-                <div className="shrink-0 overflow-hidden" style={{ maxHeight: `calc(100% - ${cqw(relativeReferenceFontSize(versePx, draft.reference_verse_ratio) * 1.5 + relativeReferenceGap(versePx))})` }}>
+                <div className="shrink-0 overflow-hidden w-full" style={{ maxHeight: verseMaxHeight }}>
                   {verse}
                 </div>
                 {!draft.reference_position.startsWith("top-") && attachedReference}
               </div>
-            ) : (
-              <div className="h-full flex items-center overflow-hidden">{verse}</div>
-            )}
+            </div>
           </CanvasBox>
-
-          {!draft.reference_follow_verse && (
-            <CanvasBox
-              label="Reference"
-              selected={selected === "reference"}
-              style={boxStyle("reference")}
-              onPointerDown={(e) => beginDrag(e, "reference", false)}
-              onResizePointerDown={(e) => beginDrag(e, "reference", true)}
-            >
-              <p
-                className="h-full flex items-center font-metadata-mono uppercase"
-                style={{ ...referenceTextStyle(draft), letterSpacing: "0.18em", justifyContent: referenceJustify(draft) }}
-              >
-                John 3:16 · KJV
-              </p>
-            </CanvasBox>
-          )}
         </div>
       </div>
 

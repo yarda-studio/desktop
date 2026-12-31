@@ -61,18 +61,6 @@ const ACTIVE_ROW_HEIGHT_VH: Record<2 | 3, number> = { 2: 60, 3: 50 };
 const SCROLL_ACTIVE_MAX_HEIGHT_VH = 75;
 
 /**
- * The smallest font the output shrinks a verse to while auto-split is on: the
- * theme's "Smallest auto-fit size". Whether to split is decided at the full size
- * (see `splitLiveVerse` in verseFit.ts).
- */
-export function minFontFor(theme: ThemeForSplit | null | undefined, maxFontSize: number): number {
-  if (!theme) return 24;
-  return theme.auto_layout
-    ? Math.max(14, maxFontSize * (theme.min_font_scale ?? 1))
-    : maxFontSize;
-}
-
-/**
  * Real box dimensions (as % of the 1920×1080 reference frame) for the given
  * presentation context. `hPadPct` is the horizontal safe-margin percentage
  * already used to lay out that context (theme's `safe_margin`, or the
@@ -195,6 +183,8 @@ export function measureVersePartsDOM(
   widthPx: number,
   heightPx: number,
   style: MeasureTextStyle,
+  /** Smallest share of the font size the whole text may shrink to so it isn't split. */
+  minScale = 1,
   maxParts = 20,
 ): string[] {
   const trimmed = text.trim();
@@ -228,6 +218,13 @@ export function measureVersePartsDOM(
     el.textContent = trimmed;
     // Full text fits in the box — no split needed
     if (el.scrollHeight <= el.clientHeight) return [trimmed];
+
+    // Only slightly too long: shrinking a little beats sending a word or two on their own.
+    if (minScale < 1) {
+      el.style.fontSize = `${style.fontSizePx * minScale}px`;
+      if (el.scrollHeight <= el.clientHeight) return [trimmed];
+      el.style.fontSize = `${style.fontSizePx}px`;
+    }
 
     const parts: string[] = [];
     let remaining = trimmed;
@@ -277,10 +274,35 @@ export function measureVersePartsDOM(
     }
 
     if (remaining.length > 0) parts.push(remaining);
-    return parts.length > 0 ? parts : [trimmed];
+    return evenOutLastPart(parts, (part) => {
+      el.textContent = part;
+      return el.scrollHeight <= el.clientHeight;
+    });
   } finally {
     document.body.removeChild(el);
   }
+}
+
+/** A last part shorter than this share of the one before it reads as leftovers. */
+const SHORT_LAST_PART = 1 / 3;
+
+/**
+ * When the last part is only a few words, shares the last two parts' words evenly between them.
+ * The earlier part only gets shorter, so it still fits; the last is kept only if it `fits` too.
+ */
+export function evenOutLastPart(parts: string[], fits: (part: string) => boolean): string[] {
+  if (parts.length < 2) return parts;
+  const [before, last] = parts.slice(-2);
+  if (last.length >= before.length * SHORT_LAST_PART) return parts;
+  const joined = `${before} ${last}`;
+  const half = joined.length / 2;
+  const left = joined.lastIndexOf(" ", half);
+  const right = joined.indexOf(" ", half);
+  const cut = left < 0 || (right >= 0 && right - half < half - left) ? right : left;
+  // Never past the original cut: that would make the earlier part longer than its screen.
+  if (cut <= 0 || cut >= before.length) return parts;
+  const moved = joined.slice(cut + 1);
+  return fits(moved) ? [...parts.slice(0, -2), joined.slice(0, cut), moved] : parts;
 }
 
 /**

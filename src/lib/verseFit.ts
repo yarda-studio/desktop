@@ -5,9 +5,10 @@ import {
   liveDisplayPrefs,
   liveFontSize,
   liveSafeMargin,
-  relativeReferenceReservedHeight,
+  referenceReservedHeight,
+  stageScale,
 } from "./liveText.ts";
-import { measureVersePartsDOM, minFontFor } from "./verseSplit.ts";
+import { measureVersePartsDOM } from "./verseSplit.ts";
 
 /**
  * How live verse text is fitted: the box it gets, the sizes it may use, and
@@ -19,19 +20,6 @@ export interface VerseStage { w: number; h: number }
 
 /** Share of the width taken by the verse-number column in the full-chapter layout. */
 const SCROLL_GUTTER_PCT = 6;
-
-/** The font size (px) of a verse's own reference label, before the theme's label scale. */
-export function verseLabelSize(fontSize: number): number {
-  return Math.max(12, Math.round(fontSize * 0.28));
-}
-
-/** Height (px) of a reference label stacked with the verse, including the gap between them. */
-function stackedLabelHeight(theme: PresentationTheme | null, gap: number): number {
-  // A label that follows the verse is reserved at the verse's drawn size instead.
-  if (theme?.reference_follow_verse) return 0;
-  const px = verseLabelSize(liveFontSize(theme)) * (theme?.reference_font_scale ?? 1);
-  return Math.ceil(px * 1.5) + 6 + gap;
-}
 
 /** The box (px) PresentationView gives the active verse's text. */
 export function liveVerseBox(
@@ -50,22 +38,21 @@ export function liveVerseBox(
     };
   }
   const columnW = parallel ? (safeW - (ctx === 1 ? 64 : 48)) / 2 : safeW;
-  if (ctx === 1) return { w: columnW, h: stage.h - 80 - stackedLabelHeight(theme, 24) };
+  if (ctx === 1) return { w: columnW, h: stage.h - 80 };
   if (ctx === 4) return { w: columnW - (stage.w * SCROLL_GUTTER_PCT) / 100, h: stage.h * 0.75 };
   // The active row's 2rem padding and hairline borders come out of its height.
-  return { w: columnW, h: stage.h * (ctx === 3 ? 0.5 : 0.6) - 66 - stackedLabelHeight(theme, 12) };
+  return { w: columnW, h: stage.h * (ctx === 3 ? 0.5 : 0.6) - 66 };
 }
 
-/** The theme's verse size and the smallest size auto-fit may use, in px. Equal when auto-fit is off. */
-export function verseFontRange(theme: PresentationTheme | null): { max: number; min: number } {
-  const max = liveFontSize(theme) * (theme?.font_scale ?? 1);
-  return { max, min: theme ? Math.min(max, minFontFor(theme, max)) : max };
+/** The size (px) live verse text starts at on this screen: the theme's, scaled from its 1920×1080 frame. */
+export function verseFontPx(theme: PresentationTheme | null, stage: VerseStage): number {
+  return liveFontSize(theme) * (theme?.font_scale ?? 1) * stageScale(stage);
 }
 
 /**
- * The parts a long verse is shown in, each at the theme's full size. A verse is
- * split as soon as it does not fit at that size: shrinking it first would keep
- * nearly every verse whole on a large output, and auto-split would never act.
+ * The parts a long verse is shown in, each at the theme's full size. A verse that is only slightly
+ * too long stays whole: the output shrinks it, down to Settings → "Shrink before splitting". That
+ * limit is kept small, because half-size text fits four times the words and nothing would split.
  */
 export function splitLiveVerse(
   text: string,
@@ -77,11 +64,11 @@ export function splitLiveVerse(
   const prefs = liveDisplayPrefs(base, theme);
   const box = liveVerseBox(theme, base, stage, parallel);
   const followsVerse = (base.presentationContext ?? 1) !== 4;
-  const px = verseFontRange(theme).max;
+  const px = verseFontPx(theme, stage);
   return measureVersePartsDOM(
     text.trim(),
     box.w,
-    box.h - (followsVerse ? relativeReferenceReservedHeight(theme, box.h, px) : 0),
+    box.h - (followsVerse ? referenceReservedHeight(theme, box.h, stageScale(stage)) : 0),
     {
       fontFamily: FONT_FAMILY_CSS[prefs.fontFamily] ?? FONT_FAMILY_CSS.system,
       fontSizePx: px,
@@ -90,5 +77,7 @@ export function splitLiveVerse(
       textAlign: prefs.textAlign,
       letterSpacing: `${prefs.letterSpacing * 0.1}em`,
     },
+    // Absent from states sent by an older console.
+    Math.min(1, Math.max(0.8, base.splitMinScale ?? 0.9)),
   );
 }

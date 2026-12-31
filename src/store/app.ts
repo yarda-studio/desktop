@@ -98,6 +98,8 @@ export interface DisplayPrefs {
    * part fits the presentation screen at the configured font size.
    */
   splitLongVerses: boolean;
+  /** With splitting on: the smallest share of the theme's font size (0.8–1) a verse may shrink to so it stays whole. */
+  splitMinScale: number;
 }
 
 // ── Combined state ──────────────────────────────────────────────────────────────

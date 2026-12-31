@@ -42,6 +42,8 @@ function makeTheme(id: string, name: string): PresentationTheme {
     reference_font_scale: 1,
     reference_follow_verse: true,
     reference_verse_ratio: 0.35,
+    reference_gap: 16,
+    reference_font_size: 20,
     transition_type: "fade",
     transition_duration: 250,
     created_at: "",

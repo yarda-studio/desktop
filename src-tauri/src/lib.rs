@@ -99,6 +99,7 @@ pub fn run() {
             commands::spawn_clock_ticker(app.handle().clone(), clock_ticks.clone());
             app.manage(commands::ClockTicks(clock_ticks));
             app.manage(commands::OutputDisplay::default());
+            app.manage(commands::OutputViewport::default());
             app.manage(commands::KeepAwake::default());
             commands::spawn_display_watcher(app.handle().clone());
 
@@ -312,6 +313,7 @@ pub fn run() {
             commands::import_background_video,
             commands::list_monitors,
             commands::get_presentation_window_size,
+            commands::report_presentation_viewport,
             commands::get_virtual_output_mode,
             commands::set_virtual_output_mode,
             commands::list_marker_strongs,

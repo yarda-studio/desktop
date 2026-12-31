@@ -48,18 +48,15 @@ export function fitFontSizeToContainer(
  *  2. Shrink: only once at max width and still overflowing, step font-size
  *     down from `maxSize` until it fits or `minSize` is reached.
  */
-export function useShrinkToFit({ text, maxSize, minSize = UNSPLIT_MIN_FONT_PX, widthRange, measureKey, onMeasureSize }: {
+export function useShrinkToFit({ text, maxSize, minSize = UNSPLIT_MIN_FONT_PX, widthRange, measureKey }: {
   text: string;
   maxSize: number;
   minSize?: number;
   widthRange?: WidthRange;
   measureKey?: string | number;
-  onMeasureSize?: (size: number) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const textRef = useRef<HTMLParagraphElement | null>(null);
-  const onMeasureSizeRef = useRef(onMeasureSize);
-  onMeasureSizeRef.current = onMeasureSize;
   const [fontSize, setFontSize] = useState(maxSize);
   const [widthPct, setWidthPct] = useState(widthRange?.min ?? 100);
   const [resizeTick, setResizeTick] = useState(0);
@@ -91,7 +88,6 @@ export function useShrinkToFit({ text, maxSize, minSize = UNSPLIT_MIN_FONT_PX, w
 
     const applySize = (s: number) => {
       el.style.fontSize = `${s}px`;
-      onMeasureSizeRef.current?.(s);
     };
 
     applySize(maxSize);

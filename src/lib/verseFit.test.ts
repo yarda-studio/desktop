@@ -2,29 +2,21 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { DisplayPrefs } from "../store/app";
 import type { PresentationTheme } from "./tauri";
-import { liveVerseBox, splitLiveVerse, verseFontRange } from "./verseFit.ts";
+import { liveVerseBox, splitLiveVerse, verseFontPx } from "./verseFit.ts";
 import { STARTER_THEME } from "./themeDraft.ts";
+import { evenOutLastPart } from "./verseSplit.ts";
 
 const theme = (patch: Partial<PresentationTheme> = {}) =>
   ({ ...STARTER_THEME, font_size: 96, font_scale: 1, auto_layout: true, min_font_scale: 0.5, ...patch }) as PresentationTheme;
 const prefs = (presentationContext: number) => ({ presentationContext }) as DisplayPrefs;
 const stage = { w: 1920, h: 1080 };
 
-describe("verseFontRange", () => {
-  test("stops shrinking at the theme's percentage", () => {
-    assert.deepEqual(verseFontRange(theme()), { max: 96, min: 48 });
-    assert.deepEqual(verseFontRange(theme({ min_font_scale: 0.75 })), { max: 96, min: 72 });
-    assert.deepEqual(verseFontRange(theme({ font_scale: 2 })), { max: 192, min: 96 });
-  });
-
-  test("does not shrink at 100% or with auto-fit off", () => {
-    assert.deepEqual(verseFontRange(theme({ min_font_scale: 1 })), { max: 96, min: 96 });
-    assert.deepEqual(verseFontRange(theme({ auto_layout: false })), { max: 96, min: 96 });
-  });
-
-  test("never sets a minimum above the verse's own size", () => {
-    const { max, min } = verseFontRange(theme({ font_size: 12 }));
-    assert.equal(min, max);
+describe("verseFontPx", () => {
+  test("keeps the theme's size relative to the screen", () => {
+    assert.equal(verseFontPx(theme(), stage), 96);
+    assert.equal(verseFontPx(theme({ font_scale: 1.5 }), stage), 144);
+    assert.equal(verseFontPx(theme(), { w: 3840, h: 2160 }), 192);
+    assert.equal(verseFontPx(theme(), { w: 1280, h: 720 }), 64);
   });
 });
 
@@ -43,8 +35,8 @@ describe("liveVerseBox", () => {
     }
   });
 
-  test("leaves room for a label that shares the row", () => {
-    assert.ok(liveVerseBox(theme({ reference_follow_verse: false }), prefs(3), stage, false).h < 540 - 66);
+  test("returns the active row height minus padding (reference is reserved during split)", () => {
+    assert.equal(liveVerseBox(theme({ reference_follow_verse: true }), prefs(3), stage, false).h, 540 - 66);
   });
 });
 
@@ -73,16 +65,68 @@ describe("splitLiveVerse", () => {
   const box = { verse_box_width: 88.8, verse_box_height: 66.7, reference_follow_verse: false };
   const long = "And the king commanded them saying ".repeat(12).trim();
 
-  test("splits a verse that only fits when shrunk, whatever the smallest auto-fit size", () => {
+  const words = (n: number) => Array.from({ length: n }, () => "king").join(" ");
+  const parts = (text: string, patch: Partial<DisplayPrefs> = {}, at = stage, themePatch: Partial<PresentationTheme> = {}) =>
+    splitLiveVerse(text, theme({ ...box, ...themePatch }), { ...live, ...patch }, at, false);
+  /** The most words that stay whole. */
+  const limit = (patch: Partial<DisplayPrefs>, at = stage) => {
+    let n = 1;
+    while (parts(words(n + 1), patch, at).length === 1) n++;
+    return n;
+  };
+
+  test("a long verse splits, whatever the theme's own auto-fit says", () => {
     withFakeLayout(() => {
-      const at = (min_font_scale: number) => splitLiveVerse(long, theme({ ...box, min_font_scale }), live, stage, false);
-      assert.ok(at(0.5).length > 1);
-      assert.deepEqual(at(0.5), at(1));
-      assert.equal(at(0.5).join(" "), long);
+      const split = parts(long);
+      assert.ok(split.length > 1);
+      assert.equal(split.join(" "), long);
+      assert.deepEqual(parts(long, {}, stage, { min_font_scale: 0.5 }), parts(long, {}, stage, { auto_layout: false }));
+    });
+  });
+
+  test("a verse slightly too long stays whole, and one well past that splits", () => {
+    withFakeLayout(() => {
+      const atFullSize = limit({ splitMinScale: 1 });
+      assert.equal(parts(words(atFullSize + 1), { splitMinScale: 1 }).length, 2);
+      assert.equal(parts(words(atFullSize + 1), { splitMinScale: 0.9 }).length, 1);
+      assert.ok(limit({ splitMinScale: 0.9 }) < atFullSize * 1.5);
+    });
+  });
+
+  test("a setting below 80% is held at 80%, and a missing one is 90%", () => {
+    withFakeLayout(() => {
+      assert.equal(limit({ splitMinScale: 0.3 }), limit({ splitMinScale: 0.8 }));
+      assert.equal(limit({}), limit({ splitMinScale: 0.9 }));
+    });
+  });
+
+  test("splits in the same place on every 16:9 screen", () => {
+    withFakeLayout(() => {
+      for (const at of [{ w: 1280, h: 720 }, { w: 2560, h: 1440 }, { w: 3840, h: 2160 }]) {
+        assert.ok(parts(long, {}, at).length === parts(long).length, `${at.w}`);
+      }
     });
   });
 
   test("leaves a verse that fits whole", () => {
     withFakeLayout(() => assert.deepEqual(splitLiveVerse("Jesus wept.", theme(box), live, stage, false), ["Jesus wept."]));
+  });
+});
+
+describe("evenOutLastPart", () => {
+  const always = () => true;
+  test("shares the words when the last part is only a few", () => {
+    const [a, b] = evenOutLastPart(["one two three four five six seven eight", "nine ten"], always);
+    assert.equal(`${a} ${b}`, "one two three four five six seven eight nine ten");
+    assert.ok(Math.abs(a.length - b.length) <= 6);
+  });
+  test("leaves earlier parts and a reasonable last part alone", () => {
+    assert.deepEqual(evenOutLastPart(["aa bb cc", "dd ee"], always), ["aa bb cc", "dd ee"]);
+    assert.equal(evenOutLastPart(["first part here", "one two three four five six", "end"], always)[0], "first part here");
+    assert.deepEqual(evenOutLastPart(["whole"], always), ["whole"]);
+  });
+  test("keeps the original split when the longer last part would not fit", () => {
+    const parts = ["one two three four five six seven eight", "nine"];
+    assert.deepEqual(evenOutLastPart(parts, () => false), parts);
   });
 });
