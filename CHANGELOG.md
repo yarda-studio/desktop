@@ -4,6 +4,9 @@ All notable changes to Scriptura are listed here, newest first.
 
 ## [Unreleased]
 
+### Security
+- Updated the web server behind the phone remote and browser outputs (tiny_http 0.12.2), which fixes two medium-severity advisories: RUSTSEC-2026-0729 and RUSTSEC-2026-0730. tokio and rustix are updated too.
+
 ## [0.9.2] - 2026-12-31
 
 ### Added
