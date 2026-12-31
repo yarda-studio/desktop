@@ -11,6 +11,8 @@ import { listen } from "@tauri-apps/api/event";
 import { api, type AudioBookDownloadProgress, type Preferences } from "../lib/tauri";
 import { open as shellOpen } from "@tauri-apps/plugin-shell";
 import { errorReportsEnabled, setErrorReportsEnabled } from "../lib/errorReports";
+import { usePresentationStage } from "../hooks/usePresentationStage";
+import { liveVerseBox, verseFontPx } from "../lib/verseFit";
 import { checkForUpdate, downloadAndInstall, getVersion } from "../lib/updater";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { ACCENTS, isAccentId } from "../lib/accents";
@@ -904,6 +906,7 @@ export default function Settings() {
             >
               <Toggle value={displayPrefs.splitLongVerses} onChange={(v) => setDisplayPrefs({ splitLongVerses: v })} />
             </SubRow>
+            {displayPrefs.splitLongVerses && <SplitMeasurements />}
             {displayPrefs.splitLongVerses && (
               <SubRow
                 label="Shrink before splitting"
@@ -1104,6 +1107,24 @@ export default function Settings() {
 const ActiveSectionContext = createContext("");
 
 /** One page of Settings: shown only while it's the section selected in the sidebar. */
+/** What verses are being split against on this computer, so a screen that splits differently can be explained. */
+function SplitMeasurements() {
+  const presentationActive = useAppStore((s) => s.presentationActive);
+  const theme = useAppStore((s) => s.activePresentationTheme);
+  const displayPrefs = useAppStore((s) => s.displayPrefs);
+  const parallel = useAppStore((s) => s.parallelMode && !!s.parallelModule);
+  const stage = usePresentationStage(presentationActive);
+  const box = liveVerseBox(theme, displayPrefs, stage, parallel);
+  return (
+    <SubRow
+      label="Measured on this computer"
+      description={`${presentationActive ? "Live screen" : "Screen"} ${stage.w} × ${stage.h} · ${theme?.name ?? "No theme"} · text ${Math.round(verseFontPx(theme, stage))} px · verse area ${Math.round(box.w)} × ${Math.round(box.h)}`}
+    >
+      {null}
+    </SubRow>
+  );
+}
+
 function Pane({ id, children }: { id: string; children: React.ReactNode }) {
   const active = useContext(ActiveSectionContext);
   if (active !== id) return null;

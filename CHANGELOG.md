@@ -4,6 +4,14 @@ All notable changes to Scriptura are listed here, newest first.
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-31
+
+### Added
+- Settings shows the screen size, theme, text size and verse area that long verses are split against on this computer.
+
+### Fixed
+- **Auto-split works when the verse area is short.** If large text or a large reference left no room for a full-size line, the whole verse was squeezed on. It is now split, with each part as large as fits.
+
 ### Security
 - Updated the web server behind the phone remote and browser outputs (tiny_http 0.12.2), which fixes two medium-severity advisories: RUSTSEC-2026-0729 and RUSTSEC-2026-0730. tokio and rustix are updated too.
 

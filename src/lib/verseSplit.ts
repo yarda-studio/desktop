@@ -226,6 +226,15 @@ export function measureVersePartsDOM(
       el.style.fontSize = `${style.fontSizePx}px`;
     }
 
+    // The box is too short for even one line at full size (a short box, very large text or a large
+    // reference). Split at the size where two lines fit; the output shrinks each part to match.
+    el.textContent = trimmed.split(" ", 1)[0];
+    if (el.scrollHeight > el.clientHeight) {
+      el.style.fontSize = `${Math.min(style.fontSizePx, Math.floor(heightPx / (2 * style.lineHeight)))}px`;
+      el.textContent = trimmed;
+      if (el.scrollHeight <= el.clientHeight) return [trimmed];
+    }
+
     const parts: string[] = [];
     let remaining = trimmed;
 

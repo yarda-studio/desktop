@@ -75,6 +75,17 @@ describe("splitLiveVerse", () => {
     return n;
   };
 
+  test("a long verse still splits when its box is too short for one line at full size", () => {
+    withFakeLayout(() => {
+      const short = { verse_box_height: 16 };
+      const split = parts(long, { splitMinScale: 1 }, stage, short);
+      assert.ok(split.length > 1);
+      assert.equal(split.join(" "), long);
+      assert.deepEqual(parts(long, { splitMinScale: 1 }, { w: 3840, h: 2160 }, short), split);
+      assert.equal(parts("Jesus wept.", {}, stage, short).length, 1);
+    });
+  });
+
   test("a long verse splits, whatever the theme's own auto-fit says", () => {
     withFakeLayout(() => {
       const split = parts(long);
